@@ -1,0 +1,10 @@
+node_modules
+dist
+bin/alone-router-bin
+*.tsbuildinfo
+*.log
+.alone-routerrc
+alone-router.config.json
+.local
+.env
+.env.*
