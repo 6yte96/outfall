@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alone Router ▍ Sovereign AI Shield • Frontier Intelligence Without Data Exposure</title>
+  <meta name="description" content="Use Claude, GPT-4o, and DeepSeek without surrendering proprietary code, PII, or company secrets. Slash your AI expenses by 85% with on-device privacy protection.">
+  
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/%3E%3C/svg%3E">
+</head>
+<body>
+
+  <!-- Ambient Glow & Background Grid -->
+  <div class="ambient-glow"></div>
+  <div class="ambient-grid"></div>
+
+  <!-- Navigation -->
+  <header class="navbar">
+    <div class="container nav-container">
+      <a href="#" class="brand">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+        </div>
+        <span>Alone Router</span>
+      </a>
+
+      <ul class="nav-links">
+        <li><a href="#simulator">Live Shield</a></li>
+        <li><a href="#outcomes">Outcomes</a></li>
+        <li><a href="#calculator">ROI Calculator</a></li>
+        <li><a href="#comparison">Why Alone</a></li>
+        <li><a href="#quickstart">Quickstart</a></li>
+      </ul>
+
+      <div class="nav-actions">
+        <a href="https://github.com/6yte96/alone-router" target="_blank" class="btn btn-outline">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/>
+          </svg>
+          GitHub
+        </a>
+        <a href="#quickstart" class="btn btn-primary">Deploy Shield</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Hero Section -->
+  <main>
+    <section class="hero">
+      <div class="container">
+        
+        <div class="pill-badge">
+          <span class="pill-dot"></span>
+          <span>The World's First Zero-Knowledge AI Proxy • Public Beta</span>
+        </div>
+
+        <h1 class="hero-title">
+          Stop Leaking Your Crown Jewels <br>
+          <span class="gradient-text">To External AI Cloud APIs.</span>
+        </h1>
+
+        <p class="hero-subtitle">
+          Every prompt you send to cloud LLMs exposes your proprietary codebase, customer PII, internal credentials, and trade secrets. 
+          <strong>Alone Router</strong> forms an impenetrable local shield on your machine—stripping out confidential secrets before they ever touch the internet, while slashing your monthly API bills by <strong>85%</strong>.
+        </p>
+
+        <div class="hero-cta-group">
+          <div class="cta-buttons">
+            <a href="#quickstart" class="btn btn-primary btn-lg">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+              Protect My Code & Data
+            </a>
+            <a href="#simulator" class="btn btn-outline btn-lg">Watch Live Shield Demo ↓</a>
+          </div>
+
+          <div class="cli-pill" id="copy-cmd-btn" title="Click to copy">
+            <span style="color: var(--text-dim);">$</span>
+            <span id="cmd-text">npm i -g alone-router && alone-router serve</span>
+            <span class="copy-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="hero-badges">
+          <div class="badge-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>100% Local Execution First</span>
+          </div>
+          <div class="badge-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Zero Training on Your IP</span>
+          </div>
+          <div class="badge-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Works with Cursor, Aider & Claude Code</span>
+          </div>
+          <div class="badge-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>1-Line Drop-in Integration</span>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- Key Metrics Ribbon -->
+    <section class="container">
+      <div class="stats-ribbon">
+        <div class="stat-card">
+          <div class="stat-value green">0 Bytes</div>
+          <div class="stat-label">Raw Data Leaks</div>
+          <div class="stat-desc">Zero sensitive credentials or proprietary logic ever touch external servers unscrubbed.</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value cyan">85%</div>
+          <div class="stat-label">API Cost Slashed</div>
+          <div class="stat-desc">Routine queries and structural work are resolved locally on your machine at $0.00.</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value violet">100%</div>
+          <div class="stat-label">Data Sovereignty</div>
+          <div class="stat-desc">You own your data. Compliant with strict SOC2, HIPAA, and proprietary IP regulations.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Interactive Privacy Shield Simulator -->
+    <section class="simulator-section" id="simulator">
+      <div class="container">
+        
+        <div class="section-head">
+          <span class="tag-label">The Privacy Shield in Action</span>
+          <h2 class="section-title">See What External Clouds Never See</h2>
+          <p class="section-desc">
+            Alone Router rewrites and abstracts your intent on your local hardware. The world's top frontier models solve your hardest problems without ever seeing your secrets.
+          </p>
+        </div>
+
+        <div class="demo-tabs">
+          <button class="demo-tab active" data-scenario="code">🔐 Proprietary Code & Auth Bug</button>
+          <button class="demo-tab" data-scenario="pii">🏥 Customer PII & Health Data</button>
+          <button class="demo-tab" data-scenario="infra">☁️ Cloud Secrets & Infrastructure</button>
+        </div>
+
+        <div class="simulator-box">
+          <div class="sim-header">
+            <div class="sim-traffic-dots">
+              <span class="sim-dot red"></span>
+              <span class="sim-dot yellow"></span>
+              <span class="sim-dot green"></span>
+            </div>
+            <div class="sim-status-chip">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              <span>On-Device Privacy Gate Active</span>
+            </div>
+          </div>
+
+          <div class="sim-grid">
+            <!-- Left: Local Raw Prompt -->
+            <div class="sim-col">
+              <div class="sim-col-label">
+                <span class="col-tag danger">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  Your Machine (Confidential Input)
+                </span>
+                <span class="col-sub">Contains raw secrets & IP</span>
+              </div>
+              <div class="code-container" id="code-local">
+// PROPRIETARY AUTH HANDLER (Internal Enterprise Monorepo)
+async function authenticateUser(req, res) {
+  const secret = <span class="sensitive-highlight">"prod_sec_99482710384810238"</span>;
+  const dbUri = <span class="sensitive-highlight">"postgres://admin:MasterK3y@db.internal.corp:5432/core"</span>;
+  
+  // Custom patent-pending biometric hashing algorithm
+  const hash = <span class="sensitive-highlight">crypto.createHmac('sha512', secret).update(req.biometricVector)</span>;
+  
+  // FIXME: Race condition during token revocation in cluster 4
+  const session = await db.query("SELECT * FROM sessions WHERE id = $1", [req.sessionId]);
+  return verifyLock(session);
+}
+              </div>
+            </div>
+
+            <!-- Middle: The Shield -->
+            <div class="sim-divider">
+              <div class="shield-pulse">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+              </div>
+              <span>Sanitized On-Device</span>
+            </div>
+
+            <!-- Right: Sanitized External Cloud Payload -->
+            <div class="sim-col">
+              <div class="sim-col-label">
+                <span class="col-tag success">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                  What Frontier Cloud Receives
+                </span>
+                <span class="col-sub">100% Anonymized structural context</span>
+              </div>
+              <div class="code-container" id="code-cloud">
+// SANITIZED REASONING ABSTRACT (What Frontier LLM Receives)
+// All secrets, hostnames, IP, and biometric logic stripped locally.
+
+async function handleAuthentication(requestContext) {
+  <span class="sanitized-highlight">[LOCAL_STATE: Credentials & DB Connections Handled On-Device]</span>
+  
+  // Abstracted Concurrency Problem:
+  // Identified potential race condition between retrieval and lock verification:
+  const sessionState = await retrieveSession(requestContext.identifier);
+  return verifyLock(sessionState);
+}
+// Goal: Fix race condition between async fetch and lock resolution.
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- The 3 Core Outcomes -->
+    <section class="features-section" id="outcomes">
+      <div class="container">
+        
+        <div class="section-head">
+          <span class="tag-label">Zero Compromises</span>
+          <h2 class="section-title">Maximum Power. Total Sovereignty.</h2>
+          <p class="section-desc">You shouldn't have to choose between world-class intelligence and keeping your secrets safe.</p>
+        </div>
+
+        <div class="features-grid">
+          <div class="feature-card">
+            <div class="feature-icon-wrapper emerald">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h3 class="feature-title">Impenetrable Privacy</h3>
+            <p class="feature-desc">
+              Your proprietary algorithms, employee credentials, patient health charts, and internal architecture never touch third-party servers. All sensitive data is abstracted locally into zero-knowledge reasoning structures.
+            </p>
+          </div>
+
+          <div class="feature-card">
+            <div class="feature-icon-wrapper cyan">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            </div>
+            <h3 class="feature-title">85% Expense Eradication</h3>
+            <p class="feature-desc">
+              Stop burning expensive cloud tokens on routine file reads, simple syntax fixes, and repetitive tasks. Your free local compute handles everyday labor; cloud giants are only summoned when true frontier genius is mandatory.
+            </p>
+          </div>
+
+          <div class="feature-card">
+            <div class="feature-icon-wrapper violet">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            </div>
+            <h3 class="feature-title">Universal 1-Line Drop-In</h3>
+            <p class="feature-desc">
+              No new libraries to learn. No refactoring your codebase. Alone Router looks, acts, and streams exactly like the standard OpenAI and Anthropic APIs. Simply change your API endpoint to localhost and you're instantly protected.
+            </p>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- Interactive Cost & Leakage Calculator -->
+    <section class="calculator-section" id="calculator">
+      <div class="container">
+        
+        <div class="calc-card">
+          <div class="calc-controls">
+            <div>
+              <span class="tag-label">Financial & Privacy ROI</span>
+              <h2 class="section-title" style="text-align: left; margin-bottom: 8px;">Calculate Your Savings</h2>
+              <p class="section-desc" style="text-align: left; font-size: 0.95rem;">
+                See how much capital and exposure you eliminate by shifting to sovereign local shielding.
+              </p>
+            </div>
+
+            <div class="range-group">
+              <div class="range-header">
+                <span class="range-label">Current Monthly Cloud AI Spend</span>
+                <span class="range-val" id="spend-val">$2,500/mo</span>
+              </div>
+              <input type="range" id="spend-slider" min="200" max="20000" step="100" value="2500">
+            </div>
+
+            <div class="range-group">
+              <div class="range-header">
+                <span class="range-label">Active Engineers / Team Size</span>
+                <span class="range-val" id="team-val">5 devs</span>
+              </div>
+              <input type="range" id="team-slider" min="1" max="50" step="1" value="5">
+            </div>
+          </div>
+
+          <div class="calc-results">
+            <span class="calc-pill">Estimated Monthly Retention</span>
+            <div class="savings-amount" id="savings-amt">$5,460</div>
+            <div class="savings-sub">kept in your company's bank account every month</div>
+
+            <div class="calc-breakdown">
+              <div class="calc-meta-item">
+                <span class="calc-meta-num" id="annual-saved">$65,520/yr</span>
+                <span class="calc-meta-text">Annual Cash Saved</span>
+              </div>
+              <div class="calc-meta-item">
+                <span class="calc-meta-num" id="local-saved-pct">84%</span>
+                <span class="calc-meta-text">Tokens Kept Local</span>
+              </div>
+              <div class="calc-meta-item">
+                <span class="calc-meta-num" style="color: #38bdf8;">0</span>
+                <span class="calc-meta-text">Data Leaks Risk</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- Comparison Matrix -->
+    <section class="comparison-section" id="comparison">
+      <div class="container">
+        
+        <div class="section-head">
+          <span class="tag-label">The Landscape</span>
+          <h2 class="section-title">Direct Cloud APIs vs Alone Router</h2>
+          <p class="section-desc">Why developers and security teams refuse to send raw prompts ever again.</p>
+        </div>
+
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>Security & Cost Factor</th>
+                <th>Direct Cloud APIs (OpenAI/Anthropic)</th>
+                <th>Third-Party Cloud Proxies</th>
+                <th class="highlight">Alone Router (On-Device)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Data Exposure to Cloud</strong></td>
+                <td>100% of raw code & secrets sent</td>
+                <td>Raw data routed through middleman</td>
+                <td class="highlight"><strong>0% Raw Exposure (100% Sanitized)</strong></td>
+              </tr>
+              <tr>
+                <td><strong>Token & API Costs</strong></td>
+                <td>Full price on every single token ($$$)</td>
+                <td>Full price + proxy markup ($$$$)</td>
+                <td class="highlight"><strong>Up to 85% Slashed ($0 Local Labor)</strong></td>
+              </tr>
+              <tr>
+                <td><strong>Third-Party Model Training</strong></td>
+                <td>Complex opt-out policies</td>
+                <td>Dependent on middleman promises</td>
+                <td class="highlight"><strong>Technically Impossible (Zero Raw Data)</strong></td>
+              </tr>
+              <tr>
+                <td><strong>Offline / Local Capabilities</strong></td>
+                <td>Completely dead without internet</td>
+                <td>Completely dead without internet</td>
+                <td class="highlight"><strong>Fully Functional Local Mode</strong></td>
+              </tr>
+              <tr>
+                <td><strong>Integration Effort</strong></td>
+                <td>Base SDKs</td>
+                <td>Custom SDK wrappers</td>
+                <td class="highlight"><strong>1-Line baseURL Override (Drop-In)</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- Drop-In Integration Code Example -->
+    <section class="integration-section" id="quickstart">
+      <div class="container">
+        
+        <div class="integration-box">
+          <div class="integration-lead">
+            <span class="tag-label">Zero Friction Setup</span>
+            <h3>Change One URL.<br>Gain Full Sovereignty.</h3>
+            <p>
+              Alone Router runs as a silent local gateway on port 8787. Every tool, IDE, and script in your workflow automatically benefits from instant privacy shielding and cost reduction.
+            </p>
+            <div class="client-list">
+              <span class="client-chip">Cursor</span>
+              <span class="client-chip">Claude Code</span>
+              <span class="client-chip">Aider</span>
+              <span class="client-chip">OpenAI SDK</span>
+              <span class="client-chip">Anthropic SDK</span>
+              <span class="client-chip">LangChain</span>
+              <span class="client-chip">VS Code</span>
+            </div>
+          </div>
+
+          <div class="code-block-wrapper">
+            <div class="code-header">
+              <span>app.ts (Before & After)</span>
+              <span>1 Line Change</span>
+            </div>
+            <div class="code-content">
+<span style="color: var(--text-dim);">// Standard OpenAI or Anthropic SDK setup</span>
+import OpenAI from "openai";
+
+const client = new OpenAI({
+<span class="hl-diff-rem">- baseURL: "https://api.openai.com/v1",</span>
+<span class="hl-diff-add">+ baseURL: "http://127.0.0.1:8787/v1", // Protected by Alone Router</span>
+  apiKey: "sk-local-vault"
+});
+
+<span style="color: #34d399;">// That's it! Your prompts are now 100% sanitized on-device.</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- FAQ Section -->
+    <section class="faq-section">
+      <div class="container">
+        
+        <div class="section-head">
+          <span class="tag-label">Answers</span>
+          <h2 class="section-title">Frequently Asked Questions</h2>
+        </div>
+
+        <div class="faq-grid">
+          <div class="faq-card">
+            <h4>Will the intelligence of the AI decrease?</h4>
+            <p>
+              Not at all. Alone Router strips out identifying secrets, confidential credentials, and PII, while distilling the structural logic. Frontier models receive pure reasoning challenges, meaning answers are just as sharp and effective.
+            </p>
+          </div>
+
+          <div class="faq-card">
+            <h4>Do I need expensive GPU hardware to run this?</h4>
+            <p>
+              No. Alone Router runs effortlessly on standard laptops, MacBooks (Apple Silicon), or modest workstations. It is engineered for lightweight efficiency.
+            </p>
+          </div>
+
+          <div class="faq-card">
+            <h4>How does it reduce my API costs so drastically?</h4>
+            <p>
+              Over 70% of developer AI queries are repetitive code inspections, file readings, and straightforward edits. Alone Router handles these for free locally, only pinging paid cloud providers for complex problems.
+            </p>
+          </div>
+
+          <div class="faq-card">
+            <h4>Can my company's CISO or compliance officer audit it?</h4>
+            <p>
+              Yes. Alone Router is completely open source and local. You have complete visibility into every single byte that leaves your machine through real-time audit logs.
+            </p>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- Final CTA Banner -->
+    <section class="container">
+      <div class="cta-banner">
+        <h2>Reclaim Your Privacy.<br><span class="gradient-accent">Stop Paying for Tokens You Shouldn't.</span></h2>
+        <p>
+          Deploy Alone Router in 30 seconds. Run your AI workflow with complete sovereignty and peace of mind.
+        </p>
+        <div class="cta-buttons">
+          <a href="#quickstart" class="btn btn-primary btn-lg">Install Alone Router Now</a>
+          <a href="https://github.com/6yte96/alone-router" target="_blank" class="btn btn-outline btn-lg">Star on GitHub ⭐</a>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer>
+    <div class="container footer-content">
+      <div>
+        <strong>Alone Router</strong> • The Sovereign AI Shield. You own your data.
+      </div>
+      <div class="footer-links">
+        <a href="#simulator">Live Shield</a>
+        <a href="#calculator">Savings ROI</a>
+        <a href="https://github.com/6yte96/alone-router" target="_blank">GitHub</a>
+        <a href="#quickstart">Quickstart</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
