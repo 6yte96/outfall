@@ -1,0 +1,1853 @@
+/* alone-router command center — light precision-blueprint SPA.
+   Tabs: overview · models · runners · worker · chat · events · audit · config.
+   Polls /api/runners + /api/status; streams router events over SSE. */
+
+"use strict";
+
+const TOKEN_KEY = "ar_dash_token";
+
+const state = {
+  token: null,
+  snap: null,
+  status: null,
+  cfg: null,
+  audit: [],
+  evFilter: "all",
+  auditOutcome: "",
+  auditQ: "",
+  events: [],
+  pinnedEv: false,
+  evBadge: 0,
+  tab: "overview",
+  quitted: false,
+  chatSeeded: false,
+  cfgPending: null,
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) =>
+  String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+
+/* ------------------------------------------------------------- helpers */
+
+function fmtSize(b) {
+  if (!b) return "—";
+  const gb = b / 1024 ** 3;
+  if (gb >= 1) return gb.toFixed(1) + " GB";
+  const mb = b / 1024 ** 2;
+  return (mb < 1 ? mb.toFixed(1) : Math.round(mb)) + " MB";
+}
+
+function fmtNum(n) {
+  n = Number(n || 0);
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + "B";
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+  return String(n);
+}
+
+function fmtMoney(v) {
+  v = Number(v || 0);
+  return "$" + (v >= 0.01 ? v.toFixed(3) : v > 0 ? v.toPrecision(2) : "0.000");
+}
+
+function fmtDur(ms) {
+  ms = Number(ms || 0);
+  if (ms >= 60000) return (ms / 60000).toFixed(1) + " min";
+  if (ms >= 1000) return (ms / 1000).toFixed(1) + " s";
+  return ms + " ms";
+}
+
+function fmtTime(ts) {
+  if (!ts) return "—";
+  const t = new Date(ts);
+  return t.toLocaleTimeString([], { hour12: false }) + ":" +
+    String(t.getMilliseconds()).padStart(3, "0");
+}
+
+/* ------------------------------------------------------------- auth */
+
+function consumeUrlToken() {
+  const t = new URLSearchParams(location.search).get("token") || "";
+  if (t) {
+    const u = new URL(location.href);
+    u.searchParams.delete("token");
+    history.replaceState({}, "", u.pathname + u.search + u.hash);
+  }
+  return t;
+}
+
+async function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (state.token) headers["Authorization"] = "Bearer " + state.token;
+  const res = await fetch(path, { ...opts, headers });
+  if (res.status === 401) {
+    showTokenModal("token rejected — try again");
+    return null;
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (!res.ok) {
+    let msg = res.status + " " + res.statusText;
+    let body = null;
+    try {
+      body = await res.json();
+      msg = (body.error && body.error.message) || msg;
+    } catch (_) { /* keep status text */ }
+    const err = new Error(msg);
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  if (res.status === 204 || !ct.includes("json")) return null;
+  return res.json();
+}
+
+function showTokenModal(err) {
+  $("token-modal").classList.remove("hidden");
+  $("token-err").classList.toggle("hidden", !err);
+  if (err) $("token-err").textContent = err;
+  setTimeout(() => $("token-input").focus(), 50);
+}
+
+function unlock() {
+  const t = $("token-input").value.trim();
+  if (!t) return;
+  state.token = t;
+  localStorage.setItem(TOKEN_KEY, t);
+  init();
+}
+
+$("token-submit").addEventListener("click", unlock);
+$("token-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") unlock();
+});
+
+/* ------------------------------------------------------------- tabs */
+
+const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "config"];
+
+function switchTab(tab) {
+  if (tab === state.tab) return;
+  state.tab = tab;
+  for (const b of document.querySelectorAll("#tabs .tab")) {
+    b.classList.toggle("on", b.dataset.tab === tab);
+  }
+  for (const p of PANELS) {
+    $("tab-" + p).classList.toggle("on", p === tab);
+  }
+  if (tab === "events") {
+    state.evBadge = 0;
+    renderEventsTabBadge();
+    renderConsole();
+  }
+  if (tab === "audit") loadAudit();
+  if (tab === "config") loadConfig();
+  if (tab === "providers") loadProviders();
+  if (tab === "chat") seedChatModel();
+  if (tab === "overview") renderStatus();
+}
+
+for (const b of document.querySelectorAll("#tabs .tab")) {
+  b.addEventListener("click", () => switchTab(b.dataset.tab));
+}
+
+const evTabBtn = document.querySelector('#tabs .tab[data-tab="events"]');
+const evBadgeEl = document.createElement("i");
+evBadgeEl.className = "ev-badge hidden";
+evTabBtn.appendChild(evBadgeEl);
+
+function renderEventsTabBadge() {
+  evBadgeEl.textContent = state.evBadge;
+  evBadgeEl.classList.toggle("hidden", state.tab === "events" || !state.evBadge);
+}
+
+/* ------------------------------------------------------------- providers */
+
+const provDel = { id: null, at: 0 };
+let provFilter = "all";
+
+async function loadProviders() {
+  try {
+    const p = await api("/api/providers");
+    if (!p) return;
+    state.providers = p;
+    renderProviders();
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+function provAccount(id) {
+  return ((state.providers && state.providers.accounts) || []).find((a) => a.name === id) || null;
+}
+
+function provFilterMatches(c) {
+  if (provFilter === "configured") return !!provAccount(c.id);
+  if (provFilter === "openai") return c.type === "openai-compat";
+  if (provFilter === "anthropic") return c.type === "anthropic";
+  return true;
+}
+
+function renderProviders() {
+  const wrap = $("providers-grid");
+  const data = state.providers;
+  if (!data) {
+    wrap.innerHTML = `<div class="empty">no registry — check the gateway token</div>`;
+    return;
+  }
+  const readOnly = !!data.readOnly;
+  const accounts = data.accounts || [];
+  const routes = accounts.reduce((n, a) => n + (a.delegationTargets || []).length, 0);
+  $("prov-count").textContent = `${accounts.length} keyed · ${data.catalog.length} in catalog · ${routes} routes`;
+  for (const b of document.querySelectorAll("#prov-filters .pf")) {
+    b.classList.toggle("on", b.dataset.pf === provFilter);
+  }
+  const q = ($("prov-search").value || "").trim().toLowerCase();
+  let i = 0;
+  const cards = data.catalog
+    .filter((c) => {
+      if (!provFilterMatches(c)) return false;
+      if (!q) return true;
+      return [c.id, c.name, c.defaultModel, ...(c.models || []), c.note].join(" ").toLowerCase().includes(q);
+    })
+    .map((c) => provCardHtml(c, readOnly, i++))
+    .join("");
+  wrap.innerHTML = cards || `<div class="empty">nothing matches “${esc($("prov-search").value)}”${provFilter !== "all" ? " in this filter" : ""}</div>`;
+}
+
+function provCardHtml(c, readOnly, idx) {
+  const acc = provAccount(c.id);
+  const configured = !!acc;
+  const ant = c.type === "anthropic";
+  const badge = `<span class="pv-badge${ant ? " ant" : ""}">${ant ? "anthropic" : "openai-compat"}</span>`;
+  const dl = "prov-mods-" + c.id;
+  const keyVal = configured ? acc.apiKeyMasked : "";
+  const modelVal = configured && acc.defaultModel ? acc.defaultModel : c.defaultModel;
+  let acts;
+  if (readOnly) {
+    acts = `<span class="pv-ro">read-only gateway — keys locked</span>`;
+  } else if (configured) {
+    acts =
+      `<button class="btn ghost sm" data-test="${esc(c.id)}">test</button>` +
+      `<button class="btn ghost sm" data-save="${esc(c.id)}">save</button>` +
+      `<button class="btn ghost sm pv-remove" data-remove="${esc(c.id)}">remove</button>`;
+  } else {
+    acts = `<button class="btn primary sm pv-add" data-save="${esc(c.id)}">+ add key</button>`;
+  }
+  const routes =
+    configured && acc.delegationTargets && acc.delegationTargets.length
+      ? `<div class="pv-routes">${acc.delegationTargets.map((t) => `<span class="pv-route">→ ${esc(t)}</span>`).join("")}</div>`
+      : "";
+  const keyChip = configured ? `<span class="pv-key-chip" title="api key stored — masked">key ${esc(keyVal)}</span>` : "";
+  return `<div class="prov-card${configured ? " on" : ""}" data-id="${esc(c.id)}" style="--i:${idx}">
+    <datalist id="${dl}">${(c.models || []).map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>
+    <div class="pv-top">
+      <span class="pv-lamp${configured ? " on" : ""}" title="${configured ? "key configured — live" : "no key — not enrolled"}"></span>
+      <div class="pv-name-row"><b class="pv-name">${esc(c.name)}</b>${badge}</div>
+      <code class="pv-id">${esc(c.id)}</code>
+    </div>
+    <div class="pv-wire"><span class="pv-arrow">➜</span><code>${esc(c.baseUrl)}</code>${keyChip}</div>
+    ${c.note ? `<p class="pv-note">${esc(c.note)}</p>` : ""}
+    ${routes}
+    <div class="pv-fields">
+      <label class="pv-field"><span>default model</span><input list="${dl}" id="pm-${esc(c.id)}" value="${esc(modelVal)}" spellcheck="false"></label>
+      <label class="pv-field"><span>api key${configured ? " · overwrite to rotate" : ""}</span><input type="password" id="pk-${esc(c.id)}" placeholder="${configured ? esc(keyVal) : "sk-…"}" spellcheck="false" autocomplete="off"></label>
+    </div>
+    <div class="pv-acts">${acts}<span class="prov-test" id="pt-${esc(c.id)}"></span></div>
+    <div class="prov-msg" id="pmsg-${esc(c.id)}"></div>
+  </div>`;
+}
+
+$("providers-grid").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-save],[data-test],[data-remove]");
+  if (!btn) return;
+  const cid = btn.dataset.save || btn.dataset.test || btn.dataset.remove;
+  const card = $("providers-grid").querySelector(`.prov-card[data-id="${cid}"]`);
+  const msg = $("pmsg-" + cid);
+  const id = (m) => $("p" + m + "-" + cid);
+  if (btn.dataset.save) {
+    msg.textContent = "";
+    try {
+      const out = await api("/api/providers/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: cid, apiKey: id("k").value.trim(), model: id("m").value.trim() }),
+      });
+      if (!out) return;
+      msg.textContent = out.ok ? "saved — live now" : "save failed";
+      if (out.ok) {
+        msg.className = "prov-msg ok";
+        await loadProviders();
+      } else {
+        msg.className = "prov-msg bad";
+      }
+    } catch (err) {
+      toast(String(err.message || err));
+    }
+    return;
+  }
+  if (btn.dataset.test) {
+    const t = $("pt-" + cid);
+    t.textContent = "testing…";
+    try {
+      const out = await api("/api/providers/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: cid, model: id("m").value.trim() }),
+      });
+      if (!out) return;
+      t.textContent = out.ok ? `✓ ${out.latencyMs}ms · ${out.reply}` : "✕ " + out.error;
+      t.className = "prov-test " + (out.ok ? "ok" : "bad");
+    } catch (err) {
+      t.textContent = "✕ " + String(err.message || err);
+      t.className = "prov-test bad";
+    }
+    return;
+  }
+  if (btn.dataset.remove) {
+    const now = Date.now();
+    if (provDel.id === cid && now - provDel.at < 4000) {
+      try {
+        const out = await api("/api/providers/key", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", "x-confirm-danger": "true" },
+          body: JSON.stringify({ providerId: cid }),
+        });
+        if (!out) return;
+        provDel.id = null;
+        await loadProviders();
+        toast(cid + " removed");
+      } catch (err) {
+        toast(String(err.message || err));
+      }
+      return;
+    }
+    provDel.id = cid;
+    provDel.at = now;
+    btn.textContent = "sure?";
+    setTimeout(() => {
+      btn.textContent = "remove";
+    }, 4000);
+  }
+});
+
+$("prov-search").addEventListener("input", renderProviders);
+$("prov-search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    $("prov-search").value = "";
+    renderProviders();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+    e.preventDefault();
+    $("prov-search").focus();
+  }
+});
+$("prov-filters").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pf]");
+  if (!b) return;
+  provFilter = b.dataset.pf;
+  renderProviders();
+});
+
+/* ------------------------------------------------------------- polling */
+
+async function loadSnapshot() {
+  if (state.quitted || document.hidden) return;
+  try {
+    const snap = await api("/api/runners");
+    if (!snap) return;
+    state.snap = snap;
+    renderAll();
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+async function loadStatus() {
+  if (state.quitted || document.hidden) return;
+  try {
+    const s = await api("/api/status");
+    if (!s) return;
+    state.status = s;
+    renderAllStatus();
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+/* ------------------------------------------------------------- overview */
+
+function renderKpis() {
+  const wrap = $("kpis");
+  const st = state.status;
+  const w = state.snap && state.snap.worker ? state.snap.worker : {};
+  const loaded = w.status === "loaded";
+  const worker = (st && st.worker) || {};
+  const cost = (st && st.cost) || {};
+  const total = cost.total || {};
+  const tIn = total.tokensIn || 0;
+  const tOut = total.tokensOut || 0;
+  const ws = wstate(w);
+  const title = workerTitle(w);
+  wrap.innerHTML = `
+    <div class="kpi">
+      <span class="k">Worker</span>
+      <span class="v"><span class="dot ${ws.cls}" style="display:inline-block;vertical-align:middle;margin-right:8px"></span>${esc(shortModel(title))}<small>${loaded ? "" : " · " + ws.label}</small></span>
+      <span class="s">${esc(w.provider || "—")} · ctx ${w.nCtx ?? "—"}</span>
+    </div>
+    <div class="kpi">
+      <span class="k">Calls</span>
+      <span class="v">${fmtNum(total.calls)}</span>
+      <span class="s">local ${fmtNum((cost.worker || {}).calls)} · remote ${fmtNum((cost.remote || {}).calls)}</span>
+    </div>
+    <div class="kpi">
+      <span class="k">Tokens</span>
+      <span class="v">${fmtNum(tIn + tOut)}</span>
+      <span class="s">${fmtNum(tIn)} in · ${fmtNum(tOut)} out</span>
+    </div>
+    <div class="kpi">
+      <span class="k">Spend</span>
+      <span class="v">${fmtMoney(total.cost)}</span>
+      <span class="s">${fmtDur((worker.avgLatencyMs) || ((cost.worker || {}).avgLatencyMs) || 0)} avg worker</span>
+    </div>`;
+}
+
+function shortModel(id) {
+  id = String(id || "");
+  if (id.length <= 26) return id;
+  return id.slice(0, 17) + "…" + id.slice(-6);
+}
+
+function wstate(w) {
+  const raw = String((w && w.status) || "not-loaded");
+  const map = {
+    loaded: ["active", "live"],
+    loading: ["starting…", "up"],
+    down: ["down", "red"],
+    error: ["failed", "red"],
+    "not-loaded": ["no worker", ""],
+  };
+  const [label, cls] = map[raw] || ["unknown", ""];
+  return { label, cls, raw };
+}
+
+function workerTitle(w) {
+  // modelPath is the *configured* model from the config file — config truth,
+  // not reality. Only show it once something is or was actually loaded;
+  // never-loaded must say "no worker".
+  if (!w || !w.status || w.status === "not-loaded") return "no worker";
+  return w.activeModel || w.modelPath || "no worker";
+}
+
+function kvHtml(rows) {
+  return `<div class="kv-grid">${rows
+    .map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`)
+    .join("")}</div>`;
+}
+
+function renderNextAction() {
+  const el = $("ov-next");
+  if (!el) return;
+  const s = state.snap || {};
+  const st = state.status || {};
+  const w = s.worker || {};
+  const loaded = w.status === "loaded";
+  const remotes = (st.providers || []).length;
+  el.classList.remove("next");
+  if (!loaded) {
+    el.classList.add("next");
+    el.textContent = "No local worker is loaded. Open Worker and pick a model, or run Setup.";
+    return;
+  }
+  if (!remotes) {
+    el.classList.add("next");
+    el.textContent = "Worker is up. Add a provider key if you want hard tasks to leave this machine.";
+    return;
+  }
+  el.textContent = "Worker answers first. Hard work is delegated through the privacy gate.";
+}
+
+function renderOverview() {
+  const s = state.snap;
+  if (!s) return;
+  const w = s.worker || {};
+  const ws = wstate(w);
+  renderNextAction();
+  $("ov-worker-sub").innerHTML = `<span class="dot ${ws.cls}" style="display:inline-block;vertical-align:middle;margin-right:6px"></span>${ws.label}`;
+  $("ov-worker").innerHTML = kvHtml([
+    ["state", esc(w.status || "not-loaded") + (!w.alive && w.status !== "not-loaded" ? " · endpoint unreachable" : "")],
+    ["provider", esc(w.provider || "—")],
+    ["configured model", esc(w.modelPath || "—")],
+    ["active model", esc(w.activeModel || "—")],
+    ["ctx", esc(w.nCtx ?? "—")],
+    ["gpu layers", esc(w.nGpuLayers ?? "—")],
+    ["base url", esc(w.baseUrl || "—")],
+  ]);
+
+  const hw = s.hardware || {};
+  const hwRows = [
+    ["cpu", `${hw.cpuCores || "?"} cores`],
+    ["memory", `${hw.memGb || "?"} GB`],
+  ];
+  if (hw.gpu) hwRows.push(["gpu", `${esc(hw.gpuName || "?")} · ${hw.gpuMemoryGb}GB vram`]);
+  hwRows.push(["models dir", esc(s.modelsDir || "—")]);
+  $("ov-hw").innerHTML = kvHtml(hwRows);
+}
+
+function renderRemotes() {
+  const st = state.status;
+  const wrap = $("ov-remotes");
+  if (!st || !st.providers || !st.providers.length) {
+    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>pool</span><b>— none configured</b></div></div>`;
+    return;
+  }
+  wrap.innerHTML = `<div class="kv-grid">` + st.providers.map((p) =>
+    `<div class="kv"><span>${esc(p.name)} <span class="badge">${esc(p.type || "?")}</span></span>` +
+    `<b>${p.models && p.models.length ? fmtNum(p.models.length) + " models · default " + esc((p.defaultModel || "—").split("/").pop()) : "no models"}</b></div>`
+  ).join("") + `</div>`;
+}
+
+function renderDelegation() {
+  const st = state.status;
+  const wrap = $("ov-delegation");
+  if (!st) {
+    wrap.innerHTML = "";
+    return;
+  }
+  const targets = st.delegationTargets || [];
+  if (!targets.length) {
+    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>targets</span><b>none — all local</b></div></div>`;
+    return;
+  }
+  const rows = targets.map((t) =>
+    `<div class="kv"><span>${esc(t.taskPattern || "*")}</span><b>${esc(t.provider)}/${esc(t.model)}${t.fallback && t.fallback.length ? " · fb " + t.fallback.length : ""}</b></div>`
+  );
+  if (st.legacyDelegation) rows.push(`<div class="kv"><span>mode</span><b>legacy DELEGATE</b></div>`);
+  wrap.innerHTML = `<div class="kv-grid">${rows.join("")}</div>`;
+}
+
+function renderBudget() {
+  const st = state.status;
+  const wrap = $("ov-budget");
+  if (!st) {
+    wrap.innerHTML = "";
+    return;
+  }
+  const cost = st.cost || {};
+  const total = cost.total || {};
+  const rows = [
+    ["total cost", fmtMoney(total.cost)],
+    ["worker / remote", `${fmtMoney((cost.worker || {}).cost)} / ${fmtMoney((cost.remote || {}).cost)}`],
+  ];
+  const comp = st.compression || {};
+  if (comp.calls) rows.push(["compression", `${fmtSize(comp.savedChars)} saved · ${comp.calls} runs`]);
+  const ask = st.ask || {};
+  if (ask.remoteAsks != null) {
+    rows.push(["ask ledger", `${ask.remoteAsks} remote · ${ask.knowledgeHits} known · ${ask.cacheHits} cached · ${ask.rejected} rej`]);
+  }
+  let quotas = "";
+  const qs = st.quotas || [];
+  if (qs.length) {
+    quotas = `<div class="policy-list" style="padding:4px 18px 12px">` + qs.map((q) => {
+      const pct = Math.min(100, q.percentUsed || 0);
+      const cls = q.exhausted ? "bad" : pct >= 80 ? "warn" : "";
+      return `<div style="margin-top:8px">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px">
+          <span>${esc(q.provider)} · ${esc(q.window)}</span>
+          <span>${fmtNum(q.used)} / ${fmtNum(q.limit)} · resets ${esc(q.resetsAt || "—")}</span>
+        </div>
+        <div class="task-bar"><i class="${cls}" style="width:${pct}%"></i></div>
+      </div>`;
+    }).join("") + `</div>`;
+  }
+  wrap.innerHTML = kvHtml(rows) + quotas;
+}
+
+function renderAllStatus() {
+  renderKpis();
+  renderNextAction();
+  renderRemotes();
+  renderDelegation();
+  renderBudget();
+  renderWorkerStats();
+}
+
+/* ------------------------------------------------------------- header + footer */
+
+function renderHeader() {
+  const s = state.snap;
+  if (!s) return;
+  const worker = s.worker || {};
+  const ws = wstate(worker);
+  const hw = s.hardware || {};
+  const chips = [];
+  chips.push(
+    `<span class="hchip big"><span class="dot ${ws.cls}"></span><b>${esc(shortModel(workerTitle(worker)))}</b><i>${ws.label}</i></span>`
+  );
+  if (hw.gpu) chips.push(`<span class="hchip">gpu <b>${esc(hw.gpuName || "?")}</b> ${hw.gpuMemoryGb}GB</span>`);
+  else chips.push(`<span class="hchip">cpu <b>${hw.cpuCores || "?"}</b> cores</span>`);
+  $("header-chips").innerHTML = chips.join("");
+}
+
+function renderBottom() {
+  const s = state.snap;
+  if (!s) return;
+  const hw = s.hardware || {};
+  const parts = [];
+  if (hw.gpu) parts.push(`gpu <b>${esc(hw.gpuName || "?")}</b> · ${hw.gpuMemoryGb}GB vram`);
+  parts.push(`cpu <b>${hw.cpuCores || "?"}</b> · ${hw.memGb || "?"}GB ram`);
+  parts.push(`models dir <b>${esc(s.modelsDir || "—")}</b>`);
+  $("hw").innerHTML = `hw · ${parts.join(" · ")}`;
+  $("ro").textContent = s.readOnly ? "read-only gateway — config and model ops disabled" : "";
+}
+
+/* ------------------------------------------------------------- models tab */
+
+async function runLoad(key, payload, note) {
+  try {
+    const out = await api(key === "upload" ? "/api/models/upload" : "/api/" + key, {
+      method: "POST",
+      headers: key === "upload" ? {} : { "Content-Type": "application/json" },
+      body: key === "upload" ? payload : JSON.stringify(payload),
+    });
+    if (!out) return;
+    if (out.ok === false) toast(out.error || "action failed");
+    else toast(note || "started");
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+function bindLoadActions() {
+  const btn = (el) => el && el.addEventListener("click", () => {
+    const act = el.dataset.load;
+    if (act === "pull") {
+      const v = $("m-pull").value.trim();
+      if (v) runLoad("models/pull", { model: v }, "pulling " + v);
+    } else if (act === "hf") {
+      const repo = $("m-repo").value.trim();
+      const file = $("m-file").value.trim();
+      if (repo && file) runLoad("models/download", { repo, file }, "downloading " + file);
+    } else if (act === "url") {
+      const v = $("m-url").value.trim();
+      if (v) runLoad("models/download-url", { url: v }, "downloading " + v);
+    } else if (act === "register") {
+      const v = $("m-path").value.trim();
+      if (v) runLoad("models/register", { path: v }, "registering " + v);
+    } else if (act === "convert") {
+      const repo = $("m-conv").value.trim();
+      const quant = $("m-quant").value;
+      if (repo) runLoad("models/convert", { repo, quant }, "converting " + repo);
+    } else if (act === "upload") {
+      $("m-upload").click();
+    }
+  });
+  for (const el of document.querySelectorAll("button[data-load]")) btn(el);
+  const up = $("m-upload");
+  up.addEventListener("change", () => {
+    const file = up.files && up.files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    runLoad("upload", fd, "uploading " + file.name);
+    up.value = "";
+  });
+}
+
+function runnerBadge(id) {
+  return `<span class="badge">${esc(id)}</span>`;
+}
+
+function renderModels() {
+  const s = state.snap;
+  const rows = $("model-rows");
+  if (!s) {
+    rows.innerHTML = "";
+    return;
+  }
+  const models = s.models || [];
+  rows.innerHTML = "";
+  $("lib-count").textContent = models.length + " installed";
+  $("lib-empty").classList.toggle("hidden", models.length > 0);
+  for (const m of models) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="model-id">${esc(m.id)}</td>
+      <td>${runnerBadge(m.runner)}</td>
+      <td>${esc(m.quant || "—")}</td>
+      <td>${fmtSize(m.sizeBytes)}</td>
+      <td><button class="btn primary sm" data-launch="${esc(m.id)}" data-runner="${esc(m.runner || "")}">launch</button></td>`;
+    rows.appendChild(tr);
+  }
+  for (const b2 of rows.querySelectorAll("button[data-launch]")) {
+    b2.addEventListener("click", () => {
+      launchWorker(b2.dataset.launch, b2.dataset.runner || null);
+    });
+  }
+}
+
+async function launchWorker(model, runner) {
+  const nCtx = parseInt($("worker-ctx").value, 10) || 8192;
+  const nGpuLayers = parseInt($("worker-gpu").value, 10) || 0;
+  const errEl = $("worker-err");
+  errEl.classList.add("hidden");
+  try {
+    const out = await api("/api/runner/launch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, runner, nCtx, nGpuLayers }),
+    });
+    if (!out) return;
+    if (out.ok) {
+      toast(`worker → ${out.worker || model}`);
+      setTimeout(loadSnapshot, 600);
+      setTimeout(loadStatus, 900);
+    } else {
+      errEl.textContent = out.error || "launch failed";
+      errEl.classList.remove("hidden");
+    }
+  } catch (err) {
+    errEl.textContent = String(err.message || err);
+    errEl.classList.remove("hidden");
+  }
+}
+
+function renderTasks() {
+  const s = state.snap;
+  const wrap = $("tasks");
+  wrap.innerHTML = "";
+  if (!s) return;
+  const tasks = s.tasks || {};
+  const keys = Object.keys(tasks);
+  if (!keys.length) {
+    wrap.innerHTML = `<span class="task" style="color:var(--faint)">Idle — no downloads in progress</span>`;
+    return;
+  }
+  for (const key of keys) {
+    const t = tasks[key];
+    const pct = Math.max(0, Math.min(100, t.pct || 0));
+    const cls = t.status === "error" ? "bad" : t.status === "done" ? "warn" : "";
+    const el = document.createElement("div");
+    el.className = "task";
+    el.innerHTML = `
+      <div><b>${esc(key)}</b> <span class="task-detail">${esc(t.status || "")}${t.detail ? " · " + esc(t.detail) : ""}</span></div>
+      <div class="task-bar"><i class="${cls}" style="width:${pct}%"></i></div>`;
+    wrap.appendChild(el);
+  }
+}
+
+/* ------------------------------------------------------------- runners tab */
+
+function renderRunnerCards() {
+  const wrap = $("runner-cards");
+  wrap.innerHTML = "";
+  const s = state.snap;
+  if (!s) return;
+  for (const r of s.runners || []) {
+    const dot = r.running ? "live" : r.detected ? "up" : "down";
+    const acts = [];
+    if (r.id === "ollama" && !r.running) {
+      acts.push(`<button class="btn primary sm" data-boot="ollama">boot daemon</button>`);
+    }
+    for (const hint of r.installHint || []) {
+      acts.push(`<div class="hint">install: <code>${esc(hint)}</code></div>`);
+    }
+    const el = document.createElement("div");
+    el.className = "runner-card";
+    el.innerHTML = `
+      <div class="rc-head"><h3><span class="dot ${dot}"></span>${esc(r.name)}</h3><span class="muted">${r.modelCount || 0} models</span></div>
+      <div class="rc-body">
+        <div class="kv"><span>binary</span><b>${esc(r.binary || "not detected")}</b></div>
+        <div class="kv"><span>endpoint</span><b>${esc(r.endpoint || "—")}</b></div>
+      </div>
+      <div class="rc-actions">${acts.join("")}</div>`;
+    wrap.appendChild(el);
+  }
+  for (const b2 of wrap.querySelectorAll("button[data-boot]")) {
+    b2.addEventListener("click", () => {
+      runLoad("runners/boot", { runner: b2.dataset.boot }, "booting " + b2.dataset.boot + " daemon");
+    });
+  }
+}
+
+/* ------------------------------------------------------------- worker tab */
+
+function renderWorker() {
+  const s = state.snap;
+  if (!s) return;
+  const w = s.worker || {};
+
+  const sel = $("worker-model");
+  const models = s.models || [];
+  const current = new Set([w.activeModel, w.modelPath]);
+  sel.innerHTML = "";
+  for (const m of models) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.id;
+    sel.appendChild(opt);
+  }
+  if (!models.length) {
+    const opt = document.createElement("option");
+    opt.value = w.modelPath || "";
+    opt.textContent = w.modelPath || "no models installed";
+    sel.appendChild(opt);
+  }
+  const preferred = [...current].find((id) => id && models.some((m) => m.id === id));
+  if (preferred) sel.value = preferred;
+  $("worker-ctx").value = w.nCtx ?? 8192;
+  $("worker-gpu").value = w.nGpuLayers ?? -1;
+}
+
+function renderWorkerStats() {
+  const st = state.status;
+  const wrap = $("worker-stats");
+  const sw = state.snap && state.snap.worker ? state.snap.worker : null;
+  if (!st || !st.worker) {
+    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>status</span><b>no worker loaded</b></div></div>`;
+    return;
+  }
+  const w = st.worker;
+  const ws = wstate(sw);
+  let stateRow = sw ? esc(sw.status) : esc(w.status || "—");
+  if (sw && !sw.alive) stateRow += " · endpoint unreachable";
+  wrap.innerHTML = kvHtml([
+    ["state", stateRow],
+    ["memory", (w.memoryUsageMb || 0) + " MB"],
+    ["context", `${w.contextUsed || 0} / ${w.contextMax || "—"}`],
+    ["tokens out", fmtNum(w.totalTokensGenerated)],
+    ["avg latency", fmtDur(w.avgLatencyMs)],
+    ["model", esc(w.modelId || "—")],
+  ]);
+}
+
+$("worker-reload").addEventListener("click", () => {
+  const model = $("worker-model").value;
+  if (model) launchWorker(model, null);
+});
+
+$("worker-stop").addEventListener("click", async () => {
+  try {
+    await api("/api/runner/stop", { method: "POST", body: "{}" });
+    toast("runner stopped");
+    setTimeout(loadSnapshot, 500);
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+});
+
+$("wc-connect").addEventListener("click", async () => {
+  const url = $("wc-url").value.trim();
+  const model = $("wc-model").value.trim();
+  const key = $("wc-key").value.trim();
+  if (!url || !model) {
+    toast("endpoint url and model are required");
+    return;
+  }
+  const payload = { baseUrl: url, model };
+  if (key) payload.apiKey = key;
+  try {
+    const out = await api("/api/worker/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!out) return;
+    if (out.ok) {
+      toast(`worker → ${out.worker || model} via ${url}`);
+      setTimeout(loadSnapshot, 600);
+      setTimeout(loadStatus, 900);
+    } else {
+      toast(out.error || "connect failed");
+    }
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+});
+
+/* ------------------------------------------------------------- chat test */
+
+const chat = {
+  thread: [],
+  msgs: [],
+  streaming: false,
+  abort: null,
+};
+
+function seedChatModel() {
+  if (state.chatSeeded || !state.snap) return;
+  const sel = $("chat-model");
+  const ids = new Set(state.snap.models ? state.snap.models.map((m) => m.id) : []);
+  const w = state.snap.worker || {};
+  sel.innerHTML = "";
+  const router = document.createElement("option");
+  router.value = "router";
+  router.textContent = "router (auto)";
+  sel.appendChild(router);
+  for (const id of ids) {
+    const o = document.createElement("option");
+    o.value = id;
+    o.textContent = id;
+    sel.appendChild(o);
+  }
+  sel.value = w.activeModel && ids.has(w.activeModel) ? w.activeModel : "router";
+  state.chatSeeded = true;
+}
+
+function renderChatLog() {
+  const box = $("chat-log");
+  box.innerHTML = "";
+  if (!chat.msgs.length) {
+    const empty = document.createElement("div");
+    empty.className = "chat-empty";
+    empty.textContent = "No messages yet. Send a request, then open Events to see how it was routed.";
+    box.appendChild(empty);
+    return;
+  }
+  for (const m of chat.msgs) {
+    const el = document.createElement("div");
+    el.className = "msg " + (m.role === "user" ? "user" : "asst");
+    if (chat.streaming && m === chat.msgs[chat.msgs.length - 1] && m.role === "assistant") {
+      el.classList.add("streaming");
+    }
+    const body = document.createElement("div");
+    body.className = "msg-body";
+    body.textContent = m.content;
+    el.appendChild(body);
+    if (m.meta) {
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      meta.textContent = m.meta;
+      el.appendChild(meta);
+    }
+    box.appendChild(el);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderChatSendBtn() {
+  const send = $("chat-send");
+  send.textContent = chat.streaming ? "stop" : "send";
+  send.classList.toggle("danger", chat.streaming);
+  send.classList.toggle("primary", !chat.streaming);
+}
+
+async function sendChat() {
+  if (chat.streaming) {
+    if (chat.abort) chat.abort.abort();
+    return;
+  }
+  const input = $("chat-input");
+  const text = input.value.trim();
+  if (!text) return;
+  const model = $("chat-model").value || "router";
+  input.value = "";
+  chat.thread.push({ role: "user", content: text });
+  chat.msgs.push({ role: "user", content: text, meta: null });
+  chat.msgs.push({ role: "asst", content: "", meta: "thinking…" });
+  renderChatLog();
+  chat.streaming = true;
+  renderChatSendBtn();
+  const box = $("chat-log");
+  const bodyEl = box.lastElementChild.querySelector(".msg-body");
+  const metaEl = box.lastElementChild.querySelector(".msg-meta");
+  const t0 = performance.now();
+  const ab = new AbortController();
+  chat.abort = ab;
+  let answer = "";
+  try {
+    const res = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": "Bearer " + state.token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ model, messages: chat.thread, stream: true }),
+      signal: ab.signal,
+    });
+    if (res.status === 401) {
+      showTokenModal("token rejected — try again");
+      throw new Error("auth");
+    }
+    if (!res.ok) {
+      let msg = res.status + " " + res.statusText;
+      try {
+        const b2 = await res.json();
+        msg = (b2.error && b2.error.message) || msg;
+      } catch (_) { /* keep status text */ }
+      throw new Error(msg);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        let obj;
+        try {
+          obj = JSON.parse(payload);
+        } catch (_) { continue; }
+        if (obj.error) {
+          const msg = "error: " + (obj.error.message || "server error");
+          answer += "\n[" + msg + "]";
+          chat.msgs[chat.msgs.length - 1].meta = msg;
+          break;
+        }
+        const delta = ((obj.choices || [])[0] || {}).delta;
+        if (delta && typeof delta.content === "string") answer += delta.content;
+        chat.msgs[chat.msgs.length - 1].content = answer;
+        if (bodyEl) bodyEl.textContent = answer;
+        if (metaEl) metaEl.textContent = "streaming…";
+        box.scrollTop = box.scrollHeight;
+        if (obj.usage) {
+          const u = obj.usage;
+          const ms = Math.round(performance.now() - t0);
+          let meta = model + " · " + ms + "ms";
+          if (u.total_tokens != null) meta += " · " + u.total_tokens + " tok";
+          if (u.prompt_tokens != null) meta += " (" + u.prompt_tokens + " in / " + (u.completion_tokens || 0) + " out)";
+          chat.msgs[chat.msgs.length - 1].meta = meta;
+          if (metaEl) metaEl.textContent = meta;
+        }
+      }
+    }
+    if (ab.signal.aborted) {
+      chat.msgs[chat.msgs.length - 1].meta = "stopped by you";
+    } else if (!String(chat.msgs[chat.msgs.length - 1].meta || "").startsWith(model)) {
+      chat.msgs[chat.msgs.length - 1].meta = model + " · " + Math.round(performance.now() - t0) + "ms";
+    }
+    chat.msgs[chat.msgs.length - 1].content = answer;
+    chat.thread.push({ role: "assistant", content: answer });
+    renderChatLog();
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      chat.msgs[chat.msgs.length - 1].meta = "stopped by you";
+    } else {
+      const msg = err && err.message ? err.message : String(err);
+      answer += "\n[" + msg + "]";
+      chat.msgs[chat.msgs.length - 1].meta = "error";
+      chat.msgs[chat.msgs.length - 1].content = answer;
+    }
+    chat.thread.push({ role: "assistant", content: answer });
+    renderChatLog();
+  } finally {
+    chat.streaming = false;
+    chat.abort = null;
+    renderChatSendBtn();
+  }
+}
+
+$("chat-send").addEventListener("click", sendChat);
+$("chat-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendChat();
+  }
+});
+$("chat-clear").addEventListener("click", () => {
+  if (chat.abort) chat.abort.abort();
+  chat.thread = [];
+  chat.msgs = [];
+  renderChatLog();
+  renderChatSendBtn();
+});
+$("chat-input").addEventListener("input", () => {
+  const el = $("chat-input");
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 160) + "px";
+});
+
+/* ------------------------------------------------------------- events console */
+
+const EV_LABEL = {
+  ask_sent: "ask", ask_result: "ask done", ask_rejected: "ask rej",
+  knowledge_hit: "knowledge", delegation_sent: "delegate", delegation_result: "remote",
+  tool_call: "tool", tool_result: "tool res", privacy_sanitized: "privacy",
+  fallback: "fallback", quota_skip: "quota", compression: "compress",
+  cost_update: "cost", error: "error", text: "worker",
+};
+
+function evFilter(t) {
+  if (state.evFilter === "all") return true;
+  const map = { ask: ["ask_sent", "ask_result", "ask_rejected", "knowledge_hit"] };
+  for (const [f, types] of Object.entries(map)) if (f === state.evFilter && types.includes(t)) return true;
+  if (state.evFilter === "delegate" && (t === "delegation_sent" || t === "delegation_result" || t === "fallback")) return true;
+  if (state.evFilter === "privacy" && (t === "privacy_sanitized" || t === "quota_skip")) return true;
+  if (state.evFilter === "tool" && (t === "tool_call" || t === "tool_result")) return true;
+  if (state.evFilter === "error" && t === "error") return true;
+  return false;
+}
+
+function evText(t, d) {
+  switch (t) {
+    case "ask_sent": return `ASK → <b>${esc(d.goal)}</b> via ${esc(d.provider)}/${esc(d.model)}`;
+    case "ask_result": {
+      if (d.cache) return "served from session cache";
+      if (d.fromKnowledge) return `knowledge note → <b>${esc(d.goal)}</b>`;
+      return `teacher answered <b>${esc(d.goal)}</b> (${d.instructionChars} chars)`;
+    }
+    case "ask_rejected": return `<b>${esc(d.goal || "ask")}</b> rejected: ${esc(d.reason || "")}`;
+    case "knowledge_hit": return `note <b>${esc(d.signature)}</b> (uses ${d.uses})`;
+    case "delegation_sent": return esc(d.reason || "delegated");
+    case "delegation_result": return `${esc(d.summary || "done")}${d.success ? "" : " — FAILED"}`;
+    case "tool_call": return `TOOL <b>${esc(d.name)}</b> ${esc(d.args || "")}`;
+    case "tool_result": return `exit ${d.ok ? 0 : 1} · ${d.outputLength} chars`;
+    case "privacy_sanitized": return `outcome ${esc(d.outcome)}${d.hits ? " · " + d.hits.length + " hits" : ""}`;
+    case "fallback": return `fell back ${esc(d.from)} → <b>${esc(d.to)}</b> (${esc(d.reason || "")})`;
+    case "quota_skip": return `provider ${esc(d.provider)} quota exhausted (${d.percentUsed}%)`;
+    case "compression": return `saved ${d.savedChars} chars of ${d.beforeChars}`;
+    case "error": return esc(d.error || "error");
+    case "text": return esc((d.text || "").slice(0, 220));
+    default: return JSON.stringify(d || {}).slice(0, 200);
+  }
+}
+
+function renderConsole() {
+  const box = $("console");
+  box.innerHTML = "";
+  if (!state.events.length) {
+    box.innerHTML = `<div class="empty">Waiting for traffic. Chat or hit the API — events show up here.</div>`;
+    return;
+  }
+  for (const ev of state.events) if (evFilter(ev.type)) pushEvent(ev);
+}
+
+function pushEvent(ev) {
+  state.events.push(ev);
+  if (state.events.length > 250) state.events.shift();
+  if (state.tab !== "events" && evFilter(ev.type)) {
+    state.evBadge += 1;
+    renderEventsTabBadge();
+  }
+  if (state.tab !== "events" || !evFilter(ev.type)) return;
+  const el = document.createElement("div");
+  el.className = "ev k-" + ev.type;
+  const d = ev.data || {};
+  el.innerHTML =
+    `<span class="t">${esc(fmtTime(ev.timestamp))}</span>` +
+    `<span class="k">${esc(EV_LABEL[ev.type] || ev.type)}</span>` +
+    `<span class="d">${evText(ev.type, d)}</span>`;
+  const box = $("console");
+  box.appendChild(el);
+  const pinned = box.scrollTop + box.clientHeight >= box.scrollHeight - 60 || state.pinnedEv;
+  while (box.childElementCount > 240) box.removeChild(box.firstChild);
+  if (!state.pinnedEv) box.scrollTop = box.scrollHeight;
+}
+
+let eventsConnecting = false;
+async function connectEvents() {
+  if (eventsConnecting) return;
+  eventsConnecting = true;
+  const headers = {};
+  if (state.token) headers["Authorization"] = "Bearer " + state.token;
+  let reconnect = true;
+  try {
+    const res = await fetch("/api/events", { headers });
+    if (res.status === 401) {
+      showTokenModal("token rejected — try again");
+      reconnect = false;
+    } else if (!res.ok || !res.body) {
+      throw new Error("events " + res.status);
+    } else {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          const line = block.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          try {
+            const item = JSON.parse(line.slice(6));
+            if (item.kind === "event" && item.event) pushEvent(item.event);
+          } catch (_) { /* skip malformed frames */ }
+        }
+      }
+    }
+  } catch (_) { /* reconnect below */ }
+  eventsConnecting = false;
+  if (reconnect) setTimeout(connectEvents, 2000);
+}
+$("console").addEventListener("wheel", () => {
+  const box = $("console");
+  state.pinnedEv = box.scrollTop + box.clientHeight < box.scrollHeight - 60;
+});
+
+for (const chip of document.querySelectorAll("#ev-filters .chip")) {
+  chip.addEventListener("click", () => {
+    for (const c of document.querySelectorAll("#ev-filters .chip")) c.classList.remove("on");
+    chip.classList.add("on");
+    state.evFilter = chip.dataset.f;
+    $("console").innerHTML = "";
+    if (!state.events.length) $("console").innerHTML = `<div class="empty">Waiting for traffic. Chat or hit the API — events show up here.</div>`;
+    else for (const ev of state.events) if (evFilter(ev.type)) pushEvent(ev);
+  });
+}
+
+/* ------------------------------------------------------------- audit */
+
+async function loadAudit() {
+  try {
+    const params = new URLSearchParams({ limit: "300" });
+    if (state.auditOutcome) params.set("outcome", state.auditOutcome);
+    if (state.auditQ) params.set("q", state.auditQ);
+    const out = await api("/api/audit?" + params.toString());
+    if (!out) return;
+    state.audit = out.entries || out || [];
+    renderAudit();
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+function outcomeClass(o) {
+  if (o === "blocked") return "outcome-blocked";
+  if (o === "rewritten") return "outcome-rewritten";
+  if (o === "pass") return "outcome-clean";
+  return "outcome-none";
+}
+
+function renderAudit() {
+  const rows = $("audit-rows");
+  const entries = state.audit;
+  rows.innerHTML = "";
+  $("audit-count").textContent = entries.length + " entries";
+  $("audit-empty").classList.toggle("hidden", entries.length > 0);
+  for (const e of entries) {
+    const hits = (e.hits || []).map((h) => h.kind || h.label || "hit").join(", ");
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="model-id" style="white-space:nowrap">${esc((e.timestamp || "").replace("T", " ").slice(0, 19))}</td>
+      <td>${esc(e.kind || "privacy")}</td>
+      <td class="model-id">${esc(e.taskId || "—")}</td>
+      <td>${esc(e.targetProvider || "—")}<span style="color:var(--faint)">/${esc(e.targetModel || "?")}</span></td>
+      <td><span class="outcome ${outcomeClass(e.outcome)}">${esc(e.outcome || "—")}</span></td>
+      <td>${hits ? `<span class="badge">${esc(hits)}</span>` : "—"}</td>
+      <td style="white-space:nowrap">${e.messagesIn || 0} in / ${e.messagesOut || 0} out · ${fmtSize(e.charsIn || 0)} → ${fmtSize(e.charsOut || 0)}</td>`;
+    rows.appendChild(tr);
+  }
+}
+
+for (const chip of document.querySelectorAll("#audit-outcomes .chip")) {
+  chip.addEventListener("click", () => {
+    for (const c of document.querySelectorAll("#audit-outcomes .chip")) c.classList.remove("on");
+    chip.classList.add("on");
+    state.auditOutcome = chip.dataset.o || "";
+    loadAudit();
+  });
+}
+
+let auditQTimer = null;
+$("audit-q").addEventListener("input", () => {
+  clearTimeout(auditQTimer);
+  auditQTimer = setTimeout(() => {
+    state.auditQ = $("audit-q").value.trim();
+    loadAudit();
+  }, 300);
+});
+
+/* ------------------------------------------------------------- config */
+
+async function loadConfig() {
+  try {
+    const cfg = await api("/api/config");
+    if (!cfg) return;
+    state.cfg = cfg;
+    state.cfgPending = null;
+    $("cfg-err").classList.add("hidden");
+    $("cfg-danger").classList.add("hidden");
+    if (!state.cfgEditDirty) {
+      $("cfg-edit").value = JSON.stringify(cfg, null, 2);
+    }
+    renderPolicy(cfg);
+    const ro = state.snap ? state.snap.readOnly : false;
+    $("cfg-status").textContent = ro ? "read-only gateway — apply disabled" : "loaded from disk · keys are masked";
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+function renderPolicy(cfg) {
+  const wrap = $("cfg-policy");
+  const items = [];
+  const p = cfg.privacy || {};
+  items.push(["privacy", p.enabled ? `<span class="plug">on · ${esc(p.mode || "rewrite")}</span>${p.blockOnCritical ? " · hard-block critical" : ""}` : `<span class="plug">off</span>`]);
+  const t = cfg.tools || {};
+  items.push(["tools", t.enabled !== false ? `${(t.allowList || []).length} allowed · shell ${t.shell && t.shell.enabled ? "on" : "off"}` : "off"]);
+  const d = cfg.delegation || {};
+  items.push(["delegation", `${(d.targets || []).length} targets · ${(d.fallback || []).length} fallbacks`]);
+  items.push(["legacy mode", cfg.legacyDelegation ? `<span class="plug">DELEGATE</span>` : `<span class="plug">ASK</span>`]);
+  const l = cfg.local || {};
+  items.push(["worker", `${esc(l.provider || "—")} · ${esc(l.modelPath || "—")}${l.apiKeySet ? " · key set" : ""}`]);
+  items.push(["remotes", `${(cfg.providers || []).filter((x) => x.enabled).length} enabled / ${(cfg.providers || []).length}`]);
+  if (cfg.teacher && cfg.teacher.model) items.push(["teacher", esc(cfg.teacher.model)]);
+  items.push(["audit log", p.auditLogPath ? `<code style="font-size:10.5px">${esc(p.auditLogPath)}</code>` : "off"]);
+  wrap.innerHTML = `<div class="policy-list">${items
+    .map(([k, v]) => `<div class="row"><span class="lbl">${k}</span><span class="val">${v}</span></div>`)
+    .join("")}</div>`;
+}
+
+$("cfg-edit").addEventListener("input", () => {
+  state.cfgEditDirty = true;
+  $("cfg-danger").classList.add("hidden");
+  $("cfg-err").classList.add("hidden");
+  state.cfgPending = null;
+});
+
+async function applyConfig(confirm) {
+  let patch;
+  try {
+    patch = JSON.parse($("cfg-edit").value);
+  } catch (err) {
+    $("cfg-err").textContent = "invalid JSON: " + err.message;
+    $("cfg-err").classList.remove("hidden");
+    return;
+  }
+  const headers = { "Content-Type": "application/json" };
+  if (confirm) headers["X-Confirm-Danger"] = "true";
+  try {
+    const out = await api("/api/config", { method: "POST", headers, body: JSON.stringify(patch) });
+    if (!out) return;
+    toast("config applied");
+    state.cfgEditDirty = false;
+    $("cfg-edit").value = JSON.stringify(out, null, 2);
+    $("cfg-danger").classList.add("hidden");
+    $("cfg-err").classList.add("hidden");
+    state.cfg = out;
+    renderPolicy(out);
+    state.snap = state.snap || {};
+    state.snap.readOnly = (out && (out.readOnly || false)) || (state.snap.readOnly || false);
+    setTimeout(loadStatus, 400);
+    setTimeout(loadSnapshot, 400);
+  } catch (err) {
+    if (err.status === 409 && err.body && err.body.error && err.body.error.dangerous_changes) {
+      state.cfgPending = patch;
+      const list = $("cfg-danger-list");
+      list.innerHTML = err.body.error.dangerous_changes.map((x) => `<li>${esc(x)}</li>`).join("");
+      $("cfg-danger").classList.remove("hidden");
+      return;
+    }
+    $("cfg-err").textContent = String(err.message || err);
+    $("cfg-err").classList.remove("hidden");
+  }
+}
+
+$("cfg-apply").addEventListener("click", () => applyConfig(false));
+$("cfg-confirm").addEventListener("click", () => applyConfig(true));
+$("cfg-reload").addEventListener("click", () => {
+  $("cfg-edit").value = state.cfg ? JSON.stringify(state.cfg, null, 2) : "{}";
+  state.cfgEditDirty = false;
+  loadConfig();
+});
+$("lib-refresh").addEventListener("click", loadSnapshot);
+
+/* ------------------------------------------------------------- first-run setup wizard */
+
+const wiz = {
+  open: false,
+  step: 1,
+  provider: null, // "ollama" | "llama.cpp" | "unsloth"
+  model: null, // catalog entry ({id,size,..}) or {local:true, id, runner}
+  busy: false,
+  pollTimer: null,
+};
+
+function wizCatalogKey(p) {
+  if (p === "llama.cpp") return "gguf";
+  if (p === "unsloth") return "unsloth";
+  return "ollama";
+}
+
+async function loadSetup() {
+  try {
+    const s = await api("/api/setup");
+    if (!s) return;
+    state.setup = s;
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitForTask(key, statusEl) {
+  const deadline = Date.now() + 30 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await sleep(1200);
+    if (state.quitted) return true;
+    let snap;
+    try {
+      snap = await api("/api/runners");
+    } catch (err) {
+      toast(String(err.message || err));
+      return false;
+    }
+    if (!snap) return true;
+    state.snap = snap;
+    const t = (snap.tasks || {})[key];
+    if (statusEl) {
+      if (t) {
+        statusEl.innerHTML = `<div class="task"><div style="display:flex;justify-content:space-between"><span>${esc(t.status || "")}</span><span>${t.pct || 0}%</span></div><div class="task-bar"><i class="${t.status === "error" ? "bad" : ""}" style="width:${Math.max(2, t.pct || 0)}%"></i></div></div>`;
+      } else {
+        statusEl.innerHTML = `<div class="sw-progress-line">done</div>`;
+      }
+    }
+    if (t && t.status === "error") {
+      toast(t.detail || "that step failed");
+      return false;
+    }
+    if (!t || t.done) return true;
+  }
+  toast("that step timed out");
+  return false;
+}
+
+function wizPickModel(m) {
+  wiz.model = m;
+  renderWiz();
+}
+
+function wizInstallProvider(p) {
+  wiz.provider = p;
+  wiz.model = null;
+  renderWiz();
+}
+
+function wizOpen() {
+  wiz.open = true;
+  wiz.step = 1;
+  wiz.provider = null;
+  wiz.model = null;
+  loadSetup().then(renderWiz);
+}
+
+function wizClose() {
+  wiz.open = false;
+  wiz.step = 1;
+  wiz.provider = null;
+  wiz.model = null;
+  $("setup-wizard").classList.add("hidden");
+  loadSnapshot();
+}
+
+async function wizSkip() {
+  try {
+    await api("/api/setup/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skipped: true }),
+    });
+    toast("setup skipped — the command center is fully unlocked");
+    wizClose();
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+function wizTaskStatus(p) {
+  const t = state.snap && state.snap.tasks ? state.snap.tasks["setup::" + p] : null;
+  return t || null;
+}
+
+function renderWiz() {
+  const el = $("setup-wizard");
+  if (!wiz.open) {
+    el.classList.add("hidden");
+    return;
+  }
+  el.classList.remove("hidden");
+  const body = $("sw-body");
+  $("sw-back").classList.toggle("hidden", wiz.step === 1);
+  $("sw-back").classList.toggle("disabled", wiz.busy);
+  $("sw-back").disabled = wiz.busy;
+  $("sw-next").classList.toggle("hidden", wiz.step !== 2);
+  $("sw-next").textContent = wiz.model ? "finish →" : "pick a model first";
+  if (wiz.step === 1) {
+    $("sw-step-label").textContent = "1 of 3 — pick a local runner";
+    $("sw-bar-fill").style.width = "33%";
+    body.innerHTML = renderWizRunners();
+    const cards = body.querySelectorAll(".sw-provider[data-id]");
+    for (const c of cards) {
+      c.addEventListener("click", () => {
+        const p = state.setup.providers.find((x) => x.id === c.dataset.id);
+        wizPickProvider(p);
+      });
+    }
+    for (const b of body.querySelectorAll("button[data-install]")) {
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (wiz.busy) return;
+        const id = b.dataset.install;
+        wiz.busy = true;
+        renderWiz();
+        try {
+          const out = await api("/api/setup/install", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: id }),
+          });
+          if (!out) {
+            wiz.busy = false;
+            renderWiz();
+            return;
+          }
+          const statusEl = $("sw-body").querySelector(`.sw-provider[data-id="${id}"] .sw-install-status`);
+          const ok = await waitForTask("setup::" + id, statusEl);
+          wiz.busy = false;
+          if (ok) {
+            await loadSetup();
+            toast(id + " is ready");
+          }
+          renderWiz();
+        } catch (err) {
+          wiz.busy = false;
+          toast(String(err.message || err));
+          renderWiz();
+        }
+      });
+    }
+    return;
+  }
+  if (wiz.step === 2) {
+    $("sw-step-label").textContent = "2 of 3 — pick a model";
+    $("sw-bar-fill").style.width = "66%";
+    body.innerHTML = renderWizModels();
+    const rows = body.querySelectorAll(".sw-model[data-model]");
+    for (const row of rows) {
+      row.addEventListener("click", () => {
+        if (wiz.busy) return;
+        const m = JSON.parse(row.dataset.model);
+        wizPickModel(m);
+      });
+    }
+    const search = $("sw-model-search");
+    if (search) {
+      search.addEventListener("input", () => {
+        const q = search.value.trim().toLowerCase();
+        for (const row of body.querySelectorAll(".sw-model")) {
+          const label = (row.dataset.label || "").toLowerCase();
+          row.style.display = label.includes(q) ? "" : "none";
+        }
+      });
+    }
+    return;
+  }
+  $("sw-step-label").textContent = "3 of 3 — start the worker";
+  $("sw-bar-fill").style.width = "100%";
+  body.innerHTML = renderWizRun();
+  const go = $("sw-run");
+  if (go) go.addEventListener("click", wizExecute);
+}
+
+function wizPickProvider(p, force) {
+  if (!p || p.id === wiz.provider) return;
+  wiz.provider = p.id;
+  wiz.model = null;
+  if (!force && !p.installed) return;
+  wiz.step = 2;
+  renderWiz();
+}
+
+function renderWizRunners() {
+  const prov = state.setup ? state.setup.providers || [] : [];
+  const readOnly = state.setup ? state.setup.readOnly : false;
+  if (!prov.length) {
+    return `<div class="empty">no runner information — check the gateway token</div>`;
+  }
+  const html = prov.map((p) => {
+    const t = wizTaskStatus(p.id);
+    const installing = t && !t.done && t.status !== "error";
+    const status =
+      p.running ? `<span class="dot live" style="display:inline-block;vertical-align:middle;margin-right:6px"></span>running` :
+      p.installed ? "installed" : "not detected";
+    const sel = wiz.provider === p.id ? " sel" : "";
+    const statusHtml = installing
+      ? `<div class="sw-install-status"><div class="task"><div style="display:flex;justify-content:space-between"><span>${esc(t.status || "installing")}…</span><span>${t.pct || 0}%</span></div><div class="task-bar"><i style="width:${Math.max(2, t.pct || 0)}%"></i></div></div></div>`
+      : `<div class="sw-install-status"></div>`;
+    const btns = [];
+    if (!installing) {
+      if (p.installed) {
+        btns.push(`<button class="btn primary sm" data-choose="${esc(p.id)}">use this runner</button>`);
+      } else if (!readOnly) {
+        btns.push(`<button class="btn sm" data-install="${esc(p.id)}">install ${esc(p.name)}</button>`);
+        btns.push(`<button class="btn ghost sm" data-choose="${esc(p.id)}">i already have it</button>`);
+      }
+    }
+    return `<div class="sw-provider${sel}" data-id="${esc(p.id)}">
+      <div class="sw-p-head">
+        <b>${esc(p.name)}</b>
+        <span class="sw-p-status">${status}</span>
+      </div>
+      <div class="sw-p-note">${esc(p.note || "")}</div>
+      ${p.binary ? `<div class="sw-p-bin">${esc(p.binary)}</div>` : ""}
+      ${statusHtml}
+      <div class="sw-p-acts">${btns.join("")}</div>
+    </div>`;
+  }).join("");
+  return `<div class="sw-hint">everything the router needs to run local is one of these. Already installed? Just pick it — installing from here is optional.</div>
+          <div class="sw-runners">${html}</div>`;
+}
+
+$("sw-body").addEventListener("click", (e) => {
+  const choose = e.target.closest("button[data-choose]");
+  if (choose) {
+    const p = state.setup.providers.find((x) => x.id === choose.dataset.choose);
+    wizPickProvider(p, true);
+  }
+});
+
+function wizExistingModels() {
+  const models = state.snap ? state.snap.models || [] : [];
+  return models.map((m) => ({ local: true, id: m.id, runner: m.runner, size: m.sizeBytes }));
+}
+
+function renderWizModels() {
+  if (!wiz.provider) return `<div class="empty">pick a runner first</div>`;
+  const cat = wizCatalogKey(wiz.provider);
+  const catalog = (state.setup && state.setup.catalog ? state.setup.catalog[cat] : []) || [];
+  const existing = wizExistingModels();
+  const rows = [];
+  for (const m of catalog) {
+    const label = m.id + (m.size ? " · " + m.size : "");
+    rows.push(`<div class="sw-model" data-model="${esc(JSON.stringify({ catalog: true, ...m, runner: wiz.provider }))}" data-label="${esc(label.toLowerCase())}">
+      <span class="sw-m-id"><b>${esc(m.id)}</b>${m.quant ? ` <span class="badge">${esc(m.quant)}</span>` : ""}</span>
+      <span class="sw-m-size">${esc(m.size || "")}${m.note ? " · " + esc(m.note) : ""}</span>
+    </div>`);
+  }
+  let existingHtml = "";
+  if (existing.length) {
+    existingHtml = `<div class="sw-sec-title">already on this machine</div>` +
+      existing.map((m) => `<div class="sw-model" data-model="${esc(JSON.stringify(m))}" data-label="${esc(m.id.toLowerCase())}">
+        <span class="sw-m-id"><b>${esc(m.id)}</b></span>
+        <span class="sw-m-size">${runnerBadge(m.runner)} · ${fmtSize(m.size)}</span>
+      </div>`).join("");
+  }
+  return `<div class="sw-hint">these run on <b>${esc(wiz.provider)}</b> — all open-source. Pick one and the wizard will fetch + launch it.</div>
+          <input id="sw-model-search" class="search" style="width:100%" placeholder="filter models…" spellcheck="false">
+          <div class="sw-models">${rows.join("")}</div>
+          ${existingHtml}`;
+}
+
+function renderWizRun() {
+  const m = wiz.model;
+  if (!m) return `<div class="empty">no model picked</div>`;
+  const plan = [];
+  if (m.local) {
+    plan.push(["runner", wiz.provider], ["model", m.id], ["action", "launch as the worker"]);
+  } else if (wiz.provider === "ollama") {
+    plan.push(["runner", "ollama"], ["model", m.id], ["action", "pull from the ollama library, then launch"]);
+  } else if (wiz.provider === "llama.cpp") {
+    plan.push(["runner", "llama.cpp"], ["model", m.id], ["source", m.repo], ["action", "download the GGUF, then launch"]);
+  } else {
+    plan.push(["runner", "unsloth → llama.cpp"], ["model", m.id], ["action", "convert to GGUF, then launch (takes a while)"]);
+  }
+  return `<div class="sw-summary">${plan
+    .map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(v)}</b></div>`)
+    .join("")}</div>
+    <div class="sw-run-status" id="sw-run-status"></div>
+    <button class="btn primary" id="sw-run" ${wiz.busy ? "disabled" : ""}>${wiz.busy ? "working…" : "set up the worker"}</button>`;
+}
+
+async function wizExecute() {
+  if (wiz.busy) return;
+  const m = wiz.model;
+  if (!m) return;
+  wiz.busy = true;
+  renderWiz();
+  const statusEl = $("sw-run-status");
+  const setStatus = (txt) => {
+    if (statusEl) statusEl.textContent = txt;
+  };
+  let target = null;
+  let runner = wiz.provider;
+  try {
+    if (m.local) {
+      target = m.id;
+      runner = m.runner || wiz.provider;
+      setStatus("launching…");
+    } else if (wiz.provider === "ollama") {
+      if (!(state.setup.providers || []).find((p) => p.id === "ollama" && p.running)) {
+        setStatus("booting the ollama daemon…");
+        await api("/api/runners/boot", { method: "POST", body: "{}" });
+      }
+      setStatus("pulling " + m.id + " from the ollama library…");
+      await api("/api/models/pull", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: m.id }),
+      });
+      if (!(await waitForTask("pull", statusEl))) throw new Error("pull failed");
+      target = m.id;
+    } else if (wiz.provider === "llama.cpp") {
+      setStatus("downloading " + m.file + "…");
+      await api("/api/models/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo: m.repo, file: m.file }),
+      });
+      if (!(await waitForTask("download", statusEl))) throw new Error("download failed");
+      const found = (state.snap.models || []).find((x) => x.id === m.file);
+      target = found ? found.id : m.file;
+    } else {
+      setStatus("converting " + m.repo + " to GGUF…");
+      await api("/api/models/convert", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo: m.repo, quant: "q4_k_m" }),
+      });
+      if (!(await waitForTask("convert", statusEl))) throw new Error("convert failed");
+      const before = new Set((state.snap.models || []).map((x) => x.id));
+      const deadline = Date.now() + 3 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await sleep(1200);
+        let snap;
+        try {
+          snap = await api("/api/runners");
+        } catch { continue; }
+        if (!snap) break;
+        state.snap = snap;
+        const fresh = (snap.models || []).find((x) => !before.has(x.id) && String(x.id).endsWith(".gguf"));
+        if (fresh) {
+          target = fresh.id;
+          break;
+        }
+      }
+      if (!target) throw new Error("converted model not found");
+    }
+    setStatus("loading the worker…");
+    const out = await api("/api/runner/launch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: target, runner }),
+    });
+    if (!out) return;
+    if (out.ok) {
+      await api("/api/setup/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: wiz.provider, model: target }),
+      });
+      toast(`worker → ${out.worker || target}`);
+      wiz.busy = false;
+      wizClose();
+    } else {
+      throw new Error(out.error || "launch failed");
+    }
+  } catch (err) {
+    wiz.busy = false;
+    toast(String(err.message || err));
+    renderWiz();
+  }
+}
+
+$("sw-back").addEventListener("click", () => {
+  if (wiz.busy || wiz.step === 1) return;
+  wiz.step -= 1;
+  wiz.model = null;
+  if (wiz.step === 1) wiz.provider = null;
+  renderWiz();
+});
+$("sw-next").addEventListener("click", () => {
+  if (wiz.busy || wiz.step !== 2 || !wiz.model) return;
+  wiz.step = 3;
+  renderWiz();
+});
+$("sw-skip").addEventListener("click", wizSkip);
+
+$("setup-btn").addEventListener("click", () => {
+  loadSetup().then(() => {
+    if (state.setup && state.setup.readOnly) {
+      toast("this gateway is read-only — setup is disabled");
+      return;
+    }
+    wizOpen();
+  });
+});
+
+/* ------------------------------------------------------------- quit */
+
+$("quit-btn").addEventListener("click", async () => {
+  if (state.quitted || !confirm("Stop the gateway? This kills the serve process and the dashboard.")) return;
+  try {
+    const out = await api("/api/quit", { method: "POST", body: "{}" });
+    if (!out) return;
+    state.quitted = true;
+    $("quit-overlay").classList.remove("hidden");
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+});
+
+/* ------------------------------------------------------------- toasts */
+
+const toastBox = document.createElement("div");
+toastBox.id = "toasts";
+document.body.appendChild(toastBox);
+
+function toast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  toastBox.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+/* ------------------------------------------------------------- boot */
+
+function renderAll() {
+  if (!state.snap) return;
+  renderHeader();
+  renderOverview();
+  renderModels();
+  renderRunnerCards();
+  renderWorker();
+  renderTasks();
+  renderBottom();
+}
+
+function init() {
+  if (!state.token) {
+    const t = consumeUrlToken() || localStorage.getItem(TOKEN_KEY);
+    if (!t) {
+      showTokenModal();
+      return;
+    }
+    state.token = t;
+    localStorage.setItem(TOKEN_KEY, t);
+  }
+  $("token-modal").classList.add("hidden");
+  bindLoadActions();
+  connectEvents();
+  loadSnapshot();
+  loadStatus();
+  renderEventsTabBadge();
+  setInterval(loadSnapshot, 4000);
+  setInterval(loadStatus, 10000);
+  loadSetup().then(() => {
+    const s = state.setup;
+    if (s && s.firstRun && !s.readOnly && !state.quitted) {
+      wiz.open = true;
+      wiz.step = 1;
+      renderWiz();
+    }
+  });
+}
+
+init();

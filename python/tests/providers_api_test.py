@@ -1,0 +1,247 @@
+"""Provider registry tests — catalog shape, add/update/remove key flows with
+masking, the danger-confirm 409 contract, and a hermetic live-test call."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+from fastapi.testclient import TestClient
+
+from alone_router.gateway import providers_api as pa
+from alone_router.gateway.gateway import LlmGateway
+from alone_router.providers.catalog import CATALOG, PROVIDER_CATALOG, catalog_dicts, spec_for
+from alone_router.providers.remote.base import ProviderCallResult
+
+
+async def _router(tmp_path):  # noqa: ANN001
+    from alone_router.core.router import AloneRouter
+
+    cfg = {
+        "knowledge": {"dir": str(tmp_path / "k"), "topK": 3, "maxNotes": 10, "stalenessDays": 30},
+        "privacy": {"enabled": True, "mode": "rewrite", "blockOnCritical": True},
+    }
+    p = str(tmp_path / "config.json")
+    with open(p, "w") as f:
+        json.dump(cfg, f)
+    return await AloneRouter.init(p)
+
+
+def _gw(tmp_path, **kw) -> LlmGateway:  # noqa: ANN001
+    router = asyncio.run(_router(tmp_path))
+    return LlmGateway(router, port=0, auth_token="t", **kw)
+
+
+def _h() -> dict:  # noqa: ANN001
+    return {"Authorization": "Bearer t"}
+
+
+# ---------------------------------------------------------------------------
+# catalog
+# ---------------------------------------------------------------------------
+
+
+def test_catalog_shape() -> None:
+    assert 20 <= len(PROVIDER_CATALOG) <= 40, "registry should cover ~20-30 common providers"
+    ids = [p.id for p in PROVIDER_CATALOG]
+    assert len(set(ids)) == len(ids), "catalog ids must be unique"
+    for p in PROVIDER_CATALOG:
+        assert p.type in ("openai-compat", "anthropic")
+        assert p.baseUrl.startswith("https://")
+        assert p.defaultModel
+        assert spec_for(p.id) is p
+    d = catalog_dicts()
+    assert d[0]["id"] == "openai" and d[0]["type"] == "openai-compat"
+    assert "anthropic" in CATALOG
+
+
+# ---------------------------------------------------------------------------
+# API surface
+# ---------------------------------------------------------------------------
+
+
+def test_providers_get_auth_and_shape(tmp_path) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path)
+    with TestClient(gw.app) as client:
+        assert client.get("/api/providers").status_code == 401
+        r = client.get("/api/providers", headers=_h())
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["catalog"]) >= 20 and body["accounts"] == [] and body["readOnly"] is False
+    asyncio.run(gw.router.stop())
+
+
+def test_providers_get_masks_keys(tmp_path) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    with client:
+        secret = "sk-abcdef1234567890-wxyz"
+        r = client.post(
+            "/api/providers/key",
+            json={"providerId": "openai", "apiKey": secret, "model": "gpt-4o-mini"},
+            headers=_h(),
+        )
+        assert r.status_code == 200
+        out = r.json()
+        assert out["ok"] is True
+        acc = out["account"]
+        assert acc["apiKeySet"] is True
+        assert acc["apiKeyMasked"] is not None and secret not in json.dumps(out)
+        assert acc["apiKeyMasked"].startswith("sk-a") and acc["apiKeyMasked"].endswith("wxyz")
+        assert acc["enabled"] is True and acc["type"] == "openai-compat"
+        assert acc["baseUrl"] == "https://api.openai.com/v1"
+        get = client.get("/api/providers", headers=_h()).json()
+        assert get["accounts"][0]["apiKeyMasked"] == acc["apiKeyMasked"]
+        assert secret not in json.dumps(get)
+    asyncio.run(gw.router.stop())
+
+
+def test_add_key_updates_config_and_registry(tmp_path) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    with client:
+        r = client.post(
+            "/api/providers/key",
+            json={"providerId": "deepseek", "apiKey": "sk-ds-1111", "model": "deepseek-chat"},
+            headers=_h(),
+        )
+        assert r.status_code == 200
+        cfg = gw.router.config
+        ds = next((p for p in cfg.providers if p.name == "deepseek"), None)
+        assert ds is not None and ds.api_key == "sk-ds-1111" and ds.enabled is True
+        assert ds.models == ["deepseek-chat", "deepseek-chat", "deepseek-reasoner"] or "deepseek-chat" in ds.models
+        assert ds.base_url == "https://api.deepseek.com/v1"
+        assert "deepseek" in gw.router.remotes.list(), "apply_config must register the live pool"
+
+        r2 = client.post(
+            "/api/providers/key",
+            json={"providerId": "deepseek", "apiKey": "sk-ds-2222", "model": "deepseek-reasoner"},
+            headers=_h(),
+        )
+        assert r2.status_code == 200
+        cfg2 = gw.router.config
+        ds2 = next((p for p in cfg2.providers if p.name == "deepseek"), None)
+        assert ds2 is not None and ds2.api_key == "sk-ds-2222"
+        assert ds2.default_model == "deepseek-reasoner"
+        assert "deepseek-chat" in ds2.models, "models should merge, not reset"
+    asyncio.run(gw.router.stop())
+
+
+def test_add_key_validation(tmp_path) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    with client:
+        r = client.post("/api/providers/key", json={"providerId": "not-a-provider", "apiKey": "x"}, headers=_h())
+        assert r.status_code == 400
+        assert "catalog" in r.json()["error"]["message"]
+
+        r = client.post("/api/providers/key", json={"providerId": "openai"}, headers=_h())
+        assert r.status_code == 400 and "apiKey" in r.json()["error"]["message"]
+
+        r = client.post("/api/providers/key", json={"providerId": "openai", "apiKey": "  "}, headers=_h())
+        assert r.status_code == 400
+    asyncio.run(gw.router.stop())
+
+
+def test_update_model_keeps_existing_key(tmp_path) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    with client:
+        client.post(
+            "/api/providers/key",
+            json={"providerId": "cerebras", "apiKey": "csk-99", "model": "llama-3.3-70b"},
+            headers=_h(),
+        )
+        r = client.post("/api/providers/key", json={"providerId": "cerebras", "model": "llama-3.1-8b"}, headers=_h())
+        assert r.status_code == 200
+        cfg = gw.router.config
+        c = next((p for p in cfg.providers if p.name == "cerebras"), None)
+        assert c is not None and c.api_key == "csk-99", "empty apiKey must keep the stored key"
+        assert c.default_model == "llama-3.1-8b"
+    asyncio.run(gw.router.stop())
+
+
+def test_delete_key_danger_confirm(tmp_path) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    with client:
+        client.post(
+            "/api/providers/key",
+            json={"providerId": "groq", "apiKey": "gsk-1234", "model": "llama-3.3-70b-versatile"},
+            headers=_h(),
+        )
+        before = len(gw.router.config.providers)
+        r = client.request("DELETE", "/api/providers/key", json={"providerId": "groq"}, headers=_h())
+        assert r.status_code == 409
+        danger = r.json()["error"]
+        assert danger["type"] == "danger_zone_required" and "groq" in danger["dangerous_changes"][0]
+        assert len(gw.router.config.providers) == before, "unconfirmed delete must not apply"
+
+        r2 = client.request(
+            "DELETE", "/api/providers/key", json={"providerId": "groq"}, headers={**_h(), "x-confirm-danger": "true"}
+        )
+        assert r2.status_code == 200 and r2.json()["removed"] == "groq"
+        assert len(gw.router.config.providers) == before - 1
+        assert "groq" not in gw.router.remotes.list()
+
+        r3 = client.request(
+            "DELETE", "/api/providers/key", json={"providerId": "groq"}, headers={**_h(), "x-confirm-danger": "true"}
+        )
+        assert r3.status_code == 404
+    asyncio.run(gw.router.stop())
+
+
+class _FakeRemote:
+    type = "openai-compat"
+    name = "fake"
+
+    async def call(self, model, messages, options=None):  # noqa: ANN001, ANN202
+        self.called_model = model
+        return ProviderCallResult(content="pong", model=model, tokens_in=1, tokens_out=1, latency_ms=42)
+
+    async def aclose(self) -> None:  # noqa: ANN201
+        pass
+
+
+def test_providers_test_endpoint(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    fake = _FakeRemote()
+
+    def _fake_build(cfg, key):  # noqa: ANN001, ANN202
+        return fake
+
+    monkeypatch.setattr(pa, "build_provider", _fake_build)
+    with client:
+        r = client.post(
+            "/api/providers/key",
+            json={"providerId": "mistral", "apiKey": "mg-1", "model": "mistral-small-latest"},
+            headers=_h(),
+        )
+        assert r.status_code == 200
+        t = client.post(
+            "/api/providers/test",
+            json={"providerId": "mistral", "model": "mistral-small-latest"},
+            headers=_h(),
+        )
+        assert t.status_code == 200
+        out = t.json()
+        assert out["ok"] is True and out["latencyMs"] == 42 and out["reply"] == "pong"
+        assert fake.called_model == "mistral-small-latest"
+
+        nf = client.post("/api/providers/test", json={"providerId": "nope"}, headers=_h())
+        assert nf.status_code == 404
+    asyncio.run(gw.router.stop())
+
+
+def test_providers_key_blocked_on_read_only(tmp_path) -> None:  # noqa: ANN001
+    gw = _gw(tmp_path, read_only=True)
+    client = TestClient(gw.app)
+    with client:
+        assert (
+            client.post("/api/providers/key", json={"providerId": "openai", "apiKey": "x"}, headers=_h()).status_code
+            == 403
+        )
+        req = client.request("DELETE", "/api/providers/key", json={"providerId": "openai"}, headers=_h())
+        assert req.status_code == 403
+    asyncio.run(gw.router.stop())

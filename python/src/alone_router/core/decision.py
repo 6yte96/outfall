@@ -1,0 +1,134 @@
+"""Port of `src/core/decision.ts` — pure routing-decision functions.
+
+The only routing logic in the system: DELEGATE parsing + instruction/refusal
+detection + ASK envelope parsing. Kept free of I/O so it stays trivially
+testable and picklable.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+DELEGATE_RE = re.compile(r"^DELEGATE\s+(.+)$", re.MULTILINE)
+
+ASK_RE = re.compile(r"^ASK\b", re.MULTILINE)
+
+ASK_ALLOWED_FIELDS = {"goal", "tools", "attempt", "errorClass"}
+
+# Capability refusals only — instructional answers ("step 1", code fences) are
+# legitimate worker output and must not force a paid remote call.
+REFUSAL_MARKERS: list[re.Pattern[str]] = [
+    re.compile(r"\bi (can'?t|cannot|am not able to|don'?t have)\b", re.IGNORECASE),
+    re.compile(r"\bi'?m (sorry|just an?|a text[ -]based)", re.IGNORECASE),
+    re.compile(r"\bno (tools|access|permissions)\b", re.IGNORECASE),
+    re.compile(r"\bas an? (ai|assistant|language model)\b", re.IGNORECASE),
+]
+
+
+def has_delegate_signal(text: str) -> bool:
+    return bool(DELEGATE_RE.search(text.strip()))
+
+
+def extract_delegate_reason(text: str) -> str:
+    m = DELEGATE_RE.search(text.strip())
+    return m.group(1).strip() if m else "complex task"
+
+
+def is_refusal_or_instruction(text: str) -> bool:
+    lower = text.lower()
+    return any(re_.search(lower) for re_ in REFUSAL_MARKERS)
+
+
+def should_delegate(text: str) -> bool:
+    return has_delegate_signal(text) or is_refusal_or_instruction(text)
+
+
+def strip_control_tokens(text: str) -> str:
+    return DELEGATE_RE.sub("", text).strip()
+
+
+def has_ask_signal(text: str) -> bool:
+    return bool(ASK_RE.search(text.strip()))
+
+
+@dataclass
+class AskParse:
+    ok: bool
+    payload: dict | None = None
+    reason: str | None = None
+    extras: list[str] = field(default_factory=list)
+
+
+def parse_ask(text: str) -> AskParse | None:
+    """Parse an ASK line from worker output.
+
+    Returns None when no ASK signal is present; AskParse(ok=False) for a
+    malformed envelope (never sent); AskParse(ok=True) with a validated,
+    canonical payload.
+    """
+    stripped = text.strip()
+    m = ASK_RE.search(stripped)
+    if not m:
+        return None
+    body = stripped[m.end() :].lstrip()
+    if not body:
+        return AskParse(ok=False, reason="missing payload")
+    try:
+        raw, _end = json.JSONDecoder().raw_decode(body)
+    except json.JSONDecodeError:
+        return AskParse(ok=False, reason="unparseable JSON")
+    if not isinstance(raw, dict):
+        return AskParse(ok=False, reason="payload must be a JSON object")
+
+    extras = [k for k in raw if k not in ASK_ALLOWED_FIELDS]
+    if extras:
+        return AskParse(ok=False, reason=f"disallowed fields: {', '.join(sorted(extras))}", extras=extras)
+    goal = raw.get("goal")
+    tools = raw.get("tools")
+    if not isinstance(goal, str) or not goal.strip():
+        return AskParse(ok=False, reason="'goal' is required and must be a non-empty string")
+    if len(goal) > 300:
+        return AskParse(ok=False, reason="'goal' exceeds 300 characters")
+    if not isinstance(tools, list) or not all(isinstance(t, str) and t for t in tools):
+        return AskParse(ok=False, reason="'tools' is required and must be a list of tool names")
+    attempt = raw.get("attempt")
+    err_class = raw.get("errorClass")
+    if attempt is not None and not isinstance(attempt, str):
+        return AskParse(ok=False, reason="'attempt' must be a string or null")
+    if err_class is not None and not isinstance(err_class, str):
+        return AskParse(ok=False, reason="'errorClass' must be a string or null")
+
+    return AskParse(
+        ok=True,
+        payload={
+            "goal": goal.strip(),
+            "tools": [t.strip() for t in tools][:20],
+            "attempt": attempt,
+            "errorClass": err_class,
+        },
+        extras=extras,
+    )
+
+
+def canonical_envelope(payload: dict) -> str:
+    """Re-serialize an ASK payload — the worker's raw text is never sent."""
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+__all__ = [
+    "ASK_ALLOWED_FIELDS",
+    "ASK_RE",
+    "AskParse",
+    "DELEGATE_RE",
+    "REFUSAL_MARKERS",
+    "canonical_envelope",
+    "extract_delegate_reason",
+    "has_ask_signal",
+    "has_delegate_signal",
+    "is_refusal_or_instruction",
+    "parse_ask",
+    "should_delegate",
+    "strip_control_tokens",
+]

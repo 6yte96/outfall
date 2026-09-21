@@ -1,0 +1,355 @@
+"""Pydantic contracts mirroring the TS `src/shared/types.ts` 1:1.
+
+Field aliases are camelCase so existing `alone-router.config.json` files and
+wire payloads stay byte-compatible with the JS implementation.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+# ---------------------------------------------------------------------------
+# Delegation contract
+# ---------------------------------------------------------------------------
+
+
+class ContextItem(BaseModel):
+    type: Literal["file", "snippet", "result", "error"] = "snippet"
+    path: str | None = None
+    content: str
+    metadata: dict = Field(default_factory=dict)
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class TaskConstraints(BaseModel):
+    max_iterations: int = Field(alias="maxIterations")
+    max_cost: float = Field(alias="maxCost")
+    timeout_sec: int = Field(alias="timeoutSec")
+    max_output_tokens: int = Field(alias="maxOutputTokens")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class Artifact(BaseModel):
+    path: str
+    action: Literal["created", "modified", "deleted"]
+    diff: str | None = None
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class ResponseFormat(BaseModel):
+    required_sections: list[str] = Field(alias="requiredSections")
+    include_code_blocks: bool = Field(alias="includeCodeBlocks")
+    include_explanation: bool = Field(alias="includeExplanation")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class Delegation(BaseModel):
+    task_id: str = Field(alias="taskId")
+    task: str
+    context: list[ContextItem]
+    allowed_tools: list[str] = Field(alias="allowedTools")
+    constraints: TaskConstraints
+    response_format: ResponseFormat = Field(alias="responseFormat")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class DelegationResult(BaseModel):
+    task_id: str = Field(alias="taskId")
+    success: bool
+    summary: str
+    details: str
+    artifacts: list[Artifact] = Field(default_factory=list)
+    cost: float = 0.0
+    tokens_in: int = Field(default=0, alias="tokensIn")
+    tokens_out: int = Field(default=0, alias="tokensOut")
+    error: str | None = None
+    latency_ms: int | None = Field(default=None, alias="latencyMs")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Provider config
+# ---------------------------------------------------------------------------
+
+
+class ProviderAccount(BaseModel):
+    name: str | None = None
+    api_key: str = Field(alias="apiKey")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class ProviderQuota(BaseModel):
+    window: Literal["5h", "daily", "monthly"]
+    token_limit: int = Field(alias="tokenLimit")
+    reset_time: str | None = Field(default=None, alias="resetTime")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class ProviderPricing(BaseModel):
+    input_per_mtok: float = Field(alias="inputPerMtok")
+    output_per_mtok: float = Field(alias="outputPerMtok")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class ProviderConfig(BaseModel):
+    type: Literal["anthropic", "openai-compat"]
+    name: str
+    api_key: str = Field(alias="apiKey")
+    base_url: str | None = Field(default=None, alias="baseUrl")
+    models: list[str] = Field(default_factory=list)
+    default_model: str | None = Field(default=None, alias="defaultModel")
+    pricing: ProviderPricing | None = None
+    accounts: list[ProviderAccount] = Field(default_factory=list)
+    quota: ProviderQuota | None = None
+    enabled: bool = False
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class FallbackRef(BaseModel):
+    provider: str
+    model: str
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class DelegationTarget(BaseModel):
+    task_pattern: str | None = Field(default=None, alias="taskPattern")
+    provider: str
+    model: str
+    max_cost: float | None = Field(default=None, alias="maxCost")
+    max_iterations: int | None = Field(default=None, alias="maxIterations")
+    fallback: list[FallbackRef] = Field(default_factory=list)
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class DelegationDefaults(BaseModel):
+    max_cost: float = Field(alias="maxCost")
+    max_iterations: int = Field(alias="maxIterations")
+    timeout_sec: int = Field(alias="timeoutSec")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class DelegationConfig(BaseModel):
+    targets: list[DelegationTarget] = Field(default_factory=list)
+    fallback: list[FallbackRef] = Field(default_factory=list)
+    defaults: DelegationDefaults
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Local worker config
+# ---------------------------------------------------------------------------
+
+
+class LocalModelConfig(BaseModel):
+    provider: Literal["node-llama-cpp", "ollama", "openai"]
+    model_path: str = Field(alias="modelPath")
+    n_ctx: int = Field(alias="nCtx")
+    n_gpu_layers: int = Field(default=-1, alias="nGpuLayers")
+    base_url: str | None = Field(default=None, alias="baseUrl")
+    api_key: str | None = Field(default=None, alias="apiKey")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Privacy gate config
+# ---------------------------------------------------------------------------
+
+
+class PrivacyPatternConfig(BaseModel):
+    label: str
+    regex: str
+    severity: Literal["critical", "high", "low"]
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class PrivacyConfig(BaseModel):
+    enabled: bool = True
+    mode: Literal["rewrite", "redact"] = "rewrite"
+    patterns: list[PrivacyPatternConfig] | None = None
+    block_on_critical: bool | None = Field(default=None, alias="blockOnCritical")
+    audit_log_path: str | None = Field(default=None, alias="auditLogPath")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Tools config
+# ---------------------------------------------------------------------------
+
+
+class ShellConfig(BaseModel):
+    allow_commands: list[str] = Field(default_factory=list, alias="allowCommands")
+    allow_all: bool | None = Field(default=None, alias="allowAll")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class WebConfig(BaseModel):
+    search_base_url: str | None = Field(default=None, alias="searchBaseUrl")
+    allowed_hosts: list[str] | None = Field(default=None, alias="allowedHosts")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class CompressionConfig(BaseModel):
+    enabled: bool = True
+    max_input_chars: int | None = Field(default=None, alias="maxInputChars")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class ToolsConfig(BaseModel):
+    enabled: bool = True
+    allow_list: list[str] = Field(default_factory=list, alias="allowList")
+    cwd: str
+    shell: ShellConfig | None = None
+    web: WebConfig | None = None
+    max_output_chars: int | None = Field(default=None, alias="maxOutputChars")
+    compression: CompressionConfig | None = None
+    auto_approve: bool = Field(default=True, alias="autoApprove")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Style / logging
+# ---------------------------------------------------------------------------
+
+StyleMode = Literal["none", "caveman", "terse"]
+
+
+class ResponseStyleConfig(BaseModel):
+    worker: StyleMode | None = None
+    remote: StyleMode | None = None
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class RequestLogConfig(BaseModel):
+    path: str | None = None
+    enabled: bool = False
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Teacher chain + knowledge (ASK/AID — competency aid)
+# ---------------------------------------------------------------------------
+
+
+class TeacherConfig(BaseModel):
+    targets: list[DelegationTarget] = Field(default_factory=list)
+    max_asks_per_task: int = Field(default=2, alias="maxAsksPerTask")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+class KnowledgeConfig(BaseModel):
+    dir: str = "~/.alone-router/knowledge"
+    top_k: int = Field(default=3, alias="topK")
+    max_notes: int = Field(default=500, alias="maxNotes")
+    staleness_days: int = Field(default=30, alias="stalenessDays")
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Top-level router config
+# ---------------------------------------------------------------------------
+
+
+class RouterConfig(BaseModel):
+    local: LocalModelConfig
+    providers: list[ProviderConfig] = Field(default_factory=list)
+    delegation: DelegationConfig
+    privacy: PrivacyConfig | None = None
+    tools: ToolsConfig | None = None
+    legacy_delegation: bool | None = Field(default=None, alias="legacyDelegation")
+    style: ResponseStyleConfig | None = None
+    request_log: RequestLogConfig | None = Field(default=None, alias="requestLog")
+    teacher: TeacherConfig | None = None
+    knowledge: KnowledgeConfig | None = None
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+# ---------------------------------------------------------------------------
+# Events
+# ---------------------------------------------------------------------------
+
+EventType = Literal[
+    "delegation_sent",
+    "delegation_result",
+    "text",
+    "error",
+    "cost_update",
+    "tool_call",
+    "tool_result",
+    "privacy_sanitized",
+    "compression",
+    "fallback",
+    "quota_skip",
+    "ask_sent",
+    "ask_result",
+    "ask_rejected",
+    "knowledge_hit",
+]
+
+
+class RouterEvent(BaseModel):
+    type: EventType
+    timestamp: str
+    data: dict = Field(default_factory=dict)
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
+__all__ = [
+    "Artifact",
+    "CompressionConfig",
+    "ContextItem",
+    "Delegation",
+    "DelegationConfig",
+    "DelegationDefaults",
+    "DelegationResult",
+    "DelegationTarget",
+    "EventType",
+    "FallbackRef",
+    "KnowledgeConfig",
+    "LocalModelConfig",
+    "PrivacyConfig",
+    "PrivacyPatternConfig",
+    "ProviderAccount",
+    "ProviderConfig",
+    "ProviderPricing",
+    "ProviderQuota",
+    "RequestLogConfig",
+    "ResponseFormat",
+    "ResponseStyleConfig",
+    "RouterConfig",
+    "RouterEvent",
+    "ShellConfig",
+    "StyleMode",
+    "TaskConstraints",
+    "TeacherConfig",
+    "ToolsConfig",
+    "WebConfig",
+]

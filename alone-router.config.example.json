@@ -64,7 +64,8 @@
     "cwd": ".",
     "shell": { "allowCommands": [], "allowAll": false },
     "web": { "allowedHosts": [] },
-    "compression": { "enabled": true, "maxInputChars": 4000 }
+    "compression": { "enabled": true, "maxInputChars": 4000 },
+    "autoApprove": true
   },
   "legacyDelegation": false,
   "style": { "worker": "none", "remote": "none" },
