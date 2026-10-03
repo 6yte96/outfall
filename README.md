@@ -47,22 +47,23 @@ user request
 
 ## Why it's split like this
 
-| Concern | File | Why |
+| Concern | Module | Why |
 |---|---|---|
-| Decision | `src/core/decision.ts` | The only routing logic in the system — `DELEGATE` parsing + instruction/refusal detection. Testable in isolation. |
-| Tool protocol | `src/tools/protocol.ts` | `TOOL <name> <json-args>` control lines, parsed exactly like `DELEGATE`. |
-| Tool engine | `src/tools/` | Pure-JS executors (file, search, shell with allow-list, git, web) behind an allow-listed registry. Zero binary dependencies. |
-| Privacy gate | `src/privacy/` | Critical-info detector (keys, emails, PII + enterprise patterns), worker-driven rewrite, deterministic redaction fallback, JSONL audit log. |
-| Router loop | `src/core/router.ts` | Worker phase (tools + answers) → privacy gate → delegate phase. Observable via events, costed per tier. |
-| Providers | `src/providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus local workers (Ollama zero-dep, node-llama-cpp optional, or a hosted worker API). |
-| Gateway | `src/server/` | Fastify server exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the React dashboard (SPA built in `dashboard/`). |
-| Contract | `src/shared/types.ts` | `Delegation` / `DelegationResult` — designed so the remote can later run its own agent loop with tools. |
+| Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing + instruction/refusal detection. Pure, no I/O. |
+| Tool protocol | `tools/protocol.py` | `TOOL <name> <json-args>` control lines, parsed exactly like `DELEGATE`. |
+| Tool engine | `tools/` | Plain executors (file, search, shell with allow-list, git, web) behind an allow-listed registry. |
+| Privacy gate | `privacy/` | Critical-info detector (keys, emails, PII + enterprise patterns), worker-driven rewrite, deterministic redaction fallback, JSONL audit log. |
+| Router loop | `core/router.py` | Worker phase (tools + answers) → privacy gate → delegate phase. Observable via events, costed per tier. |
+| Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus local workers (Ollama zero-dep, llama.cpp managed, or a hosted worker API). |
+| Gateway | `gateway/` | FastAPI app exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the bundled vanilla SPA (no build step). |
+| Contract | `contracts/types.py` | `Delegation` / `DelegationResult` — designed so the remote can later run its own agent loop with tools. |
 
 ## Install
 
 ```bash
-bun install        # or npm install
-bun run test       # 122 tests, no network needed
+cd python
+uv sync                      # or: pip install -e ".[dev]"
+uv run pytest                # 207 tests, no network needed
 ```
 
 Copy `alone-router.config.example.json` to `alone-router.config.json` and fill in
@@ -72,37 +73,46 @@ your providers, or point the router at any of the other config locations.
 
 MIT — see [LICENSE](LICENSE).
 
-## Single binary
+## Development
 
 ```bash
-bun run build:cli            # vite build dashboard + tsc library + compile CLI into one executable
-./bin/alone-router status    # local dev link -> bin/alone-router-bin
+uv run pytest            # 207 tests
+uv run ruff check src tests
+uv run mypy src          # strict
 ```
 
-`scripts/build.ts` compiles the whole CLI (router, tools, privacy, gateway, dashboard) into a
-standalone executable with Bun — no Node or `node_modules` needed at runtime. It first builds
-the React dashboard (`vite build`), embeds the dist files into `src/server/dashboard-assets.ts`,
-then compiles everything into the binary. It then points the `bin/alone-router` symlink at the
-freshly built binary, so `./bin/alone-router` always runs your latest dev build. Cross-compile
-with `BUILD_TARGET=bun-linux-arm64 bun run build:cli`.
+There is no build step and no bundler. The dashboard is a plain vanilla-JS/HTML/CSS
+SPA committed as static assets under `python/src/alone_router/gateway/site/` and
+served directly by the gateway. Edit it in place and reload the browser.
 
-Dependencies are kept minimal: `openai` + `@anthropic-ai/sdk` + `fastify` only.
-`node-llama-cpp` is an optional peer — the provider loads it lazily, so the core works without
-it (Ollama needs no install at all). The dashboard is a separate `dashboard/` package
-(React + Vite + TypeScript) — its dev server proxies `/api/*` to a running gateway on 8787.
+Dependencies are kept minimal: `fastapi` + `uvicorn` + `httpx` + `pydantic` +
+`typer` + `anyio`. Ollama needs no install at all; `llama.cpp` models are managed
+by the dashboard control plane or `alone-router setup`.
 
 ## Use
 
-```ts
-import { AloneRouter } from "alone-router"
+```python
+import asyncio
 
-const router = await AloneRouter.init()
+from alone_router.core.config import ConfigManager
+from alone_router.core.router import AloneRouter
 
-const res = await router.chat("what is the capital of france?")
-// worker answers directly:  "Paris."
 
-const res2 = await router.chat("design a microservice architecture for my app")
-// worker says DELEGATE → routed to the configured remote
+async def main() -> None:
+    config = await ConfigManager.load()
+    router = AloneRouter(config)
+
+    res = await router.chat("what is the capital of france?")
+    print(res.text)   # worker answers directly: "Paris."
+
+    res2 = await router.chat("design a microservice architecture for my app")
+    print(res2.text)  # worker says DELEGATE -> routed to the configured remote
+
+    for event in res2.events:          # every phase is observable
+        print(event.kind, event.data)
+
+
+asyncio.run(main())
 ```
 
 ### Configuration (`alone-router.config.json`, `~/.alone-router/config.json`, `.alone-routerrc`)
@@ -216,9 +226,8 @@ per-tier breakdown — worker (local, $0) vs remote (frontier, real money).
 ## Gateway — OpenAI + Anthropic compatible endpoints
 
 `AloneRouter` can be exposed as a drop-in server for existing OpenAI and Anthropic SDKs/clients.
-The gateway is built on **Fastify** (schema-validated routing, typed routes, plugin ecosystem);
-the SSE streaming handlers write directly to the raw response, so live output is untouched by
-framework overhead.
+The gateway is built on **FastAPI**; the SSE streaming handlers are async generators that write
+directly to the raw response, so live output is untouched by framework overhead.
 
 | Endpoint | Protocol | Streaming |
 |---|---|---|
@@ -228,8 +237,7 @@ framework overhead.
 | `GET /health` | — | liveness |
 
 ```bash
-bun src/examples/server.ts                    # http://127.0.0.1:8787
-PORT=9000 API_KEY=sk-local bun src/examples/server.ts
+uv run alone-router serve --port 8787 --api-key sk-local   # http://127.0.0.1:8787
 ```
 
 ```ts
@@ -242,13 +250,22 @@ const port = await gateway.start()
 
 Point existing clients at it without changing code:
 
-```ts
-import OpenAI from "openai"
-const client = new OpenAI({ baseURL: "http://127.0.0.1:8787/v1", apiKey: "sk-local" })
+```python
+import httpx
 
-import Anthropic from "@anthropic-ai/sdk"
-const anthropic = new Anthropic({ baseURL: "http://127.0.0.1:8787", apiKey: "sk-local" })
+client = httpx.Client(base_url="http://127.0.0.1:8787", headers={"Authorization": "Bearer sk-local"})
+
+# OpenAI-compatible
+client.post("/v1/chat/completions", json={"model": "router", "messages": [{"role": "user", "content": "hi"}]})
+
+# Anthropic-compatible (needs x-api-key + anthropic-version instead)
+client.post("/v1/messages",
+            headers={"x-api-key": "sk-local", "anthropic-version": "2023-06-01"},
+            json={"model": "router", "max_tokens": 1024,
+                  "messages": [{"role": "user", "content": "hi"}]})
 ```
+
+Any OpenAI or Anthropic SDK works too — point `base_url` at `http://127.0.0.1:8787`.
 
 ### Model routing via the `model` field
 
@@ -268,14 +285,14 @@ leaks to the client).
 ## Demo
 
 ```bash
-bun src/examples/chat.ts "write a haiku about routers"
-bun src/examples/chat.ts "build me a full blog platform"
-bun src/examples/server.ts    # then point OpenAI/Anthropic clients at it
+uv run alone-router chat "write a haiku about routers"
+uv run alone-router chat "build me a full blog platform"
+uv run alone-router serve --port 8787 --api-key sk-local   # then point OpenAI/Anthropic clients at it
 ```
 
 ## CLI
 
-Installed as `alone-router` (or `bun src/cli/index.ts` in this repo):
+Installed as `alone-router` (or `uv run alone-router` from `python/` in this repo):
 
 ```bash
 alone-router chat "write a haiku about routers"   # one-shot, or no arg for an interactive REPL
@@ -299,8 +316,8 @@ skips straight to SIGKILL.
 ## Dashboard
 
 `alone-router serve` also serves the dashboard — a light paper-and-ink control room
-(React + Vite + TypeScript) at `http://127.0.0.1:8787/dashboard` (reuses the gateway's auth;
-when `--api-key` is set, open it with `?token=YOUR_API_KEY`):
+(vanilla JS + HTML + CSS, no framework, no build step) at `http://127.0.0.1:8787/dashboard`
+(reuses the gateway's auth; when `--api-key` is set, open it with `?token=YOUR_API_KEY`):
 
 | View | What it shows |
 |---|---|
@@ -313,10 +330,9 @@ when `--api-key` is set, open it with `?token=YOUR_API_KEY`):
 Widening changes (disabling the privacy gate, adding shell access or tools, enabling legacy
 delegation) require explicit confirmation in the UI; `serve --read-only` locks every form.
 
-Develop the SPA separately: `bun run dashboard:dev` (Vite dev server, proxies `/api/*` to a
-gateway on 8787). Before `bun run build:cli`, rebuild the SPA first (`bun --cwd dashboard run build` —
-`build:cli` embeds the existing `dashboard/dist` as-is, it does not rebuild it). Until the
-first dashboard build, the gateway serves a "not built yet" placeholder.
+The SPA is plain static assets under `python/src/alone_router/gateway/site/`.
+There is no dev server and no bundler — edit `index.html` / `app.js` / `styles.css`
+in place and reload the browser.
 
 Backing API: `GET /api/status`, `GET /api/audit`, `GET/POST /api/config`, `GET /api/events` (SSE).
 

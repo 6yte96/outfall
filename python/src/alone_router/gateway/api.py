@@ -470,8 +470,8 @@ code{background:#151c25;padding:2px 6px;border-radius:6px}
 <body>
 <div id="root">
 <h1>alone<span style="color:#5b8cff">·</span>router</h1>
-<p>Dashboard not built yet — run <code>uv run alone-router serve</code>
-with a built <code>dashboard/dist</code> to load the React control plane.</p>
+<p>Dashboard assets not found — expected them at <code>python/src/alone_router/gateway/site/</code>.
+Set <code>ALONE_ROUTER_DASHBOARD_DIR</code> to point at the SPA directory.</p>
 </div>
 </body>
 </html>"""
@@ -494,14 +494,10 @@ def _dashboard_root() -> str | None:
     site = str(Path(__file__).parent / "site")
     if Path(site).is_dir():
         return site
-    candidates = [
-        os.environ.get("ALONE_ROUTER_DASHBOARD_DIR", ""),
-        str(Path.cwd() / "dashboard" / "dist"),
-        str(Path.cwd().parent / "dashboard" / "dist"),
-    ]
-    for d in candidates:
-        if d and Path(d).is_dir():
-            return d
+    # Override for running the SPA from outside the installed package.
+    override = os.environ.get("ALONE_ROUTER_DASHBOARD_DIR", "")
+    if override and Path(override).is_dir():
+        return override
     return None
 
 

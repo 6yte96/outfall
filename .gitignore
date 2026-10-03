@@ -22,3 +22,8 @@ ENV/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# JS artifacts (the SPA is committed as plain static files under
+# python/src/alone_router/gateway/site/ — there is no build step)
+node_modules
+*.tsbuildinfo

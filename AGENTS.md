@@ -12,18 +12,43 @@ tools itself, and only delegates hard work to frontier LLMs — through a privac
 scans/rewrites outbound conversations and audits everything. Ships as a library, an
 OpenAI/Anthropic-compatible gateway, a CLI, and a dashboard control plane.
 
-## ⚠️ Active vs legacy code — read this first
+## Stack — one language, no exceptions
 
-| Path | Status | What it is |
-|---|---|---|
-| `python/` | **ACTIVE. Make all changes here.** | The Python port (M0–M10 done, ~140 tests green). FastAPI gateway, asyncio router, pydantic contracts, pytest suite. |
-| `src/` (TypeScript) | **LEGACY / frozen** | Original TS implementation (~5.5k LOC). Reference for behavior parity only — do not edit. |
-| `bin/`, `dist/`, `index.ts` | **LEGACY artifacts** | Old Bun-compiled binaries/build output. Ignore. |
-| `dashboard/src/` (React) | **LEGACY** | Old React dashboard source. Superseded by the bundled vanilla SPA in `python/src/alone_router/gateway/site/`. |
-| `dashboard/dist/` (built React) | Legacy fallback | Only used if the `site/` dir is absent (`_dashboard_root()` in `gateway/api.py` prefers `site/`). |
+**This is a pure Python project.** There is no TypeScript, no `package.json`, no bundler,
+and no Node toolchain anywhere in the repo. Everything — gateway, router, CLI, and the
+dashboard SPA — lives under `python/`.
 
-If a task touches behavior, the file to edit lives under `python/src/alone_router/`, and
-the TS original in `src/` is the parity reference.
+| Path | What it is |
+|---|---|
+| `python/src/alone_router/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, tools, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
+| `python/tests/` | 207 pytest tests. |
+| `python/src/alone_router/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
+| `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
+| `landing/` | Static marketing page. No build. |
+
+### History (for context only — do not resurrect this)
+
+The TypeScript implementation (`src/`, `dashboard/`, `scripts/`, `bin/`, `package.json`,
+`bun.lock`, `tsconfig.json`, `vitest.config.ts` — 90 files) was **deleted** once the Python
+port reached parity. It is preserved permanently at git tag **`legacy-ts-final`**, and the
+predecessor TypeScript project `6yte96/alone` is archived on GitHub.
+
+`docs/PYTHON-MIGRATION.md` still cites `src/core/decision.ts` etc. — those are *historical
+mapping rows*, not live file paths. Map them to `python/src/alone_router/...`.
+
+Do not reintroduce a second language. If you need a bundler for the dashboard, add one
+to the Python project deliberately.
+
+## Verifying your work
+
+```bash
+cd python
+uv run pytest              # 207 passed
+uv run ruff check src tests
+uv run mypy src            # strict, 68 files
+```
+
+All three must be green before you call anything done.
 
 ## Request flow (the heart)
 
@@ -105,10 +130,10 @@ Config path search order: `--config` arg → `alone-router.config.json` → `~/.
 
 ```bash
 cd python
-uv run python -m alone_router.cli serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # tests (pytest-asyncio, respx mocks, zero network)
-uv run ruff check src/ && uv run ruff format --check src/
-uv run mypy src/ --strict                    # must stay clean
+uv run alone-router serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
+uv run pytest tests/ -q                      # 207 tests (pytest-asyncio, respx mocks, zero network)
+uv run ruff check src/ tests/
+uv run mypy src/                             # strict (configured in pyproject)
 ```
 
 Run everything under `python/` with `uv` — no pip, no venv fiddling.
@@ -122,9 +147,13 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   whole responses. Cancellation via `asyncio` cancel scopes (client disconnect cancels upstream).
 - Decisions (`core/decision.py`, `privacy/detector.py`) stay **pure** — no I/O — so they're
   testable and picklable.
-- Module docstrings cite the TS original (e.g. `"""Port of src/core/router.ts …"""`) — keep that pattern.
-- **Never commit secrets/api keys** — config files carry real-looking placeholder keys only.
-- Old TS `src/` is the parity reference; a new Python test must mirror any behavioral change.
+- Module docstrings cite the TS original (e.g. `"""Port of src/core/router.ts …"""`) — keep that
+  pattern as a provenance note. Those files live at tag `legacy-ts-final`; the reference is
+  historical, not a live path.
+- Never commit secrets/api keys — config files carry real-looking placeholder keys only.
+  `alone-router.config.json` is gitignored for exactly this reason.
+- The TS original at tag `legacy-ts-final` is the parity reference; a behavioral change needs a
+  Python test that pins it.
 
 ## Gotchas / environment
 
@@ -134,8 +163,8 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   assuming a regression.
 - Env vars: `ALONE_ROUTER_MODELS_DIR`, `ALONE_ROUTER_OLLAMA_URL`, `ALONE_ROUTER_LLAMACPP_BIN`,
   `ALONE_ROUTER_UNSLOTH_PYTHON`, `ALONE_ROUTER_DASHBOARD_DIR`.
-- `dashboard_file()` serves from `gateway/site/` first, then `../dashboard/dist` — if you build
-  the React SPA it still won't show while `site/` exists.
+- `dashboard_file()` serves from `gateway/site/`. The old React `dashboard/dist` fallback is
+  gone from the repo — `site/` is the only dashboard.
 - Dashboard SPA is vanilla JS (`site/app.js` + `styles.css`) — no build step; static updates
   serve immediately, no restart needed. Relative asset URLs break (page is at `/dashboard`,
   use `/dashboard/...` absolute paths).
