@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+from alone_router.core.config import ConfigError
+
 from .validate import validate_issues
 
 HELP = """alone-router — local-first AI routing core
@@ -121,6 +123,10 @@ def main(argv: list[str] | None = None) -> None:
     cmd_args = rest[1:]
     try:
         asyncio.run(_run(cmd, cmd_args, config))
+    except ConfigError as err:
+        print(f"alone-router: {err}", file=sys.stderr)
+        print("fix the config, or pass --config <path> to use a different one", file=sys.stderr)
+        sys.exit(2)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         sys.exit(130)

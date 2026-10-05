@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from alone_router.core.runners.hardware import advise, probe
+from alone_router.core.runners.hardware import advise, default_n_ctx, default_n_gpu_layers, probe
 
 SETUP_DIR = "~/.alone-router"
 MARKER_FILE = "setup-done.json"
@@ -257,16 +257,72 @@ class SetupManager:
             return None
 
     async def complete(self, provider: str | None = None, model: str | None = None, skipped: bool = False) -> dict:
+        chosen_provider = provider.strip() if isinstance(provider, str) and provider.strip() else ""
+        chosen_model = model.strip() if isinstance(model, str) and model.strip() else ""
         payload = {
-            "provider": provider if isinstance(provider, str) and provider else None,
-            "model": model if isinstance(model, str) and model else None,
+            "provider": chosen_provider or None,
+            "model": chosen_model or None,
             "skipped": bool(skipped),
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         os.makedirs(self.dir, exist_ok=True)
         with open(self.marker_path, "w") as f:
             json.dump(payload, f)
-        return {"ok": True, **payload}
+        result: dict = {"ok": True, **payload}
+        if chosen_provider and chosen_model:
+            result["configSync"] = await self._sync_config(chosen_provider, chosen_model)
+        return result
+
+    # Wizard runner id -> LocalModelConfig.provider literal.
+    _PROVIDER_MAP = {"ollama": "ollama", "llama.cpp": "node-llama-cpp", "unsloth": "node-llama-cpp"}
+
+    async def _sync_config(self, provider: str, model: str) -> dict:
+        """Write the wizard's choice into the router config.
+
+        The marker file and the config used to drift apart — the wizard recorded
+        one worker while the config pointed somewhere else, and nothing ever
+        reconciled them. Setup is now the single source of truth: choosing a
+        worker here updates the config the router actually reads.
+        """
+        router = getattr(self.manager, "router", None)
+        cfg = getattr(router, "config", None)
+        literal = self._PROVIDER_MAP.get(provider)
+        if cfg is None or literal is None:
+            return {"ok": False, "reason": "no writable router config"}
+
+        hw = probe()
+        update: dict[str, Any] = {"provider": literal, "model_path": model}
+        if literal == "ollama":
+            update["base_url"] = self.manager.ollama.base_url
+            update["n_ctx"] = default_n_ctx(hw)
+            update["n_gpu_layers"] = default_n_gpu_layers(hw)
+        else:
+            # llama.cpp is launched by us; an Ollama baseUrl would be rejected
+            # by config validation, and modelPath must be a real file.
+            update["base_url"] = None
+            update["n_ctx"] = default_n_ctx(hw)
+            update["n_gpu_layers"] = default_n_gpu_layers(hw)
+            candidate = os.path.join(os.path.expanduser(self.manager.llamacpp.models_dir), os.path.basename(model))
+            if os.path.isfile(candidate):
+                update["model_path"] = candidate
+            else:
+                return {
+                    "ok": False,
+                    "reason": (
+                        f"{model!r} is not in the llama.cpp models dir yet — download it first, "
+                        "then re-run setup so modelPath can be pointed at the file"
+                    ),
+                }
+
+        try:
+            cfg.local = cfg.local.model_copy(update=update)
+            await cfg.save()
+        except Exception as err:
+            return {"ok": False, "reason": f"could not write config: {err}"}
+
+        if router is not None:
+            await router._reload_local()
+        return {"ok": True, "provider": literal, "model": cfg.local.model_path}
 
     async def state(self) -> dict:
         """Everything the wizard needs in one payload."""

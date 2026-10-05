@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # Delegation contract
@@ -165,6 +165,43 @@ class LocalModelConfig(BaseModel):
     api_key: str | None = Field(default=None, alias="apiKey")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+    @model_validator(mode="after")
+    def _check_provider_and_model_agree(self) -> LocalModelConfig:
+        """Reject a worker config whose provider and model contradict each other.
+
+        These used to be accepted silently: the router printed a warning, built
+        nothing, and carried on as if remote-only were fine — so a machine could
+        sit completely non-functional with no visible cause.
+        """
+        model = self.model_path.strip()
+        looks_like_path = "/" in model or model.lower().endswith((".gguf", ".bin", ".safetensors"))
+        # An ollama tag is "name:tag" / "name" / "name:tag-latest", never a path.
+        looks_like_ollama_tag = ":" in model and not looks_like_path
+        base = (self.base_url or "").strip()
+        base_is_ollama = ":11434" in base or "ollama" in base.lower()
+
+        if self.provider == "node-llama-cpp":
+            if looks_like_ollama_tag:
+                raise ValueError(
+                    f'local.provider is "node-llama-cpp" but modelPath {model!r} looks like an Ollama model '
+                    f'tag, not a GGUF file on disk. Use provider "ollama", or point modelPath at a file '
+                    f"(e.g. /models/qwen2.5-3b-instruct-q4_k_m.gguf)."
+                )
+            if base_is_ollama:
+                raise ValueError(
+                    f'local.provider is "node-llama-cpp" but baseUrl {base!r} points at Ollama. '
+                    'llama.cpp is launched and managed by alone-router itself, so baseUrl should be '
+                    'omitted. Use provider "ollama" if you meant to talk to Ollama.'
+                )
+        elif self.provider == "ollama":
+            if looks_like_path:
+                raise ValueError(
+                    f'local.provider is "ollama" but modelPath {model!r} looks like a file path. '
+                    'Ollama wants a model tag such as "qwen2.5:3b". Use provider "node-llama-cpp" '
+                    "to load a GGUF file."
+                )
+        return self
 
 
 # ---------------------------------------------------------------------------

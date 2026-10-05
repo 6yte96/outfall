@@ -177,7 +177,21 @@ class AloneRouter:
     async def init(
         custom_config_path: str | None = None,
         deps: RouterDeps | None = None,
+        *,
+        auto_load_local: bool | None = None,
     ) -> AloneRouter:
+        """Build a router from config.
+
+        `auto_load_local` controls whether a real local provider is constructed
+        from the config. Default: `True` when no `deps` are supplied, `False`
+        when they are — passing `RouterDeps` means the caller is managing the
+        local provider, and silently swapping in a live Ollama made unit tests
+        depend on whether a daemon happened to be running.
+        """
+        caller_supplied_deps = deps is not None
+        if auto_load_local is None:
+            auto_load_local = not caller_supplied_deps
+
         config = await ConfigManager.load(custom_config_path)
         if not (deps and deps.quota):
             quota = await QuotaTracker.load(
@@ -192,7 +206,7 @@ class AloneRouter:
             )
         router = AloneRouter(config, deps)
 
-        if not (deps and deps.local):
+        if auto_load_local and router.local is None:
             router.local = await AloneRouter._build_local(config.local)
 
         if not (deps and deps.remotes):

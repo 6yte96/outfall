@@ -14,7 +14,7 @@ def _cfg_path(tmp_path) -> str:
 
 
 async def test_errors_when_nothing_is_configured(tmp_path) -> None:
-    router = await AloneRouter.init(_cfg_path(tmp_path))
+    router = await AloneRouter.init(_cfg_path(tmp_path), auto_load_local=False)
     res = await router.chat("hello")
     assert "No local model loaded and no remote providers configured" in res.text
     assert any(e.type == "error" for e in res.events)

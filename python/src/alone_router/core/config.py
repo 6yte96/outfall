@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from alone_router.contracts import (
     DelegationConfig,
@@ -23,6 +24,20 @@ from alone_router.contracts import (
 )
 
 
+class ConfigError(Exception):
+    """The config file exists and parsed, but it is not usable."""
+
+
+def _readable(err: ValidationError) -> str:
+    """Flatten pydantic's error list into short, actionable lines."""
+    lines: list[str] = []
+    for e in err.errors():
+        loc = ".".join(str(p) for p in e.get("loc", ())) or "config"
+        msg = str(e.get("msg", "invalid")).replace("Value error, ", "")
+        lines.append(f"  - {loc}: {msg}")
+    return "\n".join(lines)
+
+
 def _defaults() -> dict:
     return {
         "local": {
@@ -30,7 +45,9 @@ def _defaults() -> dict:
             "modelPath": "qwen2.5:3b",
             "nCtx": 8192,
             "nGpuLayers": -1,
-            "baseUrl": "http://localhost:11434",
+            # No default baseUrl: it is injected here regardless of provider, which
+            # left llama.cpp users with an Ollama URL that config validation rightly
+            # rejects. Each provider applies its own default at runtime.
         },
         "providers": [],
         "delegation": {
@@ -205,18 +222,29 @@ class ConfigManager:
 
     @staticmethod
     async def load(custom_path: str | None = None) -> ConfigManager:
+        """Load the first readable config, but never paper over a broken one.
+
+        An unreadable file (bad JSON) falls through to the next search path — that
+        is recoverable. A file that *parses* but is semantically invalid is a hard
+        error: silently substituting defaults would leave the machine running a
+        configuration the user never asked for.
+        """
         for p in config_paths(custom_path):
             path = Path(os.path.expanduser(p))
             if not path.exists():
                 continue
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(raw, dict):
-                    raise ValueError("config root must be an object")
+            except (OSError, json.JSONDecodeError) as err:
+                print(f"Config unreadable at {p}: {err}", file=sys.stderr)
+                continue
+            if not isinstance(raw, dict):
+                raise ConfigError(f"{p}: config root must be a JSON object")
+            try:
                 cfg = RouterConfig.model_validate(_deep_merge(_defaults(), raw))
-                return ConfigManager(cfg, str(path))
-            except Exception as err:
-                print(f"Config load failed for {p}: {err}")
+            except ValidationError as err:
+                raise ConfigError(f"{p} is not a valid alone-router config:\n{_readable(err)}") from err
+            return ConfigManager(cfg, str(path))
         cfg = RouterConfig.model_validate(_defaults())
         return ConfigManager(cfg, os.path.expanduser(config_paths(custom_path)[0]))
 
@@ -292,4 +320,4 @@ class ConfigManager:
         self._cfg = RouterConfig.model_validate(merged)
 
 
-__all__ = ["ConfigManager", "config_paths"]
+__all__ = ["ConfigError", "ConfigManager", "config_paths"]

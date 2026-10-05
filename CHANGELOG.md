@@ -6,6 +6,37 @@ All notable changes to alone-router are tracked here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The test suite is hermetic.** `AloneRouter.init()` built a *real* local
+  provider whenever `RouterDeps` was passed without one, so every unit test
+  silently depended on whether an Ollama daemon happened to be running. With a
+  live daemon the suite went from 10s/green to 160s with 44 failures. Supplying
+  `RouterDeps` now means the caller owns the local provider; `auto_load_local`
+  makes that explicit. Suite is 10s/green either way.
+
+- **Contradictory worker config is rejected, not ignored.** A config saying
+  `provider: node-llama-cpp` with an Ollama model tag and Ollama's baseUrl used
+  to print a warning, build nothing, and continue as if remote-only were fine —
+  a machine could sit completely non-functional with no visible cause.
+  `LocalModelConfig` now rejects provider/model/baseUrl contradictions with an
+  actionable message.
+
+- **An invalid config fails loudly.** `ConfigManager.load()` swallowed every
+  error and silently fell back to defaults, so a broken config was replaced by a
+  configuration the user never wrote. Unreadable files still fall through to the
+  next search path (recoverable); a file that parses but does not validate is a
+  `ConfigError` with a readable message, and the CLI exits 2.
+
+- **`_defaults()` no longer injects an Ollama `baseUrl` into every config.** That
+  default was merged into llama.cpp setups and conflicted with the new
+  validation; each provider now applies its own runtime default.
+
+- **Setup is the single source of truth.** The first-run marker and the router
+  config could record different workers and never reconciled. `setup.complete()`
+  now writes the chosen worker into the config the router actually reads and
+  reloads it, reporting whether the sync succeeded and why if it could not.
+
 ### Changed
 
 - **Single-stack: the TypeScript implementation is gone.** `src/`, `dashboard/`, `scripts/`,

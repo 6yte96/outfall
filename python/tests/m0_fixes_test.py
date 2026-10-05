@@ -254,3 +254,82 @@ def test_ordinary_answer_is_not_a_delegate_signal():
 
     assert not has_delegate_signal("The answer is Paris.")
     assert not has_delegate_signal("Use DELEGATE when you are stuck.")
+
+
+# ---------------------------------------------------------------------------
+# 8. the suite must not depend on a live Ollama
+# ---------------------------------------------------------------------------
+
+
+def _cfg(tmp_path, local: dict | None = None) -> str:
+    import json
+
+    payload = {
+        "local": local if local is not None else {"provider": "ollama", "modelPath": "qwen2.5:3b"},
+        "providers": [],
+        "delegation": {
+            "targets": [],
+            "fallback": [],
+            "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+        },
+        "privacy": {"enabled": False, "mode": "redact"},
+        "tools": {"cwd": str(tmp_path), "allowList": []},
+        "legacyDelegation": False,
+    }
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(payload))
+    return str(p)
+
+
+def test_explicit_deps_never_load_a_real_worker(tmp_path):
+    """Passing RouterDeps means the caller owns the local provider.
+
+    Regression guard: this used to build a live OllamaProvider, so the whole
+    suite silently depended on whether a daemon happened to be running.
+    """
+    import asyncio
+
+    from alone_router.core.router import AloneRouter, RouterDeps
+
+    async def run() -> None:
+        router = await AloneRouter.init(_cfg(tmp_path), RouterDeps())
+        assert router.local is None
+        await router.stop()
+
+    asyncio.run(run())
+
+
+def test_auto_load_local_false_skips_the_worker(tmp_path):
+    import asyncio
+
+    from alone_router.core.router import AloneRouter
+
+    async def run() -> None:
+        router = await AloneRouter.init(_cfg(tmp_path), auto_load_local=False)
+        assert router.local is None
+        await router.stop()
+
+    asyncio.run(run())
+
+
+def test_auto_load_local_defaults_true_without_deps(tmp_path, monkeypatch):
+    import asyncio
+
+    from alone_router.core import router as router_mod
+    from alone_router.core.router import AloneRouter
+    from tests.helpers import FakeLocal
+
+    sentinel = FakeLocal(["built"])
+
+    async def fake_build(_cfg):
+        return sentinel
+
+    monkeypatch.setattr(AloneRouter, "_build_local", staticmethod(fake_build))
+
+    async def run() -> None:
+        router = await AloneRouter.init(_cfg(tmp_path))
+        assert router.local is sentinel
+        await router.stop()
+
+    assert router_mod is not None
+    asyncio.run(run())
