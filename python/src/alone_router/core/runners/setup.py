@@ -23,6 +23,8 @@ from typing import Any
 
 import httpx
 
+from alone_router.core.runners.hardware import advise, probe
+
 SETUP_DIR = "~/.alone-router"
 MARKER_FILE = "setup-done.json"
 
@@ -299,11 +301,16 @@ class SetupManager:
                 "note": "converts + quantizes huggingface models to GGUF for llama.cpp",
             },
         ]
+        hw = probe()
+        chosen = self.chosen()
         return {
             "firstRun": self.first_run(),
-            "chosen": self.chosen(),
+            "chosen": chosen,
             "providers": providers,
             "catalog": {"ollama": OLLAMA_CATALOG, "gguf": GGFUF_CATALOG, "unsloth": UNSLOTH_CATALOG},
+            "hardware": hw.to_dict(),
+            # Warn before the user commits to a worker this machine cannot run.
+            "advisory": advise(hw, chosen.get("model") if chosen else None),
         }
 
     # ------------------------------------------------------------------

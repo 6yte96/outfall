@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
@@ -99,4 +100,103 @@ def default_n_ctx(hw: HardwareProbe) -> int:
     return 8192 if hw.gpu else 4096
 
 
-__all__ = ["HardwareProbe", "default_n_ctx", "default_n_gpu_layers", "probe"]
+# ---------------------------------------------------------------------------
+# viability advisory
+# ---------------------------------------------------------------------------
+
+# Rough decode throughput (tokens/sec) for a 4-bit quantised model on CPU-only
+# hardware. Deliberately conservative: these are *floor* estimates for a modern
+# laptop-class CPU, so a machine that lands below them is genuinely too slow.
+_CPU_TOKENS_PER_SEC_PER_BILLION = 0.32
+_HEAVY_MODEL_B = 7.0
+
+
+def _parse_billions(model_id: str) -> float:
+    """Pull the parameter count out of ids like `qwen2.5:7b` / `qwen3:4b`."""
+    tail = model_id.split(":")[-1].lower()
+    digits = ""
+    for ch in tail:
+        if ch.isdigit() or ch == ".":
+            digits += ch
+        elif digits and ch in "bm":
+            break
+    try:
+        n = float(digits)
+    except ValueError:
+        return 0.0
+    if tail.endswith("m"):
+        return n / 1000.0
+    if tail.endswith("b") or n >= 1:
+        return n
+    return n
+
+
+def estimate_cpu_tps(model_id: str, hw: HardwareProbe) -> float | None:
+    """Estimated decode tokens/sec for `model_id` on this CPU. None if unknown."""
+    billions = _parse_billions(model_id)
+    if billions <= 0:
+        return None
+    cores = hw.cpu_cores or 1
+    scale = cores / 4.0
+    if scale < 0.25:
+        scale = 0.25
+    return round(_CPU_TOKENS_PER_SEC_PER_BILLION * billions * scale, 2)
+
+
+def advise(hw: HardwareProbe, model_id: str | None = None) -> dict[str, Any]:
+    """Warn before the user picks a worker this machine cannot actually run.
+
+    Detection alone was not enough: the panel would happily let someone select a
+    1.7B model on a machine that decodes at ~1 token/sec and discover it only
+    when a single question takes minutes.
+    """
+    warnings: list[str] = []
+    tps = estimate_cpu_tps(model_id, hw) if model_id else None
+
+    if hw.gpu:
+        if model_id and tps is not None:
+            warnings.append(
+                f"GPU detected ({hw.gpu_name or 'unknown'}, {hw.gpu_memory_gb:.0f}GB) — "
+                f"{model_id} should run comfortably."
+            )
+    else:
+        msg = (
+            "No GPU detected — the worker will run on CPU. A typical reply takes "
+            f"tens of seconds{'' if tps is None else f' (about {tps:g} tokens/sec for {model_id})'}."
+        )
+        warnings.append(msg)
+        if hw.cpu_cores and hw.cpu_cores <= 2:
+            warnings.append(
+                f"Only {hw.cpu_cores} CPU threads available — expect minutes per turn. "
+                "Use a 0.5B–1.5B worker, or run the worker on another machine and connect over the API."
+            )
+        if hw.mem_gb and hw.mem_gb < 8 and model_id:
+            billions = _parse_billions(model_id)
+            if billions >= _HEAVY_MODEL_B:
+                warnings.append(
+                    f"{model_id} needs roughly {billions * 0.8:.0f}GB of RAM but this machine has "
+                    f"{hw.mem_gb:.0f}GB — expect swapping. Pick something smaller."
+                )
+        if tps is not None and tps < 2.0 and model_id:
+            warnings.append(
+                f"Estimated {tps:g} tokens/sec for {model_id}: interactive use will feel broken. "
+                "Prefer a smaller worker for this machine."
+            )
+
+    return {
+        "gpu": hw.gpu,
+        "cpuCores": hw.cpu_cores,
+        "memGb": round(hw.mem_gb, 1),
+        "estimatedTokensPerSec": tps,
+        "warnings": warnings,
+    }
+
+
+__all__ = [
+    "HardwareProbe",
+    "advise",
+    "default_n_ctx",
+    "default_n_gpu_layers",
+    "estimate_cpu_tps",
+    "probe",
+]

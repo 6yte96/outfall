@@ -95,7 +95,16 @@ class OllamaProvider(ILocalProvider):
             "stream": False,
         }
         if opts.stop:
-            body["options"]["stop"] = opts.stop
+            # Ollama treats an empty-string stop as "stop immediately" and returns
+            # an empty completion — drop empties rather than truncating generation.
+            stops = [s for s in opts.stop if s]
+            if stops:
+                body["options"]["stop"] = stops
+        if self._context_max > 0:
+            # The configured context must actually reach the runtime, otherwise
+            # Ollama silently uses its own default (4096) and long tool loops
+            # get truncated mid-conversation.
+            body["options"]["num_ctx"] = self._context_max
 
         res = await client.post("/api/generate", json=body)
         if res.status_code >= 400:

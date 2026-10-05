@@ -167,6 +167,16 @@ async def handle_api_setup(gw: Any, request: Request | None = None) -> Any:
     """First-run wizard payload: provider detection + model catalogs."""
     st = await gw.setup.state()
     st["readOnly"] = bool(gw.read_only)
+    # `?model=` lets the wizard preview viability for a model the user is
+    # considering before committing to it.
+    if request is not None:
+        candidate = request.query_params.get("model")
+        if candidate:
+            from alone_router.core.runners.hardware import advise, probe
+
+            hw = probe()
+            st["advisory"] = advise(hw, candidate)
+            st["hardware"] = hw.to_dict()
     return JSONResponse(st)
 
 

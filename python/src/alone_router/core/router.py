@@ -52,7 +52,7 @@ from alone_router.providers.registry import RemoteProviderRegistry
 from alone_router.providers.remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
 from alone_router.providers.remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
 from alone_router.tools.compress import CompressionOptions, compress_tool_output
-from alone_router.tools.protocol import extract_tool_calls, format_tool_result
+from alone_router.tools.protocol import extract_tool_calls, format_tool_result, strip_tool_control_lines
 from alone_router.tools.registry import StandardToolRegistry, ToolRegistryOptions
 from alone_router.tools.shell import ShellConfig
 from alone_router.tools.web import WebOptions
@@ -644,6 +644,11 @@ class AloneRouter:
                 return None
 
             clean = strip_control_tokens(response)
+            if not clean:
+                continue
+            # Protocol syntax is never user-visible prose. A TOOL line that failed to
+            # parse (wrong arg names, doubled prefix) is control syntax leaking.
+            clean = strip_tool_control_lines(clean)
             if not clean:
                 continue
             state.messages.append({"role": "assistant", "content": clean})
@@ -1252,21 +1257,36 @@ class AloneRouter:
             )
         return ""
 
+    def _tool_specs(self) -> list[tuple[str, str]]:
+        """`(name, description)` for the enabled tools.
+
+        Prefers the registry's own `descriptions()` (which carries the argument
+        schema); falls back to bare names for a minimal/duck-typed registry.
+        """
+        tools = self.tools
+        if not tools:
+            return []
+        described = getattr(tools, "descriptions", None)
+        if callable(described):
+            return list(described())
+        return [(name, "") for name in tools.list()]
+
     def _worker_prompt(self, goal: str | None = None) -> str:
-        tools = self.tools.list() if self.tools else []
-        if tools:
+        tool_specs = self._tool_specs()
+        if tool_specs:
             tool_block = (
                 "\nYou have access to these tools — call them when you need information or need to "
-                "change files:\n"
-                + "\n".join(f"- TOOL {t}" for t in tools)
-                + "\nCall a tool by emitting exactly one line: TOOL <name> <json-args>. You will receive "
-                "the result as the next message. Keep calling tools until the task is done.\n"
+                "change files. The exact argument names are shown below; use them verbatim:\n"
+                + "\n".join(f"- TOOL {name} — {desc}" for name, desc in tool_specs)
+                + "\nCall a tool by emitting exactly one line: TOOL <name> <json-args>, for example\n"
+                'TOOL file.read {"path": "README.md"}. The JSON keys MUST match the arguments listed above.\n'
+                "You will receive the result as the next message. Keep calling tools until the task is done.\n"
             )
         else:
             tool_block = "\nYou have NO tools. You can only answer directly or hand the work off.\n"
         lessons = ""
         if goal and self._knowledge:
-            notes = self._knowledge.recall(goal, tools, touch=False)
+            notes = self._knowledge.recall(goal, [n for n, _ in tool_specs], touch=False)
             if notes:
                 lessons = (
                     "\nPrior lessons (learned from previous teacher asks for similar tasks — follow "
@@ -1276,14 +1296,18 @@ class AloneRouter:
         style = self._style_directive(self.config.style.worker if self.config.style else None, "worker")
         return (
             "You are the local worker inside Alone Router — a small model that receives every request first.\n"
+            "Most questions you can answer yourself. Only reach for a tool when you must look at\n"
+            "something on this machine or change it.\n"
             f"{tool_block}"
             f"{lessons}"
             "Decide:\n"
-            "1. Simple enough to handle yourself (greetings, trivial facts, quick math, short text you are\n"
-            "   sure about) → answer directly. Keep it to 1-3 sentences.\n"
-            "2. You can investigate and modify the workspace yourself using tools — prefer tools over\n"
-            "   guessing. Everything you read or write stays inside this machine; nothing you do with tools\n"
-            "   is shared with any remote AI.\n"
+            "1. Can you answer this from what you already know, without looking anything up? Greetings,\n"
+            "   general knowledge, quick math, and short rewrites → answer it yourself in 1-3 sentences.\n"
+            "   Do not call a tool for these; using one is wrong and wastes time.\n"
+            "2. Do you need to SEE something in the workspace or the machine — a file's contents, which\n"
+            "   files exist, git state — or change something? Then use tools. Do not guess at what a\n"
+            "   file contains, and do not delegate work a tool can do. Everything you read or write\n"
+            "   with a tool stays inside this machine.\n"
             "3. Anything that still needs real work after tools — research, deep analysis, long or important\n"
             "   output — respond with exactly one line and nothing else:\n"
             "\n"

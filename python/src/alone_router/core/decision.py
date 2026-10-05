@@ -13,6 +13,10 @@ from dataclasses import dataclass, field
 
 DELEGATE_RE = re.compile(r"^DELEGATE\s+(.+)$", re.MULTILINE)
 
+# Small models sometimes emit a bare `DELEGATE` (or `DELEGATE:`) with no reason.
+# That is still a delegation signal, and it must never surface as prose.
+DELEGATE_BARE_RE = re.compile(r"^DELEGATE\s*:?\s*$", re.MULTILINE)
+
 ASK_RE = re.compile(r"^ASK\b", re.MULTILINE)
 
 ASK_ALLOWED_FIELDS = {"goal", "tools", "attempt", "errorClass"}
@@ -28,12 +32,30 @@ REFUSAL_MARKERS: list[re.Pattern[str]] = [
 
 
 def has_delegate_signal(text: str) -> bool:
-    return bool(DELEGATE_RE.search(text.strip()))
+    stripped = text.strip()
+    return bool(DELEGATE_RE.search(stripped)) or bool(DELEGATE_BARE_RE.search(stripped))
 
 
 def extract_delegate_reason(text: str) -> str:
-    m = DELEGATE_RE.search(text.strip())
-    return m.group(1).strip() if m else "complex task"
+    stripped = text.strip()
+    m = DELEGATE_RE.search(stripped)
+    if m:
+        reason = m.group(1).strip()
+        # Models sometimes wrap the reason as JSON: DELEGATE {"reason": "..."}.
+        # Unwrap it so logs, events and the dashboard get a readable sentence.
+        if reason.startswith("{"):
+            try:
+                parsed = json.loads(reason)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                inner = parsed.get("reason") or parsed.get("why") or parsed.get("task")
+                if isinstance(inner, str) and inner.strip():
+                    return inner.strip()
+        return reason
+    if DELEGATE_BARE_RE.search(stripped):
+        return "worker requested delegation without a reason"
+    return "complex task"
 
 
 def is_refusal_or_instruction(text: str) -> bool:
@@ -46,7 +68,8 @@ def should_delegate(text: str) -> bool:
 
 
 def strip_control_tokens(text: str) -> str:
-    return DELEGATE_RE.sub("", text).strip()
+    without = DELEGATE_RE.sub("", text)
+    return DELEGATE_BARE_RE.sub("", without).strip()
 
 
 def has_ask_signal(text: str) -> bool:
@@ -121,6 +144,7 @@ __all__ = [
     "ASK_ALLOWED_FIELDS",
     "ASK_RE",
     "AskParse",
+    "DELEGATE_BARE_RE",
     "DELEGATE_RE",
     "REFUSAL_MARKERS",
     "canonical_envelope",

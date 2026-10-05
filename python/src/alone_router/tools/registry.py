@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .file import create_file_tools
@@ -53,6 +54,15 @@ class StandardToolRegistry:
 
     def list(self) -> list[str]:
         return list(self._tools.keys())
+
+    def descriptions(self) -> Sequence[tuple[str, str]]:
+        """`(name, description)` pairs for every enabled tool.
+
+        The description carries the argument schema (e.g. `Args: { path }`).
+        The worker prompt must include these — a small model cannot guess the
+        argument names, and guessing wrong makes it give up and delegate.
+        """
+        return [(name, tool.description) for name, tool in sorted(self._tools.items())]
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
