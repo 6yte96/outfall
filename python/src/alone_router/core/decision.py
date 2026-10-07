@@ -11,13 +11,16 @@ import json
 import re
 from dataclasses import dataclass, field
 
-DELEGATE_RE = re.compile(r"^DELEGATE\s+(.+)$", re.MULTILINE)
+# Case-insensitive: a model that means to escalate writes `Delegate:`, `delegate:`,
+# or `DELEGATE`. Matching only uppercase meant a genuine escalation was returned to
+# the user as prose instead of being routed — observed on qwen2.5:3b via /api/chat.
+DELEGATE_RE = re.compile(r"^[ \t]*delegate[ \t]*:?[ \t]+(.+)$", re.MULTILINE | re.IGNORECASE)
 
 # Small models sometimes emit a bare `DELEGATE` (or `DELEGATE:`) with no reason.
 # That is still a delegation signal, and it must never surface as prose.
-DELEGATE_BARE_RE = re.compile(r"^DELEGATE\s*:?\s*$", re.MULTILINE)
+DELEGATE_BARE_RE = re.compile(r"^[ \t]*delegate[ \t]*:?[ \t]*$", re.MULTILINE | re.IGNORECASE)
 
-ASK_RE = re.compile(r"^ASK\b", re.MULTILINE)
+ASK_RE = re.compile(r"^[ \t]*ask\b", re.MULTILINE | re.IGNORECASE)
 
 ASK_ALLOWED_FIELDS = {"goal", "tools", "attempt", "errorClass"}
 

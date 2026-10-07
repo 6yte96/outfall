@@ -39,14 +39,6 @@ class LlamaCppProvider(ILocalProvider):
             with contextlib.suppress(Exception):
                 llm.close()
 
-    @staticmethod
-    def _role_line(msg: dict) -> str:
-        role = msg.get("role", "")
-        content = msg.get("content", "")
-        if role in ("system", "user", "assistant", "tool"):
-            return f"{role}: {content}"
-        return str(content)
-
     async def generate(
         self,
         messages: list[dict],
@@ -55,7 +47,6 @@ class LlamaCppProvider(ILocalProvider):
         if not self._loaded:
             raise RuntimeError("Model not loaded")
         opts = options or GenerateOptions()
-        "\n".join(LlamaCppProvider._role_line(m) for m in messages)
         start = time.perf_counter()
 
         def _run() -> Any:

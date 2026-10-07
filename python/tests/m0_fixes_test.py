@@ -28,7 +28,14 @@ def _mock_ollama(captured: dict, n_ctx: int = 8192) -> OllamaProvider:
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
-        return httpx.Response(200, json={"response": "ok", "eval_count": 1, "prompt_eval_count": 1})
+        return httpx.Response(
+            200,
+            json={
+                "message": {"role": "assistant", "content": "ok"},
+                "eval_count": 1,
+                "prompt_eval_count": 1,
+            },
+        )
 
     provider = OllamaProvider()
     provider.model_id = "qwen2.5:3b"
@@ -124,6 +131,36 @@ def test_advisory_reports_estimate():
 # ---------------------------------------------------------------------------
 # 7. bare DELEGATE + JSON-wrapped reasons
 # ---------------------------------------------------------------------------
+
+
+def test_delegate_signal_is_case_insensitive():
+    """A model that means to escalate writes `Delegate:`, not always `DELEGATE`.
+
+    Observed on qwen2.5:3b over /api/chat: the worker produced
+    "Delegate: I need to contact someone…", the uppercase-only regexes missed it,
+    and the control syntax leaked to the user as prose instead of routing.
+    """
+    from alone_router.core.decision import (
+        extract_delegate_reason,
+        has_delegate_signal,
+        strip_control_tokens,
+    )
+
+    for spelling in ("DELEGATE x", "Delegate x", "delegate x", "DeLeGaTe: x", "  delegate:  x"):
+        assert has_delegate_signal(spelling), spelling
+        assert extract_delegate_reason(spelling) == "x", spelling
+
+    for bare in ("DELEGATE", "Delegate:", "delegate", "  DELEGATE  "):
+        assert has_delegate_signal(bare), bare
+        assert "without a reason" in extract_delegate_reason(bare), bare
+
+    # And it must be stripped, never shown to the user as prose.
+    assert strip_control_tokens("Delegate: needs help") == ""
+    assert strip_control_tokens("thinking\nDelegate: ok") == "thinking"
+
+    # Ordinary prose mentioning the word must not trigger delegation.
+    assert not has_delegate_signal("I will delegate this to the team later.")
+    assert not has_delegate_signal("Use delegate when stuck.")
 
 
 def test_bare_delegate_is_a_signal():

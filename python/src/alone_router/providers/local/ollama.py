@@ -1,15 +1,30 @@
-"""Port of `src/providers/local/ollama.ts` — zero-dependency Ollama worker via httpx."""
+"""Port of `src/providers/local/ollama.ts` — zero-dependency Ollama worker via httpx.
+
+Uses Ollama's **`/api/chat`**, not `/api/generate`. That distinction matters:
+`/api/chat` takes a message list and applies the model's own chat template
+(ChatML for Qwen), so the model sees real turn boundaries and can emit its end
+turn. `/api/generate` takes a bare completion-style string, so the model gets no
+structural signal for "my turn ended" and keeps generating until `num_predict` —
+which is what made the worker run to its token cap and appear to hang.
+
+`role_line()` built a hand-rolled `"role: content"` blob for that reason. It is
+gone: roles now travel as roles.
+"""
 
 from __future__ import annotations
 
 import time
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 
 from .base import GenerateOptions, GenerateResult, ILocalProvider, LoadOptions, ModelStats
 
 DEFAULT_OLLAMA_BASE = "http://localhost:11434"
+
+# Roles Ollama accepts. Anything else is coerced to `user` rather than dropped,
+# so a malformed history degrades instead of vanishing.
+_CHAT_ROLES = {"system", "user", "assistant"}
 
 
 class OllamaProvider(ILocalProvider):
@@ -74,19 +89,18 @@ class OllamaProvider(ILocalProvider):
         opts = options or GenerateOptions()
         client = self._client_or_raise()
 
-        def role_line(msg: dict) -> str:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role in ("system", "user", "assistant", "tool"):
-                return f"{role}: {content}"
-            return str(content)
+        chat: list[dict[str, Any]] = []
+        for m in messages:
+            role = str(m.get("role", "user"))
+            if role not in _CHAT_ROLES:
+                role = "user"
+            chat.append({"role": role, "content": str(m.get("content", ""))})
 
-        prompt = "\n".join(role_line(m) for m in messages)
         start = time.perf_counter()
 
         body: dict = {
             "model": self.model_id,
-            "prompt": prompt,
+            "messages": chat,
             "options": {
                 "num_predict": opts.max_tokens or 2048,
                 "temperature": opts.temperature if opts.temperature is not None else 0.1,
@@ -102,16 +116,20 @@ class OllamaProvider(ILocalProvider):
                 body["options"]["stop"] = stops
         if self._context_max > 0:
             # The configured context must actually reach the runtime, otherwise
-            # Ollama silently uses its own default (4096) and long tool loops
-            # get truncated mid-conversation.
+            # Ollama silently uses its own default (4096) and long conversations
+            # get truncated mid-history.
             body["options"]["num_ctx"] = self._context_max
 
-        res = await client.post("/api/generate", json=body)
+        res = await client.post("/api/chat", json=body)
         if res.status_code >= 400:
             raise RuntimeError(f"Ollama error ({res.status_code}): {res.text[:200]}")
 
         data = res.json()
-        if not isinstance(data, dict) or not isinstance(data.get("response"), str):
+        if not isinstance(data, dict):
+            raise RuntimeError(f"Ollama returned unexpected response: {str(data)[:200]}")
+        message = data.get("message")
+        text = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(text, str):
             raise RuntimeError(f"Ollama returned unexpected response: {str(data)[:200]}")
 
         latency_ms = max(0, round((time.perf_counter() - start) * 1000))
@@ -123,7 +141,7 @@ class OllamaProvider(ILocalProvider):
         self._total_calls += 1
 
         return GenerateResult(
-            text=data["response"].strip(),
+            text=text.strip(),
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             latency_ms=latency_ms,

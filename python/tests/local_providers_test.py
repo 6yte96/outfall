@@ -14,12 +14,18 @@ from .helpers import FakeRemote
 
 
 def _model_body(request: httpx.Request) -> httpx.Response:
-    data = httpx.Response.json(request).get("prompt", "")
+    """Echo the roles the provider actually sent.
+
+    `/api/chat` takes a message list, so this also proves roles travel as roles
+    rather than being flattened into a "role: content" completion blob.
+    """
+    msgs = httpx.Response.json(request).get("messages", [])
+    summary = " | ".join(f"{m.get('role')}:{m.get('content')}" for m in msgs)
     return httpx.Response(
         200,
         json={
             "model": "qwen2.5:3b",
-            "response": f"[{data}]",
+            "message": {"role": "assistant", "content": f"[{summary}]"},
             "done": True,
             "prompt_eval_count": 12,
             "eval_count": 3,
@@ -32,7 +38,7 @@ async def test_ollama_load_and_generate() -> None:
     respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(
         return_value=httpx.Response(200, json={"models": [{"name": "qwen2.5:3b"}]})
     )
-    route = respx.post(f"{DEFAULT_OLLAMA_BASE}/api/generate").mock(side_effect=_model_body)
+    route = respx.post(f"{DEFAULT_OLLAMA_BASE}/api/chat").mock(side_effect=_model_body)
 
     p = OllamaProvider()
     await p.load("qwen2.5:3b")
@@ -47,13 +53,35 @@ async def test_ollama_load_and_generate() -> None:
         await p.unload()
 
     assert route.called
-    body = route.calls.last.request.content.decode()
-    assert "system: be brief" in body
-    assert "user: hi" in body
+    sent = httpx.Response.json(route.calls.last.request)["messages"]
+    # Roles survive as roles — this is what /api/chat buys over /api/generate.
+    assert sent == [
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "hi"},
+    ]
     assert res.tokens_in == 12
     assert res.tokens_out == 3
-    assert res.text == "[system: be brief\nuser: hi]"
+    assert res.text == "[system:be brief | user:hi]"
     assert p.stats().status == "loading"  # unloaded after test
+
+
+@respx.mock
+async def test_ollama_coerces_unknown_roles_rather_than_dropping_them() -> None:
+    """A malformed history degrades to `user`, it does not vanish."""
+    respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": [{"name": "qwen2.5:3b"}]})
+    )
+    route = respx.post(f"{DEFAULT_OLLAMA_BASE}/api/chat").mock(side_effect=_model_body)
+
+    p = OllamaProvider()
+    await p.load("qwen2.5:3b")
+    try:
+        await p.generate([{"role": "developer", "content": "note"}])
+    finally:
+        await p.unload()
+
+    sent = httpx.Response.json(route.calls.last.request)["messages"]
+    assert sent == [{"role": "user", "content": "note"}]
 
 
 @respx.mock
@@ -82,7 +110,7 @@ async def test_ollama_unreachable_raises() -> None:
 @respx.mock
 async def test_ollama_generate_error() -> None:
     respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(return_value=httpx.Response(200, json={"models": []}))
-    respx.post(f"{DEFAULT_OLLAMA_BASE}/api/generate").mock(return_value=httpx.Response(500, text="boom"))
+    respx.post(f"{DEFAULT_OLLAMA_BASE}/api/chat").mock(return_value=httpx.Response(500, text="boom"))
 
     p = OllamaProvider()
     await p.load("qwen2.5:3b")
