@@ -54,10 +54,20 @@ from .runners_api import (
     handle_setup_install,
     handle_worker_connect,
 )
-from .util import cors_headers_for, oai_error
+from .util import anthropic_error, cors_headers_for, oai_error
 
 _BEARER_RE = re.compile(r"^Bearer\s+(.+)$", re.IGNORECASE)
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+# Routes reachable without a token. Everything else is gated by the auth
+# middleware. The dashboard HTML is public because it contains no secrets and no
+# data — every `/api/*` and `/v1/*` endpoint it calls still requires the token.
+# `health` is a liveness probe.
+PUBLIC_PATHS = (
+    "/health",
+    "/healthz",
+    "/dashboard",
+)
 
 
 def _tokens_equal(got: str, expected: str) -> bool:
@@ -116,6 +126,27 @@ class LlmGateway:
                 response.headers.setdefault(k, v)
             return response
 
+        # Single auth gate. Previously every route repeated the same three-line
+        # guard, which meant a new route that forgot it was silently public.
+        # Anything not in PUBLIC_PATHS must present the token; there is no
+        # per-route opt-out, so forgetting is not possible.
+        @app.middleware("http")
+        async def _auth(request: Request, call_next: Callable) -> Any:
+            path = request.url.path
+            gated = not any(path == p or path.startswith(p) for p in PUBLIC_PATHS)
+            if gated and not self.authorized(request):
+                # Answer in the caller's dialect: a client using x-api-key
+                # expects Anthropic's error shape.
+                if "x-api-key" in request.headers:
+                    return JSONResponse(
+                        anthropic_error(401, "Invalid API key provided", "authentication_error"),
+                        status_code=401,
+                    )
+                return JSONResponse(
+                    oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401
+                )
+            return await call_next(request)
+
         @app.get("/health")
         async def health() -> Any:
             return {"ok": True, "service": "alone-router"}
@@ -134,8 +165,6 @@ class LlmGateway:
             where the privacy gate sits, so an adapter can be written against
             the real surface instead of a guess.
             """
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return {
                 "service": "alone-router",
                 "role": "privacy-gated router",
@@ -169,8 +198,6 @@ class LlmGateway:
 
         @app.get("/v1/models")
         async def models(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             anthropic_style = "x-api-key" in request.headers
             entries = self.model_catalog()
             if anthropic_style:
@@ -200,128 +227,86 @@ class LlmGateway:
 
         @app.get("/api/status")
         async def api_status(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return handle_api_status(self)
 
         @app.get("/api/runners")
         async def api_runners(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_runners_snapshot(self)
 
         @app.get("/api/models")
         async def api_models(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_models_list(self)
 
         @app.post("/api/models/pull")
         async def api_models_pull(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_models_pull(self, request)
 
         @app.post("/api/models/download")
         async def api_models_download(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_models_download(self, request)
 
         @app.post("/api/models/convert")
         async def api_models_convert(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_models_convert(self, request)
 
         @app.post("/api/models/upload")
         async def api_models_upload(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_models_upload(self, request)
 
         @app.post("/api/runner/launch")
         async def api_runner_launch(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_runner_launch(self, request)
 
         @app.post("/api/runners/boot")
         async def api_runners_boot(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_runner_boot(self, request)
 
         @app.post("/api/runner/stop")
         async def api_runner_stop(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_runner_stop(self, request)
 
         @app.post("/api/models/download-url")
         async def api_models_download_url(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_models_download_url(self, request)
 
         @app.post("/api/models/register")
         async def api_models_register(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_models_register(self, request)
 
         @app.post("/api/worker/connect")
         async def api_worker_connect(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_worker_connect(self, request)
 
         @app.get("/api/setup")
         async def api_setup(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_api_setup(self, request)
 
         @app.post("/api/setup/install")
         async def api_setup_install(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_setup_install(self, request)
 
         @app.post("/api/setup/complete")
         async def api_setup_complete(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_setup_complete(self, request)
 
         @app.get("/api/providers")
         async def api_providers(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_providers_get(self, request)
 
         @app.post("/api/providers/key")
         async def api_providers_key(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_providers_key(self, request)
 
         @app.delete("/api/providers/key")
         async def api_providers_key_delete(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_providers_key_delete(self, request)
 
         @app.post("/api/providers/test")
         async def api_providers_test(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_providers_test(self, request)
 
         @app.post("/api/quit")
         async def api_quit(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             if self.on_quit is None:
                 return JSONResponse(
                     oai_error(
@@ -344,26 +329,18 @@ class LlmGateway:
 
         @app.get("/api/config")
         async def api_config_get(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return JSONResponse(sanitized_config(self.router))
 
         @app.post("/api/config")
         async def api_config_post(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_api_config(self, request)
 
         @app.get("/api/audit")
         async def api_audit(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return await handle_api_audit(self, request)
 
         @app.get("/api/events")
         async def api_events(request: Request) -> Any:
-            if not self.authorized(request):
-                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
             return handle_api_events(self, request)
 
         @app.post("/v1/chat/completions")
