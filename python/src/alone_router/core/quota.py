@@ -19,6 +19,8 @@ from pathlib import Path
 
 from alone_router.contracts import ProviderQuota
 
+from .secure_io import write_private
+
 HOUR = 3600 * 1000
 DAY = 24 * HOUR
 WINDOW_5H = 5 * HOUR
@@ -204,12 +206,8 @@ class QuotaTracker:
         )
 
     def _write_payload(self, payload: str) -> None:
-        path = Path(os.path.expanduser(self._path))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(payload)
-        os.replace(tmp, path)
+        # Quota state sits beside the config and describes outbound usage.
+        write_private(self._path, payload)
 
     async def _persist_until_clean(self) -> None:
         while True:

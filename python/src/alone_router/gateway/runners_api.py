@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import Request, UploadFile
 from fastapi.responses import JSONResponse
 
+from alone_router.core.runners.llamacpp import validate_download_url
 from alone_router.core.runners.manager import RunnerManager
 from alone_router.gateway.util import oai_error
 
@@ -121,10 +122,16 @@ async def handle_models_download_url(gw: Any, request: Request) -> Any:
     url = body.get("url")
     if not isinstance(url, str) or not url.strip():
         return JSONResponse(oai_error(400, "url is required"), status_code=400)
-    if not url.lower().startswith(("http://", "https://")):
-        return JSONResponse(oai_error(400, "url must start with http:// or https://"), status_code=400)
-    asyncio.create_task(_rm(gw).download_model_url(url.strip()))
-    return JSONResponse({"ok": True, "task": "download", "url": url.strip()})
+    url = url.strip()
+    # Validate here as well as in the downloader, so an unsafe target is refused
+    # with a reason the caller can read instead of failing silently in the
+    # background. This endpoint is auth-gated but fetches server-side, which is
+    # a request-forgery primitive without this check.
+    refusal = validate_download_url(url)
+    if refusal:
+        return JSONResponse(oai_error(400, f"refusing to fetch URL: {refusal}", param="url"), status_code=400)
+    asyncio.create_task(_rm(gw).download_model_url(url))
+    return JSONResponse({"ok": True, "task": "download", "url": url})
 
 
 async def handle_models_register(gw: Any, request: Request) -> Any:

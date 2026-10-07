@@ -22,6 +22,8 @@ from alone_router.contracts import (
     TeacherConfig,
 )
 
+from .secure_io import write_private
+
 
 class ConfigError(Exception):
     """The config file exists and parsed, but it is not usable."""
@@ -207,9 +209,12 @@ class ConfigManager:
         return json.loads(self._cfg.model_dump_json(by_alias=True))  # type: ignore[no-any-return]
 
     async def save(self) -> None:
-        path = Path(os.path.expanduser(self._path))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self._cfg.model_dump_json(by_alias=True, indent=2), encoding="utf-8")
+        """Write the config atomically, owner-only.
+
+        The config holds provider API keys in plaintext — there is no secret store
+        yet — so it must not be world-readable. See `core/secure_io.py`.
+        """
+        write_private(self._path, self._cfg.model_dump_json(by_alias=True, indent=2))
 
     @staticmethod
     async def load(custom_path: str | None = None) -> ConfigManager:

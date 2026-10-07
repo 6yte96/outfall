@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 
+from alone_router.core.secure_io import SECRET_FILE_MODE
+
 from .types import AuditEntry
 
 
@@ -21,7 +23,16 @@ class AuditLogger:
             return
         try:
             os.makedirs(os.path.dirname(self._path), exist_ok=True)
-            line = json.dumps(
+            # The audit log records the detector's matches — the raw secret values,
+            # as evidence of what was caught. That makes it sensitive in its own
+            # right, so create it owner-only and keep it that way. Append-only, so
+            # this cannot use the atomic-write helper.
+            existed = os.path.exists(self._path)
+            fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, SECRET_FILE_MODE)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                if not existed:
+                    os.chmod(self._path, SECRET_FILE_MODE)
+                line = json.dumps(
                 {
                     "timestamp": entry.timestamp,
                     "taskId": entry.task_id,
@@ -36,8 +47,7 @@ class AuditLogger:
                     "kind": entry.kind,
                     "sentKeys": entry.sent_keys,
                 }
-            )
-            with open(self._path, "a", encoding="utf-8") as f:
+                )
                 f.write(line + "\n")
         except Exception:
             pass  # audit logging must never break the request path

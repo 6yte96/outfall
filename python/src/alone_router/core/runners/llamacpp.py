@@ -9,17 +9,83 @@ which is exactly what the router's `openai` local provider consumes.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
 import shutil
 import socket
 import subprocess
+import sys
 from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
 DEFAULT_PORT = 8899
 _QUANT_RE = re.compile(r"(q\d+_[a-z0-9_]+|iq\d+_[a-z0-9_]+|f16|f32|bf16)", re.IGNORECASE)
+
+# Model downloads are large but not unbounded. 64 GiB is far beyond any real
+# GGUF and stops a malicious or misconfigured URL from filling the disk.
+MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024 * 1024
+MAX_REDIRECTS = 5
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for addresses that must never be fetched from a user-supplied URL.
+
+    Covers loopback, private and link-local ranges, and the cloud metadata
+    endpoint. `is_private`/`is_link_local` catch the RFC1918 and 169.254 ranges;
+    the metadata address is listed explicitly because some resolvers classify it
+    oddly and because it is the single highest-value SSRF target.
+    """
+    if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        return True
+    if ip.is_unspecified:
+        return True
+    return str(ip) in {"169.254.169.254", "fd00:ec2::254"}
+
+
+def validate_download_url(url: str) -> str | None:
+    """Return an error string if `url` is unsafe to fetch, else None.
+
+    A model download is a server-side fetch of a user-supplied URL, reachable
+    from `POST /api/models/download-url`. Without checks that is a request
+    forgery primitive: the gateway could be pointed at loopback, at anything on
+    a private network, or at a cloud metadata endpoint to steal instance
+    credentials.
+
+    Only the scheme and a public address are accepted. Redirects are *not*
+    followed blindly — each hop is re-checked by the caller, because a public
+    URL that 302s to `http://169.254.169.254/` is the standard way around a
+    naive host check.
+    """
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "malformed URL"
+
+    if parsed.scheme not in ("http", "https"):
+        return "only http:// and https:// URLs are allowed"
+    if not parsed.hostname:
+        return "URL has no host"
+
+    host = parsed.hostname.lower().rstrip(".")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except socket.gaierror:
+        return f"cannot resolve host {host!r}"
+
+    for info in infos:
+        ip_text = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_text)
+        except ValueError:
+            return f"unparseable address for {host!r}"
+        if _is_blocked_ip(ip):
+            return f"{host!r} resolves to {ip_text}, which is loopback/private/link-local/metadata"
+
+    return None
 
 
 class LlamaCppRunner:
@@ -101,32 +167,82 @@ class LlamaCppRunner:
         url: str,
         on_progress: Callable[[int, str], None] | None = None,
     ) -> str | None:
-        """Stream any direct .gguf HTTP(S) URL into the models dir."""
-        if not url.lower().startswith(("http://", "https://")):
-            return None
-        dest = os.path.join(self.models_dir, os.path.basename(url.split("?")[0].rstrip("/")))
+        """Stream a direct .gguf HTTP(S) URL into the models dir.
+
+        Redirects are followed manually so every hop is re-validated: a public
+        URL that 302s to a private or metadata address is the usual way a
+        host-only SSRF check gets bypassed. Size is capped so a hostile or
+        misconfigured URL cannot fill the disk.
+        """
+        current = url
+        for _ in range(MAX_REDIRECTS + 1):
+            err = validate_download_url(current)
+            if err:
+                print(f"[alone-router] download refused: {err}", file=sys.stderr)
+                return None
+            try:
+                async with self._http.stream("GET", current, follow_redirects=False, timeout=300) as r:
+                    if r.status_code in (301, 302, 303, 307, 308):
+                        location = r.headers.get("location")
+                        if not location:
+                            return None
+                        current = str(httpx.URL(current).join(location))
+                        continue
+                    if r.status_code != 200:
+                        return None
+                    declared = int(r.headers.get("content-length") or 0)
+                    if declared and declared > MAX_DOWNLOAD_BYTES:
+                        print(
+                            f"[alone-router] download refused: content-length {declared} exceeds cap",
+                            file=sys.stderr,
+                        )
+                        return None
+                    dest = self._dest_for(current)
+                    tmp = f"{dest}.part"
+                    written = 0
+                    try:
+                        with open(tmp, "wb") as f:
+                            async for chunk in r.aiter_bytes(1024 * 256):
+                                written += len(chunk)
+                                if written > MAX_DOWNLOAD_BYTES:
+                                    print(
+                                        "[alone-router] download aborted: size cap exceeded",
+                                        file=sys.stderr,
+                                    )
+                                    Path(tmp).unlink(missing_ok=True)
+                                    return None
+                                f.write(chunk)
+                                if on_progress and declared:
+                                    on_progress(
+                                        int(written * 100 / declared),
+                                        f"{written // (1024 * 1024)} MB",
+                                    )
+                    except BaseException:
+                        Path(tmp).unlink(missing_ok=True)
+                        raise
+                    if declared and written < declared:
+                        Path(tmp).unlink(missing_ok=True)
+                        return None
+                    os.replace(tmp, dest)
+                    return dest
+            except httpx.HTTPError as err:
+                print(f"[alone-router] download failed: {err}", file=sys.stderr)
+                return None
+        print("[alone-router] download refused: too many redirects", file=sys.stderr)
+        return None
+
+    def _dest_for(self, url: str) -> str:
+        """Filesystem destination derived from the URL path.
+
+        Uses only the basename, so a crafted path cannot traverse out of
+        `models_dir`.
+        """
         os.makedirs(self.models_dir, exist_ok=True)
-        if not dest.lower().endswith(".gguf"):
-            dest += ".gguf"
-        tmp = f"{dest}.part"
-        try:
-            async with self._http.stream("GET", url, follow_redirects=True, timeout=300) as r:
-                if r.status_code != 200:
-                    return None
-                total = int(r.headers.get("content-length") or 0)
-                written = 0
-                with open(tmp, "wb") as f:
-                    async for chunk in r.aiter_bytes(1024 * 256):
-                        f.write(chunk)
-                        written += len(chunk)
-                        if on_progress and total:
-                            on_progress(int(written * 100 / total), f"{written // (1024 * 1024)} MB")
-                if total and written < total:
-                    return None
-        except httpx.HTTPError:
-            return None
-        os.replace(tmp, dest)
-        return dest
+        name = os.path.basename(urlparse(url).path.rstrip("/")) or "model.gguf"
+        name = name.replace("\x00", "")
+        if not name.lower().endswith(".gguf"):
+            name += ".gguf"
+        return os.path.join(self.models_dir, name)
 
     # ------------------------------------------------------------------
     # server lifecycle
