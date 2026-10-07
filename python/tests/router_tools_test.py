@@ -106,10 +106,12 @@ async def test_sanitizes_outbound_delegation_content(tmp_path) -> None:
     assert res.text == "fake remote answer"
     sanitized = next((e for e in res.events if e.type == "privacy_sanitized"), None)
     assert sanitized is not None
-    assert sanitized.data.get("outcome") == "redacted"
+    assert sanitized.data.get("outcome") == "generalised"
     sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
     assert "alice@corp.com" not in sent
-    assert "[REDACTED:email]" in sent
+    # The generalisation stage removes the email before the credential detector
+    # runs, so it never reaches the `redacted` stage here.
+    assert "[email]" in sent
 
 
 async def test_critical_info_never_reaches_the_remote_on_delegation(tmp_path) -> None:

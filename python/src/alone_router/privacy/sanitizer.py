@@ -1,17 +1,26 @@
 """The privacy gate between the local worker and any remote AI.
 
-Nothing leaves the perimeter without passing through here.
+Nothing leaves the perimeter without passing through here, in two deterministic
+stages:
 
-**Redaction is deterministic and always applied.** The detector matches known
-sensitive shapes (keys, tokens, emails, PII) and replaces each match with a
-label placeholder. There is no model-in-the-loop rewriting: an LLM handed
-already-redacted text can only paraphrase what is left, so it cannot improve
-privacy — while costing a full generation on the critical path of every
-delegation and opening a prompt-injection surface (untrusted content is fed to a
-model that then emits the content that gets forwarded).
+1. **Generalise** (`generalise.py`) — remove what identifies the *machine*: file
+   paths, hostnames, repository and organisation names, internal addresses, ticket
+   ids. None of that is a secret, so the credential detector never sees it, and
+   it is the part that actually profiles the user.
+2. **Redact** (`detector.py`) — replace credential-shaped values (keys, tokens,
+   emails, card numbers) with labelled placeholders, then rescan and block
+   anything critical that survives.
 
-So the gate has three deterministic steps and no model: redact, rescan, block
-what is still critical.
+No model is involved at either stage. An LLM handed already-redacted text can
+only paraphrase what is left, so it cannot improve on this — while costing a
+generation on the critical path of every delegation and opening a
+prompt-injection surface where untrusted content is fed to a model whose output
+gets forwarded.
+
+The worker prompt asks for a generalised task and a fine-tuned worker produces
+one. This floor exists because an untrained worker will not: it restates the
+user's context in its DELEGATE line, and that must not be what decides whether
+the machine leaks.
 """
 
 from __future__ import annotations
@@ -23,7 +32,8 @@ from alone_router.providers.local.base import ILocalProvider
 
 from .audit import AuditLogger
 from .detector import DetectOptions, detect_critical_info, redact_text
-from .types import AuditEntry, DetectorHit, SanitizeRequest, SanitizeResult
+from .generalise import generalise, needs_generalisation
+from .types import AuditEntry, DetectorHit, SanitizeOutcome, SanitizeRequest, SanitizeResult
 
 Message = dict[str, str]  # {"role": str, "content": str}
 
@@ -96,22 +106,53 @@ class PrivacySanitizer:
         return all_hits
 
     async def sanitize(self, messages: list[Message], req: SanitizeRequest) -> SanitizeResult:
-        """Redact, rescan, and block anything still critical.
+        """Generalise machine context, redact credentials, block what survives.
 
-        Deterministic at every step: the detector is the only thing that decides
-        what is sensitive, so this cannot be talked out of its verdict by model
-        output or by untrusted content in the conversation.
+        Two different jobs, in this order:
+
+        1. **Generalise.** Remove what identifies the machine and its owner —
+           paths, hostnames, repo and org names, internal addresses, ticket ids.
+           These are not secrets, so the credential detector never flagged them,
+           and they are what actually profiles the user. Deterministic, by rule.
+
+           This is the **floor**. The worker prompt asks for a generalised task,
+           and a fine-tuned worker produces one — but an untrained 3B worker will
+           restate the user's context in its DELEGATE line, and that must not be
+           the thing that decides whether the machine leaks.
+
+        2. **Redact.** Replace credential-shaped values (keys, tokens, emails)
+           with labelled placeholders, then rescan.
+
+        Neither step involves a model, so untrusted content cannot influence the
+        verdict, and a model that "refuses to sanitise" changes nothing.
         """
         chars_in = _chars(messages)
-        all_hits = self._scan(messages)
+
+        # --- 1. generalise machine context -------------------------------
+        out: list[Message] = []
+        removed: dict[str, int] = {}
+        for m in messages:
+            content = m.get("content", "")
+            if needs_generalisation(content):
+                res = generalise(content)
+                content = res.text
+                for kind, n in res.removed.items():
+                    removed[kind] = removed.get(kind, 0) + n
+            out.append({"role": m.get("role", ""), "content": content})
+
+        # --- 2. detect + redact credentials ------------------------------
+        all_hits = self._scan(out)
 
         if not all_hits:
-            audit = _make_audit(req, "pass", [], messages, messages)
+            outcome: SanitizeOutcome = "generalised" if removed else "pass"
+            audit = _make_audit(req, outcome, [], messages, out)
             await self._audit.record(audit)
-            return SanitizeResult(messages=messages, outcome="pass", hits=[], audit=audit)
+            return SanitizeResult(
+                messages=out, outcome=outcome, hits=[], audit=audit, generalised=removed
+            )
 
         out = [
-            {"role": m.get("role", ""), "content": redact_text(m.get("content", ""), all_hits)} for m in messages
+            {"role": m.get("role", ""), "content": redact_text(m.get("content", ""), all_hits)} for m in out
         ]
 
         # Rescan what actually survived redaction. A hit here means the detector
@@ -127,7 +168,9 @@ class PrivacySanitizer:
 
         audit = _make_audit(req, "redacted", all_hits, messages, out)
         await self._audit.record(audit)
-        return SanitizeResult(messages=out, outcome="redacted", hits=all_hits, audit=audit)
+        return SanitizeResult(
+            messages=out, outcome="redacted", hits=all_hits, audit=audit, generalised=removed
+        )
 
     async def _block(
         self,

@@ -8,7 +8,16 @@ from typing import Literal
 from alone_router.contracts import PrivacyConfig, PrivacyPatternConfig
 
 Severity = Literal["critical", "high", "low"]
-SanitizeOutcome = Literal["pass", "rewritten", "redacted", "blocked"]
+
+# `pass`        nothing machine-specific or credential-shaped was found
+# `generalised` machine context removed, nothing credential-shaped found
+# `redacted`    credential-shaped values replaced with labelled placeholders
+# `blocked`     something critical survived; nothing is forwarded
+#
+# "rewritten" is retained only so historical audit logs still parse. It is no
+# longer produced: redaction is deterministic and a model in the gate was the
+# wrong design — see docs/HANDOFF.md §7b.
+SanitizeOutcome = Literal["pass", "generalised", "redacted", "blocked", "rewritten"]
 
 
 @dataclass
@@ -40,6 +49,9 @@ class SanitizeResult:
     outcome: SanitizeOutcome
     hits: list[DetectorHit]
     audit: AuditEntry
+    # What the generalisation stage removed: {"path": 2, "host": 1, ...}.
+    # Distinct from `hits`, which are credential-shaped findings.
+    generalised: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass

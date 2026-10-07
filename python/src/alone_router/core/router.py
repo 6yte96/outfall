@@ -1111,10 +1111,18 @@ class AloneRouter:
         Deliberately short. A small model latches onto the most salient thing in
         its instructions, so a long tool-calling spec made it emit protocol
         syntax instead of answers. The worker has exactly two moves now — answer
-        it, or escalate — so the prompt says only that.
+        it, or escalate.
 
-        Split out from `_worker_prompt` so a prompt variant can build on the real
-        thing without recursing through the override hook.
+        The escalation line carries **the task, not the reason**. An earlier
+        version asked for "one short reason", which failed twice at once: the
+        remote model received no work to do, and the reason itself restated the
+        user's context verbatim ("refactor code in src/auth/login.ts…") so the
+        machine details left anyway. The line is read by a stranger, so it
+        describes the problem and omits the machine.
+
+        The `privacy/generalise.py` floor runs underneath regardless of what the
+        model produces, so an untrained worker is still safe — just less fluent
+        than a fine-tuned one.
         """
         style = self._style_directive(self.config.style.worker if self.config.style else None, "worker")
         return (
@@ -1128,13 +1136,22 @@ class AloneRouter:
             "important output, or anything you cannot do well yourself — reply with exactly one\n"
             "line and nothing else:\n"
             "\n"
-            "DELEGATE <one short reason>\n"
+            "DELEGATE <the task, written for someone who cannot see this machine>\n"
             "\n"
-            "Do that only when you really need it. A capable answer from you is always preferred\n"
-            "over a delegated one.\n"
+            "That line is the only thing the external model sees, so it must contain the work\n"
+            "itself: what to produce, the language and technique involved, and the failure to\n"
+            "fix. Write it as a complete, actionable task.\n"
             "\n"
-            "Anything you write here stays on this machine. If you do delegate, sensitive values\n"
-            "(keys, emails, personal data) are redacted before the request leaves.\n"
+            "Leave out anything that describes the machine rather than the problem — file\n"
+            "paths, repository and project names, hostnames, internal addresses, ticket ids.\n"
+            "Not 'refactor src/auth/login.ts in the acme-portal repo' but 'refactor an\n"
+            "authentication module that sends full card numbers to a payments API'. The second\n"
+            "is fully actionable; the first only describes the user's setup.\n"
+            "\n"
+            "Answering well yourself is always preferred over delegating.\n"
+            "\n"
+            "Anything you write here stays on this machine. Sensitive values (keys, emails,\n"
+            "personal data) are removed before anything is sent.\n"
             "Never claim you read, ran, or changed anything you did not."
             f"{style}"
         )

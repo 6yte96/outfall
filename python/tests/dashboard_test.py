@@ -255,7 +255,7 @@ async def test_audit_log_is_served(tmp_path) -> None:
             "auditLogPath": log_path,
         }
     }
-    local = FakeLocal(["DELEGATE report has alice@corp.com in it"])
+    local = FakeLocal(["DELEGATE report mentions a key AKIAIOSFODNN7EXAMPLE in it"])
     gw, router, base = await _start(
         tmp_path,
         cfg=_cfg_path(tmp_path, extra=cfg),
@@ -277,7 +277,11 @@ async def test_audit_log_is_served(tmp_path) -> None:
         data = res.json()
         assert isinstance(data["entries"], list)
         assert len(data["entries"]) >= 1
-        assert data["entries"][0]["outcome"] == "redacted"
+        # The audit records the gate stage that ran. The user's email is machine
+        # context, so the generalisation stage removes it before the credential
+        # detector sees anything — the call is audited as `generalised`.
+        assert data["entries"][0]["outcome"] == "generalised"
+        assert data["entries"][0]["taskId"]
     finally:
         await gw.close()
 

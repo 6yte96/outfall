@@ -53,7 +53,13 @@ _SOURCE_EXT = (
 )
 _PATH_RE = re.compile(
     rf"(?<![\w/])(?:"
-    rf"(?:~|/home/|/Users/|/root|/opt|/srv|/var|/tmp|/mnt|/media)/[^\s'\"`,;:()\[\]]*"
+    # Absolute roots. The root consumes no trailing slash of its own, so the
+    # segments that follow are optional: `/home/dana/x` and `/var/log` both
+    # match, and so does a bare `/tmp`. (An earlier form spelled the roots as
+    # `/home/` and then required another `/`, so every real home path silently
+    # failed to match — the rule looked right and matched nothing.)
+    rf"(?:~|/home|/Users|/root|/opt|/srv|/var|/tmp|/mnt|/media|/etc|/usr)"
+    rf"(?:/[\w.\-@+]+)*"
     rf"|(?:\./|\.\./)[^\s'\"`,;:()\[\]]+"
     rf"|[\w.\-]+/[\w./\-]+\.(?:{_SOURCE_EXT}|md|txt|ya?ml|toml|json|ini|cfg|env|lock|sql|"
     rf"gradle|css|scss|html|jsonc|proto|graphql)"
@@ -97,8 +103,11 @@ _ISSUE_RE = re.compile(r"\b(?:[A-Z]{2,}-\d+|#\d+)\b")
 # Environment variable names reveal infrastructure shape.
 _ENV_RE = re.compile(r"\b[A-Z][A-Z0-9_]{3,}(?:_[A-Z0-9]+)+\b")
 
-# CWD / homedir fragments embedded in prose.
-_HOME_RE = re.compile(r"(?:^|\s)(~|/home/[\w.\-]+|/Users/[\w.\-]+)(?:/|\s|$)")
+# A bare home-directory reference in prose ("saved under ~/projects", "it's in
+# /home/dana"). Deliberately NOT matching the leading `/home/<user>/` of a full
+# path: `_PATH_RE` already consumes those whole, and a second rule would run
+# against the substituted placeholder and corrupt it.
+_HOME_RE = re.compile(r"(?<![\w/])(?:~|/home/[\w.\-]+|/Users/[\w.\-]+)(?=$|[\s.,;:)\]])")
 
 # Windows paths.
 _WINPATH_RE = re.compile(r"\b[A-Za-z]:\\[^\s'\"`,;:()\[\]]*")
@@ -131,11 +140,15 @@ _PRODUCTISH = (
     r"console|server|infra|infrastructure|pipeline|cluster|stack|system|suite"
 )
 _COINED = r"(?:[a-z]{3,}-){2,}[a-z]{3,}"
+# The quoted-name alternative only fires when the quoted token stands alone as a
+# word — not when it is a key inside a dict/JSON payload. Matching `'goal':` would
+# corrupt every structured envelope the router sends, so `{`, `,`, `:` and `=`
+# on either side disqualify it.
 _PROJECT_NAME_RE = re.compile(
     rf"(?<![\w/])(?:"
     rf"[\w]+(?:-[\w]+)*-(?:{_PRODUCTISH})\b"
     rf"|{_COINED}\b"
-    rf"|['\"][\w][\w\-]{{3,}}['\"]"
+    rf"|(?<![{{\[,:=])['\"][\w]{{3,}}['\"](?![}}\],:=])"
     rf")(?![\w/])",
     re.IGNORECASE,
 )

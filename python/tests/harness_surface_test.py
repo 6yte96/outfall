@@ -234,7 +234,7 @@ async def test_privacy_gate_applies_to_a_harness_driven_delegation(tmp_path) -> 
         assert len(remote.calls) == 1
         sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
         assert "alice@corp.com" not in sent
-        assert "[REDACTED:email]" in sent
+        assert "[email]" in sent
     finally:
         await gw.close()
         await router.stop()

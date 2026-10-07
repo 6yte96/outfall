@@ -87,9 +87,13 @@ async def test_redacts_even_when_a_worker_is_supplied() -> None:
         _req(),
     )
     assert res.outcome == "redacted"
-    assert "[REDACTED:email]" in res.messages[0]["content"]
-    assert "alice@corp.com" not in res.messages[0]["content"]
-    assert "10.0.0.5" not in res.messages[0]["content"]
+    text = res.messages[0]["content"]
+    # Both stages run: generalisation takes the email and the IP, the credential
+    # detector takes the phone number. Assert the invariant — the values are
+    # gone — rather than which stage did it.
+    assert "alice@corp.com" not in text
+    assert "555-123-4567" not in text
+    assert "10.0.0.5" not in text
     assert res.audit.outcome == "redacted"
 
 
@@ -97,8 +101,8 @@ async def test_legacy_rewrite_mode_behaves_as_redact() -> None:
     """`mode: "rewrite"` is still accepted for old configs, and redacts."""
     s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="rewrite", block_on_critical=True), None)
     res = await s.sanitize([{"role": "user", "content": "my email is alice@corp.com"}], _req())
-    assert res.outcome == "redacted"
-    assert "[REDACTED:email]" in res.messages[0]["content"]
+    assert res.outcome == "generalised"
+    assert "alice@corp.com" not in res.messages[0]["content"]
 
 
 async def test_redacts_directly_in_redact_mode() -> None:
@@ -108,8 +112,39 @@ async def test_redacts_directly_in_redact_mode() -> None:
         _req(),
     )
     assert res.outcome == "redacted"
-    assert "[REDACTED:ip-address]" in res.messages[0]["content"]
+    # The IP is removed by the *generalisation* stage, which runs first and is
+    # about machine context rather than credentials; the key is removed by the
+    # credential detector. Neither value survives either way, which is the
+    # property that matters.
+    assert "192.168.1.10" not in res.messages[0]["content"]
+    assert "sk-abcdefghijklmnop123" not in res.messages[0]["content"]
     assert "[REDACTED:api-key]" in res.messages[0]["content"]
+    assert res.generalised.get("ip") == 1
+
+
+async def test_machine_context_is_generalised_even_with_no_credentials() -> None:
+    """The stage that actually profiles the user: paths, hosts, project names."""
+    s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="redact", block_on_critical=True), None)
+    res = await s.sanitize(
+        [{"role": "user", "content": "fix the bug in src/auth/login.ts on acme-portal"}],
+        _req(),
+    )
+    assert res.outcome == "generalised"
+    text = res.messages[0]["content"]
+    assert "src/auth/login.ts" not in text
+    assert "acme-portal" not in text
+    # The task itself survives — generalising everything would be useless.
+    assert "the bug" in text
+
+
+async def test_a_trivial_request_passes_through_untouched() -> None:
+    """No machine context and no credentials => nothing to do."""
+    s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="redact", block_on_critical=True), None)
+    messages = [{"role": "user", "content": "what is the capital of france?"}]
+    res = await s.sanitize(messages, _req())
+    assert res.outcome == "pass"
+    assert res.messages == messages
+    assert res.generalised == {}
 
 
 async def test_blocks_when_critical_survives_redaction() -> None:
@@ -142,14 +177,19 @@ async def test_writes_jsonl_audit_entries(tmp_path) -> None:
         PrivacyConfig(enabled=True, mode="redact", block_on_critical=True, audit_log_path=path),
         None,
     )
-    await s.sanitize([{"role": "user", "content": "mail alice@corp.com"}], _req(task_id="audit-1"))
+    await s.sanitize(
+        [{"role": "user", "content": "mail alice@corp.com, aws key AKIAIOSFODNN7EXAMPLE"}],
+        _req(task_id="audit-1"),
+    )
     with open(path, encoding="utf-8") as f:
         raw = f.read().strip().split("\n")
     assert len(raw) == 1
     entry = json.loads(raw[0])
     assert entry["taskId"] == "audit-1"
     assert entry["outcome"] == "redacted"
-    assert entry["hits"][0]["label"] == "email"
+    # The AWS key survives generalisation (it is not machine context) and is
+    # caught by the credential detector, which is what `hits` records.
+    assert {h["label"] for h in entry["hits"]} >= {"aws-access-key"}
 
 
 async def test_pass_outcome_writes_audit_too(tmp_path) -> None:
