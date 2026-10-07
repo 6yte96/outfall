@@ -26,7 +26,7 @@ dashboard SPA — lives under `python/`.
 | Path | What it is |
 |---|---|
 | `python/src/alone_router/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 227 pytest tests. |
+| `python/tests/` | 321 pytest tests. |
 | `python/src/alone_router/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 | `landing/` | Static marketing page. No build. |
@@ -48,7 +48,7 @@ to the Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 227 passed
+uv run pytest              # 321 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -94,10 +94,11 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `core/request_log.py` | JSONL request log. |
 | `core/runners/` | **Dashboard control-plane layer** (not in TS): `hardware.py` (nvidia-smi/CPU probe), `ollama.py` (daemon boot/pull), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
-| `providers/registry.py` | Account pools, round-robin, failover. |
+| `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
+| `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
 | `providers/catalog.py` | Curated registry of ~28 common remote providers (kind, baseUrl, default models) — "just add an API key". |
 | `providers/local/` | `base.py` (interface), `ollama.py`, `llama_cpp.py`, `remote_worker.py` (wraps a remote provider as a local worker). |
-| `privacy/` | `detector.py` (12 built-in PII/secret patterns), `sanitizer.py` (deterministic redact → rescan → block), `audit.py` (append-only JSONL). The differentiator. |
+| `privacy/` | `detector.py` (12 built-in PII/secret patterns), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `audit.py` (append-only JSONL). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
 | `gateway/openai.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/messages` (streaming SSE via async generators). |
 | `gateway/api.py` | Dashboard control-plane endpoints + static dashboard serving (the `site/` SPA, no build step). |
@@ -153,17 +154,22 @@ automatically — that needed the deleted loop.
 DELEGATE lines are stripped from worker text, so protocol syntax never reaches
 the client as prose.
 
-**The privacy gate is deterministic:** detect → redact → rescan → block if still
-critical. No model is involved, so untrusted content cannot influence what is
-forwarded. `mode: "rewrite"` is accepted for config compatibility and behaves as
-`"redact"`.
+**The privacy gate is deterministic, in two stages:** generalise machine context
+(paths, hosts, repo/org names, internal addresses, ticket ids) → redact
+credential-shaped values → rescan → block if still critical. No model is
+involved, so untrusted content cannot influence what is forwarded. The
+generalisation stage is the **floor**: the worker prompt asks for a generalised
+task and a fine-tuned worker produces one, but an untrained worker will
+restate the user's context in its DELEGATE line, and that must not be what
+decides whether the machine leaks. `mode: "rewrite"` is accepted for config
+compatibility and behaves as `"redact"`.
 
 ## Commands
 
 ```bash
 cd python
 uv run alone-router serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 227 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 321 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

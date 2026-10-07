@@ -19,13 +19,13 @@ user request
 ┌──────────────────┐                        ┌──────────────────────┐
 │  WORKER          │  answer directly ─────▶│  back to the user    │
 │  small model,    │                        │  (never left the     │
-│  on your machine │  DELEGATE <reason>     │   machine)           │
-└────────┬─────────┘        (needs real work)└──────────────────────┘
-         │
+│  on your machine │  DELEGATE <task>       │   machine)           │
+└────────┬─────────┘       (needs real work)└──────────────────────┘
+         │  a description of the PROBLEM, not the machine
          ▼
-┌──────────────────────┐  deterministic detect   ┌──────────────────────┐
-│   PRIVACY GATE       │  → redact → rescan →   │  secrets replaced by │
-│  nothing leaves the  │────▶  block if critical │  labelled placeholders│
+┌──────────────────────┐  generalise → redact   ┌──────────────────────┐
+│   PRIVACY GATE       │  → rescan → block if   │  paths, hosts, repos │
+│  nothing leaves the  │────▶  critical          │  and secrets replaced│
 │  perimeter unfiltered│                        │  (no model involved) │
 └────────┬─────────────┘                        └──────────────────────┘
          │  sanitized, token-bounded task contract
@@ -53,7 +53,7 @@ user request
 | Concern | Module | Why |
 |---|---|---|
 | Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing. Pure, no I/O. |
-| Privacy gate | `privacy/` | Critical-info detector (keys, emails, PII + enterprise patterns), deterministic redact → rescan → block, JSONL audit log. No model in the loop. |
+| Privacy gate | `privacy/` | Machine-context generalisation (paths, hosts, repo/org names, internal addresses) + credential detector (keys, emails, PII + enterprise patterns) → rescan → block. JSONL audit log. No model in the loop. |
 | Router | `core/router.py` | Single worker turn → privacy gate → delegate phase. Observable via events, costed per tier. |
 | Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus local workers (Ollama zero-dep, llama.cpp managed, or a hosted worker API). |
 | Gateway | `gateway/` | FastAPI app exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the bundled vanilla SPA (no build step). |
@@ -64,7 +64,7 @@ user request
 ```bash
 cd python
 uv sync                      # or: pip install -e ".[dev]"
-uv run pytest                # 227 tests, no network needed
+uv run pytest                # 321 tests, no network needed
 ```
 
 Copy `alone-router.config.example.json` to `alone-router.config.json` and fill in
@@ -77,7 +77,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 227 tests
+uv run pytest            # 321 tests
 uv run ruff check src tests
 uv run mypy src          # strict
 ```

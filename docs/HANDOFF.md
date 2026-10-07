@@ -12,8 +12,8 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **227 passing, ~14s**, hermetic (verified with a live Ollama running) |
-| Lint/type | `ruff` clean, `mypy --strict` clean (57 files) |
+| Tests | **321 passing, ~18s**, hermetic (verified with a live Ollama running) |
+| Lint/type | `ruff` clean, `mypy --strict` clean (60 files) |
 | Architecture | **Pure router.** No agent loop, no tool surface. An external harness drives it over a documented contract. See §7b + §7c |
 | Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
 | Previous blocker | **§4 timeout: RESOLVED** (was a missing stop mechanism, not a prompt bug) |
@@ -362,32 +362,27 @@ outbound payload. Anyone verifying the gate should read the outbound text.
 
 ## 8. Known issues not yet addressed
 
-3 of the original 7 are **closed** by §7b (`maxCost` now states a real enforced
-token bound; the privacy-rewriter injection surface is gone with the rewriter).
-The rest:
+**Six of the original seven are closed** — secrets at rest, SSRF in model
+downloads and the missing central auth gate landed in `0bdbb55` and `0aec907`;
+`maxCost` now states a real enforced token bound; the privacy-rewriter injection
+surface went with the rewriter. The rest:
 
-1. **Secrets at rest.** `ConfigManager.save()` writes API keys with default umask
-   (`0644`). One-line fix: `os.chmod(path, 0o600)`. This is self-contradictory in a
-   product with a privacy gate.
-2. **Authenticated SSRF + unbounded download.** `llamacpp.download_url()`
-   (`core/runners/llamacpp.py:99`) validates only the `http(s)://` prefix; no
-   blocklist for loopback/RFC1918/`169.254.169.254`, `follow_redirects=True`, no
-   size cap, filename from URL. Reached via `POST /api/models/download-url`.
-   Auth-gated, but the gateway is documented as bindable to `0.0.0.0`.
-3. **No central auth gate.** 32 routes each with a hand-copied 3-line guard; all
-   currently correct (verified programmatically) but easy to omit on a new route.
-   Should be FastAPI middleware.
-4. **`legacyDelegation` silently bypasses the privacy gate** — a config boolean with
-   compliance consequences and no in-product warning beyond `status`.
-5. **Worker prompt echo (cosmetic).** The worker sometimes echoes a rule line into
+1. **`legacyDelegation` silently bypasses the privacy gate** — a config boolean with
+   compliance consequences and no in-product warning beyond `status`. It is now
+   the *only* way to turn the gate off, which makes it worth a louder warning.
+2. **`/api/generate` on llama.cpp.** The Ollama provider moved to `/api/chat`
+   (§7c); `llama_cpp.py` still flattens messages by hand. Lower priority — it
+   calls `create_chat_completion`, which applies the chat template.
+3. **`maxCost` still unenforced in dollars.** Documented as advisory. A real
+   budget needs actual provider pricing; until then the token cap is the bound.
+4. **Worker prompt echo (cosmetic).** The worker sometimes echoes a rule line into
    its answer. Content is correct. A prompt edit regressed behaviour badly once
    (§4 lesson: validate prompts on meaning, not shape).
-6. **`/api/generate` instead of `/api/chat`.** The Ollama provider builds a
-   hand-rolled `role: content` prompt, so no chat template is applied. Not urgent
-   now that the worker takes a single short turn, but it is the right fix for turn
-   boundaries.
-7. **`maxCost` still unenforced in dollars.** It is documented as advisory. A real
-   budget needs actual provider pricing; until then the token cap is the bound.
+5. **No trained worker adapter yet.** `tools/rewrite_dataset/` has the dataset,
+   the eval and the training config; the shipped behaviour is the prompt plus the
+   deterministic floor, which is safe but less fluent than a fine-tuned worker.
+6. **No CI on the repo until this release** — `.github/workflows/ci.yml` is added
+   in `0.2.0` but has never run on the remote.
 
 ---
 
