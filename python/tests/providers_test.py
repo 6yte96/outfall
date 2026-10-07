@@ -180,8 +180,16 @@ async def test_registry_multi_account_failover() -> None:
         assert reg.accounts("deepseek") == ["deepseek#1", "fallback-account"]
         result = await reg.call("deepseek", "deepseek-chat", [{"role": "user", "content": "hi"}])
         assert result.model == "m"
-        # two attempts (1 failed, 1 succeeded) wrap the cursor back to 0: next call round-robins to account 1
-        assert reg._pools["deepseek"].cursor == 0
+        # The failing account is recorded and put in cooldown; the successful one
+        # is cleared. That is the property that matters — not the cursor, which
+        # now starts each call from the first *available* account.
+        health = reg.pool_health("deepseek")
+        assert health is not None
+        first, second = health.accounts
+        assert first.status == "degraded" and first.calls == 1 and first.failures == 1
+        assert second.status == "ok" and second.calls == 1 and second.failures == 0
+        # The failing account is skipped on the next call while it cools down.
+        assert not first.available()
     finally:
         await reg.aclose()
 

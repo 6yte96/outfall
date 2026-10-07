@@ -87,6 +87,9 @@ def status_snapshot(router: Any) -> dict[str, Any]:
         "legacyDelegation": bool(router.config.legacy_delegation),
         "cost": router.cost_tracker.summary().to_dict(),
         "quotas": [q.to_dict() for q in router.quota_states()],
+        # Per-account credential health: which keys are live, which are dead, and
+        # when a throttled one is usable again.
+        "providerHealth": router.remotes.health_summary(),
         "ask": router.ask_stats(),
     }
 

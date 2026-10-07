@@ -2,6 +2,11 @@
 
 Each configured account gets its own provider instance; calls round-robin
 across them and fail over to the next account on error.
+
+Round-robin alone is not enough: a revoked key keeps being drawn until it
+happens to be the one picked, so every request pays a wasted attempt and some
+fail outright. Each account therefore carries health and an exponential backoff
+(`providers/health.py`), and accounts in cooldown are skipped.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from dataclasses import dataclass, field
 
 from alone_router.contracts import ProviderConfig
 
+from .health import AccountHealth, PoolHealth
 from .remote.anthropic import AnthropicConfig, AnthropicProvider
 from .remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
 from .remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
@@ -23,6 +29,7 @@ class Pool:
     instances: list[IRemoteProvider] = field(default_factory=list)
     cursor: int = 0
     labels: list[str] = field(default_factory=list)
+    health: PoolHealth = field(default_factory=lambda: PoolHealth(provider=""))
 
 
 def build_provider(cfg: ProviderConfig, api_key: str) -> IRemoteProvider:
@@ -100,11 +107,19 @@ class RemoteProviderRegistry:
                 label = account["name"] or (cfg.name if len(builders) == 1 else f"{cfg.name}#{i + 1}")
                 labels.append(label)
                 instances.append(build_provider(cfg, account["api_key"] if isinstance(account["api_key"], str) else ""))
-            self._pools[cfg.name] = Pool(instances=instances, cursor=0, labels=labels)
+            health = PoolHealth(
+                provider=cfg.name, accounts=[AccountHealth(label=lbl) for lbl in labels]
+            )
+            self._pools[cfg.name] = Pool(instances=instances, cursor=0, labels=labels, health=health)
             self._instances.extend(instances)
             return
         p = config
-        self._pools[p.name] = Pool(instances=[p], cursor=0, labels=[p.name])
+        self._pools[p.name] = Pool(
+            instances=[p],
+            cursor=0,
+            labels=[p.name],
+            health=PoolHealth(provider=p.name, accounts=[AccountHealth(label=p.name)]),
+        )
         self._instances.append(p)
 
     def remove(self, name: str) -> None:
@@ -133,20 +148,64 @@ class RemoteProviderRegistry:
         messages: builtins.list[dict[str, str]],
         options: ProviderCallOptions | None = None,
     ) -> ProviderCallResult:
+        """Call the pool, skipping accounts that are in cooldown.
+
+        Round-robin alone keeps drawing a revoked key until it happens to be the
+        one picked, so every request pays a wasted attempt and some fail outright
+        even though another account would have worked. Accounts in cooldown are
+        skipped; if *every* account is cooling down the soonest to recover is
+        tried rather than failing immediately, because a call is better than a
+        hard error.
+        """
         pool = self._pools.get(provider_name)
         if not pool or not pool.instances:
             raise KeyError(f"Remote provider not found: {provider_name}")
         n = len(pool.instances)
-        for attempt in range(n):
-            idx = pool.cursor % n
-            pool.cursor = (pool.cursor + 1) % n
+        accounts = pool.health.accounts
+        if len(accounts) < n:
+            # A pool registered directly with a raw provider, or a config changed
+            # underneath us. Pad so indices always line up.
+            accounts.extend(AccountHealth(label=f"{provider_name}#{i}") for i in range(len(accounts), n))
+
+        # `order` returns available indices first, then cooling ones by soonest
+        # expiry. Start from the round-robin cursor so healthy pools still rotate.
+        order = pool.health.order()
+        rotated = order[pool.cursor % len(order) :] + order[: pool.cursor % len(order)]
+        pool.cursor = (pool.cursor + 1) % max(1, n)
+
+        last_error: Exception | None = None
+        for idx in rotated:
+            acct = accounts[idx]
+            if not acct.available():
+                continue
             try:
-                return await pool.instances[idx].call(model, messages, options)
+                result = await pool.instances[idx].call(model, messages, options)
             except Exception as exc:
-                if attempt == n - 1:
-                    raise
-                print(f"[alone-router] {provider_name} account {idx + 1} failed, failing over: {exc}")
-        raise KeyError(f"Remote provider not found: {provider_name}")
+                acct.record_failure(exc)
+                last_error = exc
+                label = pool.labels[idx] if idx < len(pool.labels) else f"#{idx + 1}"
+                print(
+                    f"[alone-router] {provider_name}/{label} failed "
+                    f"({acct.last_failure_class}), backing off {acct.backoff_level}: {exc}"
+                )
+                continue
+            acct.record_success()
+            return result
+
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError(
+            f"Every account for {provider_name} is in backoff; "
+            f"next retry in {min(a.cooldown_remaining() for a in accounts):.0f}s"
+        )
+
+    def health_summary(self) -> dict[str, builtins.list[dict[str, object]]]:
+        """Per-account health for `GET /api/status` and the dashboard."""
+        return {name: pool.health.summary() for name, pool in self._pools.items()}
+
+    def pool_health(self, provider_name: str) -> PoolHealth | None:
+        pool = self._pools.get(provider_name)
+        return pool.health if pool else None
 
     async def aclose(self) -> None:
         for inst in list(self._instances):
