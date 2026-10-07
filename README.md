@@ -64,7 +64,7 @@ user request
 ```bash
 cd python
 uv sync                      # or: pip install -e ".[dev]"
-uv run pytest                # 212 tests, no network needed
+uv run pytest                # 227 tests, no network needed
 ```
 
 Copy `alone-router.config.example.json` to `alone-router.config.json` and fill in
@@ -77,7 +77,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 212 tests
+uv run pytest            # 227 tests
 uv run ruff check src tests
 uv run mypy src          # strict
 ```

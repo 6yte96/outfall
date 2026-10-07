@@ -12,9 +12,9 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **212 passing, ~10s**, hermetic (verified with a live Ollama running) |
+| Tests | **227 passing, ~14s**, hermetic (verified with a live Ollama running) |
 | Lint/type | `ruff` clean, `mypy --strict` clean (57 files) |
-| Architecture | **Hand-rolled harness removed.** Worker is a single turn; the external agent harness owns the loop. See §7b |
+| Architecture | **Pure router.** No agent loop, no tool surface. An external harness drives it over a documented contract. See §7b + §7c |
 | Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
 | Previous blocker | **§4 timeout: RESOLVED** (was a missing stop mechanism, not a prompt bug) |
 | Hardware ceiling | Test box runs the worker at **0.9 tok/s**. See §6 |
@@ -319,6 +319,47 @@ right fix for turn boundaries.
 
 ---
 
+## 7c. The harness seam — done, and harness-agnostic
+
+`docs/HARNESS-INTEGRATION.md` is the contract. **Nothing in it names a specific
+harness** — that was a deliberate call, so the privacy gate does not end up
+depending on one unaudited project's roadmap.
+
+Two pieces:
+
+**1. `GET /v1/capabilities`** — machine-readable: which request fields are
+honoured, whether streaming works, that tools are unsupported, how model
+selection resolves, where the gate sits. Its `supports` list is generated from
+the same constant the handler enforces against, so it cannot drift.
+
+**2. Unhonoured fields are now rejected, not dropped.** This was a real gap.
+`tools`, `tool_choice`, `stop`, `seed`, `top_p`, `n`, `logprobs`,
+`response_format` were all accepted and silently ignored — a harness would have
+asked for tool calling and stop sequences and got neither, with no signal. Same
+failure class as the `num_ctx` bug. Now:
+
+```
+tools -> 400  unsupported parameter(s): tools — this router has no tool surface…
+stop  -> 400  unsupported parameter(s): stop — the local worker has no
+                stop-sequence support; generation ends at the turn boundary
+```
+
+On both `/v1/chat/completions` and `/v1/messages`. `max_completion_tokens` is
+now accepted as the newer spelling of `max_tokens`.
+
+**Pinned by** `python/tests/harness_surface_test.py` (15 tests): the capability
+document matches what the handler accepts, every unhonoured field is rejected,
+tools are refused on both protocols, the privacy gate applies on the
+harness-driven path, and every model id advertised by `/v1/models` actually
+routes.
+
+**Caveat found while writing the doc:** the audit log records the detector's
+*matches* — the raw value, as evidence of what was caught. So `grep`ping it for
+a secret matches by design. It is local and itself sensitive; it is not the
+outbound payload. Anyone verifying the gate should read the outbound text.
+
+---
+
 ## 8. Known issues not yet addressed
 
 3 of the original 7 are **closed** by §7b (`maxCost` now states a real enforced
@@ -355,15 +396,13 @@ The rest:
 - **Phase A** — make it run, make failures loud. ✅ **Done** (`5ca6250`)
 - **Phase B** — A/B prompt harness. ❌ **Closed, superseded.** It measured a
   transport defect. Harness deleted (§7b).
-- **Phase B′** — **stop writing harnesses; adopt one.** The worker is now a single
-  turn driven by an external agent harness. Next step is the integration seam:
-  a `ctx.llm`-style adapter that points that harness at this router's
-  `/v1/chat/completions`, so delegation and the privacy gate stay in the path.
-  *Note:* the chosen harness (DeepSeek `dsh`) is a Node/pnpm monorepo in developer
-  preview with no security audit — that reintroduces a toolchain this repo
-  deliberately deleted, and its own SAFETY.md says not to treat it as a security
-  boundary. Keeping the *adapter* small is what preserves the privacy gate as the
-  thing that actually holds.
+- **Phase B′** — **stop writing harnesses; adopt one.** ✅ **Done, harness-agnostically**
+  (§7c). The seam is a documented OpenAI/Anthropic-compatible contract plus
+  `GET /v1/capabilities`; no harness is named, imported, or depended on. The
+  router keeps the worker, the escalate-or-answer decision, the gate, quotas and
+  the audit; the harness keeps the tool loop and sessions. **No integration work
+  remains on our side** — any OpenAI-compatible harness can drive it with
+  `base_url` + `api_key` + `model: router` and no adapter code.
 - **Phase C** — credentials, the original adoption blocker:
   1. **Health + backoff** (~150 lines, directly portable from 9router's
      `open-sse/services/accountFallback.js`; per-account `testStatus`, `lastError`,

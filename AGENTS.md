@@ -26,7 +26,7 @@ dashboard SPA — lives under `python/`.
 | Path | What it is |
 |---|---|
 | `python/src/alone_router/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 212 pytest tests. |
+| `python/tests/` | 227 pytest tests. |
 | `python/src/alone_router/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 | `landing/` | Static marketing page. No build. |
@@ -48,7 +48,7 @@ to the Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 212 passed
+uv run pytest              # 227 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -163,7 +163,7 @@ forwarded. `mode: "rewrite"` is accepted for config compatibility and behaves as
 ```bash
 cd python
 uv run alone-router serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 212 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 227 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
