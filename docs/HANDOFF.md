@@ -42,17 +42,17 @@ Surfaces: OpenAI-compatible `/v1/chat/completions`, Anthropic-compatible
 
 ```
 python/src/alone_router/     ← the ENTIRE implementation
-  core/router.py             ← the worker loop (1400+ lines). Start here.
+  core/router.py             ← worker-first routing, single-turn worker. Start here.
   core/decision.py           ← pure DELEGATE/ASK parsing, no I/O
   core/config.py             ← config discovery, merge, validation
   core/runners/hardware.py   ← GPU/CPU probe + viability advisory
   core/runners/setup.py      ← first-run wizard; writes choices into config
-  tools/                     ← allow-listed local executors
-  privacy/                   ← the differentiator: detector/sanitizer/audit
-  providers/                 ← remote + local model adapters
+  privacy/                   ← the differentiator: generalise/detector/sanitizer/audit
+  providers/                 ← remote + local model adapters, per-account health
   gateway/                   ← FastAPI app, SSE, dashboard control plane
-python/tests/                ← 250 tests
-python/tools/prompt_ab.py    ← Phase B A/B harness (NEW, uncommitted)
+python/tests/                ← 321 tests
+python/tools/
+  rewrite_dataset/           ← worker-identity dataset, eval, Colab training
 docs/                        ← design docs
 landing/                     ← static marketing page
 ```
