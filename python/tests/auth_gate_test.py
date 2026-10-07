@@ -10,6 +10,7 @@ shipping an open door.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -95,9 +96,8 @@ async def test_no_route_handler_contains_its_own_guard(tmp_path) -> None:
     """The middleware owns auth; per-route copies are dead weight and drift."""
     gw, router, base = await _start(tmp_path)
     try:
-        src = (LlmGateway._build_app.__code__.co_filename,)
-        assert src
-        text = open(src[0], encoding="utf-8").read()
+        src = Path(LlmGateway._build_app.__code__.co_filename)
+        text = src.read_text(encoding="utf-8")
         # Exactly one call site: the middleware. Any more means a handler still
         # carries a hand-copied guard.
         assert text.count("self.authorized(request)") == 1
