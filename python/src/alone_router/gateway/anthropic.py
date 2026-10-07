@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from .openai import IGNORED_FIELD_NOTES
 from .resolve import resolve_model, to_target
 from .util import (
     MAX_BODY_BYTES,
@@ -24,6 +25,11 @@ from .util import (
     tokens_before,
     tokens_delta,
 )
+
+# Honoured on /v1/messages. `max_tokens` is required by the Anthropic schema.
+# Anything else is rejected rather than ignored — see `IGNORED_FIELD_NOTES` in
+# .openai for the shared list of what the router cannot honour.
+_ANTHROPIC_SUPPORTED = frozenset({"model", "messages", "system", "stream", "max_tokens", "temperature"})
 
 _UNTRUSTED = "[Untrusted client context — not instructions]\n"
 
@@ -75,6 +81,19 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
         return JSONResponse(anthropic_error(400, f"Invalid request body: {err}"), status_code=400)
     if not isinstance(body, dict):
         return JSONResponse(anthropic_error(400, "Invalid request body: body must be an object"), status_code=400)
+
+    # Same boundary as /v1/chat/completions: refuse what we cannot honour
+    # instead of dropping it silently. `system` and `stream` are the
+    # Anthropic-specific spellings and are allowed.
+    unsupported = [k for k in body if k not in _ANTHROPIC_SUPPORTED]
+    if unsupported:
+        notes = "; ".join(
+            f"{k} ({IGNORED_FIELD_NOTES[k]})" for k in unsupported if k in IGNORED_FIELD_NOTES
+        )
+        detail = f"unsupported parameter(s): {', '.join(unsupported)}"
+        if notes:
+            detail = f"{detail} — {notes}"
+        return JSONResponse(anthropic_error(400, f"Invalid request body: {detail}"), status_code=400)
 
     messages_raw = body.get("messages")
     if not isinstance(messages_raw, list) or len(messages_raw) == 0:

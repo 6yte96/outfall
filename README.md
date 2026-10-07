@@ -335,3 +335,32 @@ This package is deliberately **not** a coding agent toolkit:
   future tool-permitted remote, but nothing sends your data there unfiltered
 
 Future additions should extend the delegation contract, not creep back into agent territory.
+
+---
+
+## Driving it from an agent harness
+
+The router is OpenAI- and Anthropic-compatible, so any harness that can talk to
+either can drive it with configuration alone:
+
+```yaml
+base_url: http://127.0.0.1:8787/v1
+api_key:  <your router token>
+model:    router
+```
+
+It also publishes a machine-readable capability contract:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/v1/capabilities
+```
+
+which states exactly which request fields are honoured. Anything it cannot
+honour — `tools`, `stop`, `seed`, `response_format` — is **rejected with a 400
+naming the field**, never silently dropped. That is deliberate: a harness that
+quietly gets different behaviour than it asked for is the failure mode that cost
+this project its context-window bug.
+
+The split: **your harness owns the tool loop and sessions. The router keeps the
+worker, the escalate-or-answer decision, the privacy gate, quotas, and the
+audit.** See [`docs/HARNESS-INTEGRATION.md`](docs/HARNESS-INTEGRATION.md).

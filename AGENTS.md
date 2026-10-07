@@ -205,6 +205,10 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
 
 ## Docs worth reading
 
+- `docs/HARNESS-INTEGRATION.md` — **start here for harness work.** The
+  harness-agnostic contract: `GET /v1/capabilities`, which request fields are
+  honoured, why the others 400 instead of being dropped, and how to prove the
+  privacy gate is still on the path. Pinned by `tests/harness_surface_test.py`.
 - `docs/ASK-SPEC.md` — ask/envelope protocol details.
 - `docs/MODEL-RUNNERS.md` — dashboard runner layer (ollama/llama.cpp/unsloth).
 - `docs/PYTHON-MIGRATION.md` — migration status; **M12** (agent-to-agent layer, message bus,

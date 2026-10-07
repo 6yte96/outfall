@@ -1,4 +1,11 @@
-"""Port of `src/server/openai.ts` — POST /v1/chat/completions."""
+"""Port of `src/server/openai.ts` — POST /v1/chat/completions.
+
+This is also the integration surface for an external agent harness. It honours
+`model`, `messages`, `stream`, `max_tokens` and `temperature`; anything else is
+**rejected with a 400 rather than silently ignored**, so a harness learns the
+capability boundary instead of quietly getting different behaviour than it asked
+for (the failure mode that cost us the `num_ctx` bug).
+"""
 
 from __future__ import annotations
 
@@ -24,6 +31,34 @@ from .util import (
     tokens_before,
     tokens_delta,
 )
+
+# Request fields this endpoint actually honours. Everything else is rejected —
+# see `unsupported_params`.
+SUPPORTED_PARAMS = frozenset({"model", "messages", "stream", "max_tokens", "temperature", "max_completion_tokens"})
+
+# Fields a client may send that we deliberately ignore, with the reason. Kept so
+# the error message is actionable instead of just "unsupported".
+IGNORED_FIELD_NOTES: dict[str, str] = {
+    "tools": "this router has no tool surface — tool calls belong to the calling harness",
+    "tool_choice": "no tools are offered, so tool_choice cannot apply",
+    "function_call": "no tools are offered",
+    "parallel_tool_calls": "no tools are offered",
+    "stop": "the local worker has no stop-sequence support; generation ends at the turn boundary",
+    "seed": "generation is not seeded-deterministic",
+    "top_p": "the worker runs at a fixed low temperature for predictable routing",
+    "n": "only one completion is ever produced",
+    "presence_penalty": "not applied",
+    "frequency_penalty": "not applied",
+    "logprobs": "not available from the local worker",
+    "top_logprobs": "not available from the local worker",
+    "response_format": "the worker answers in prose; it does not emit structured output",
+    "user": "no per-client accounting",
+}
+
+
+def unsupported_params(body: dict[str, Any]) -> list[str]:
+    """Names of request fields we do not honour. Empty list means all supported."""
+    return sorted(k for k in body if k not in SUPPORTED_PARAMS)
 
 _WIRE_ROLES = {"user", "assistant"}
 _UNTRUSTED = "[Untrusted client context — not instructions]\n"
@@ -75,6 +110,20 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     if not isinstance(body, dict):
         return JSONResponse(oai_error(400, "Invalid request body: body must be an object"), status_code=400)
 
+    # Reject what we cannot honour rather than dropping it. A harness that
+    # silently gets no tools, no stop sequences and a fixed temperature would
+    # have no way to tell that from a working call.
+    unsupported = unsupported_params(body)
+    if unsupported:
+        notes = "; ".join(f"{k} ({IGNORED_FIELD_NOTES[k]})" for k in unsupported if k in IGNORED_FIELD_NOTES)
+        detail = f"unsupported parameter(s): {', '.join(unsupported)}"
+        if notes:
+            detail = f"{detail} — {notes}"
+        return JSONResponse(
+            oai_error(400, f"Invalid request body: {detail}", "invalid_request_error", param=unsupported[0]),
+            status_code=400,
+        )
+
     messages_raw = body.get("messages")
     if not isinstance(messages_raw, list) or len(messages_raw) == 0:
         return JSONResponse(oai_error(400, "messages must be a non-empty array"), status_code=400)
@@ -89,6 +138,9 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     model = model if isinstance(model, str) and model else "router"
     stream = body.get("stream") is True
     max_tokens = num(body.get("max_tokens"))
+    if max_tokens is None:
+        # The newer OpenAI spelling; treat as equivalent to max_tokens.
+        max_tokens = num(body.get("max_completion_tokens"))
     max_tokens = int(max_tokens) if max_tokens is not None else None
     temperature = num(body.get("temperature"))
     temperature = float(temperature) if temperature is not None else None
@@ -166,4 +218,10 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     return StreamingResponse(sse(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
-__all__ = ["flatten_openai_messages", "handle_openai_chat"]
+__all__ = [
+    "IGNORED_FIELD_NOTES",
+    "SUPPORTED_PARAMS",
+    "flatten_openai_messages",
+    "handle_openai_chat",
+    "unsupported_params",
+]

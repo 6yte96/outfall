@@ -26,7 +26,11 @@ from .api import (
     handle_dashboard_asset,
     sanitized_config,
 )
-from .openai import handle_openai_chat
+from .openai import (
+    IGNORED_FIELD_NOTES,
+    SUPPORTED_PARAMS,
+    handle_openai_chat,
+)
 from .providers_api import (
     handle_providers_get,
     handle_providers_key,
@@ -119,6 +123,49 @@ class LlmGateway:
         @app.get("/healthz")
         async def healthz() -> Any:
             return {"ok": True, "service": "alone-router"}
+
+        @app.get("/v1/capabilities")
+        async def capabilities(request: Request) -> Any:
+            """Machine-readable contract for an external agent harness.
+
+            A harness that speaks OpenAI will otherwise assume the full schema —
+            tools, stop sequences, seed — and discover the gaps only as silently
+            wrong behaviour. This states exactly what the router honours, and
+            where the privacy gate sits, so an adapter can be written against
+            the real surface instead of a guess.
+            """
+            if not self.authorized(request):
+                return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
+            return {
+                "service": "alone-router",
+                "role": "privacy-gated router",
+                "chat_completions": {
+                    "path": "/v1/chat/completions",
+                    "protocols": ["openai", "anthropic"],
+                    "streaming": True,
+                    "supports": sorted(SUPPORTED_PARAMS),
+                    "rejects_unknown_params": True,
+                    "unsupported": dict(sorted(IGNORED_FIELD_NOTES.items())),
+                },
+                "tools": {
+                    "supported": False,
+                    "note": "the router executes nothing on the caller's behalf; "
+                    "the calling harness owns the tool loop and the agent loop",
+                },
+                "models": {
+                    "router": "worker-first: the local worker answers what it can, "
+                    "escalates the rest through the privacy gate",
+                    "local": "force the local worker; no delegation",
+                    "provider/model": "force one remote provider, still privacy-gated",
+                },
+                "privacy": {
+                    "redaction": "deterministic — detect, redact, rescan, block if still critical",
+                    "applies_to": "every outbound delegation; nothing reaches a remote ungated "
+                    "unless legacyDelegation is enabled",
+                    "audit": "append-only JSONL of every outbound call",
+                },
+                "auth": ["Authorization: Bearer <token>", "x-api-key: <token>"],
+            }
 
         @app.get("/v1/models")
         async def models(request: Request) -> Any:
