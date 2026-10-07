@@ -146,69 +146,76 @@ def test_knowledge_store_rotation(tmp_path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_worker_auto_ask_round_trip(tmp_path) -> None:
-    local = FakeLocal([ASK_LINE, "done with the search"])
+async def test_worker_no_longer_auto_asks(tmp_path) -> None:
+    """Worker auto-ask is gone with the loop it depended on.
+
+    The worker used to emit an `ASK {...}` line mid-loop and receive an AID
+    block back, which only worked because the router ran the multi-turn loop.
+    The worker is now a single turn, so an ASK line is just text. The teacher
+    path itself survives and is reachable via user-ask.
+    """
+    local = FakeLocal([ASK_LINE])
     remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
     router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
     result = await router.chat("what's the weather in berlin?")
     await router.stop()
 
-    assert result.text == "done with the search"
+    assert len(remote.calls) == 0  # teacher not consulted automatically
+    assert len(local.prompt_history) == 1  # no AID round-trip
+    assert not any(ev.type in ("ask_sent", "ask_result") for ev in result.events)
+
+
+async def test_user_ask_round_trip_writes_knowledge(tmp_path) -> None:
+    """The surviving teacher path: envelope, privacy, audit, knowledge note."""
+    local = FakeLocal(["worker would answer this but must not"])
+    remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
+    router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    result = await router.chat_messages(
+        [{"role": "user", "content": "find weather in berlin"}],
+        ChatMessagesOptions(target={"mode": "ask"}),
+    )
+    await router.stop()
+
+    assert result.text.startswith("[teacher deepseek/deepseek-chat]")
     assert len(remote.calls) == 1
     sent = remote.calls[0]["messages"]
     assert sent[0]["role"] == "system" and "teacher" in sent[0]["content"].lower()
     payload = json.loads(sent[1]["content"].split("ASK envelope: ", 1)[1].split("\n", 1)[0])
-    assert payload == {"goal": "find weather in berlin", "tools": ["web_search"], "attempt": None, "errorClass": None}
-    assert "what's the weather in berlin?" not in sent[1]["content"]  # raw task text never sent
-    assert len(sent) == 2  # only the teacher system prompt + the envelope
+    # No tools are allow-listed here, so the envelope carries no tool names.
+    assert payload == {"goal": "find weather in berlin", "tools": [], "attempt": None, "errorClass": None}
 
     kinds = [ev.type for ev in result.events]
     assert "ask_sent" in kinds and "ask_result" in kinds
 
-    # worker received the AID back
-    worker_context = local.prompt_history[1]
-    assert any("AID" in m.get("content", "") and "web_search(query=" in m.get("content", "") for m in worker_context)
-
-    # knowledge note written
-    notes = router._knowledge.recall("find weather in berlin", ["web_search"])  # type: ignore[union-attr]
+    notes = router._knowledge.recall("find weather in berlin", [])  # type: ignore[union-attr]
     assert len(notes) == 1
 
 
-async def test_second_ask_served_from_knowledge(tmp_path) -> None:
-    local = FakeLocal([ASK_LINE, "done", ASK_LINE, "done again"])
+async def test_second_user_ask_served_from_knowledge(tmp_path) -> None:
+    local = FakeLocal(["never"])
     remote = FakeRemote("deepseek", result="some instruction")
     router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
-    first = await router.chat("weather in berlin?")
-    second = await router.chat("weather in berlin??")
+    first = await router.chat_messages(
+        [{"role": "user", "content": "find weather in berlin"}],
+        ChatMessagesOptions(target={"mode": "ask"}),
+    )
+    second = await router.chat_messages(
+        [{"role": "user", "content": "find weather in berlin"}],
+        ChatMessagesOptions(target={"mode": "ask"}),
+    )
     await router.stop()
 
-    assert first.text == "done"
-    assert second.text == "done again"
+    assert first.text.startswith("[teacher deepseek/deepseek-chat]")
+    assert second.text.startswith("[local knowledge]")
+    assert "teacher not consulted" in second.text
     assert len(remote.calls) == 1  # second ask served locally
     assert any(ev.type == "knowledge_hit" for ev in second.events)
     assert router.ask_stats()["knowledgeHits"] == 1
 
 
-async def test_ask_budget_exhausted(tmp_path) -> None:
-    local = FakeLocal([ASK_LINE, ASK_LINE, "final answer"])
-    remote = FakeRemote("deepseek", result="instruction")
-    router = await AloneRouter.init(
-        _teacher_cfg(
-            tmp_path,
-            teacher={"targets": [{"provider": "deepseek", "model": "deepseek-chat"}], "maxAsksPerTask": 1},
-        ),
-        RouterDeps(local=local, remotes=[remote]),
-    )
-    result = await router.chat("hard task")
-    await router.stop()
-
-    assert result.text == "final answer"
-    assert len(remote.calls) == 1
-    assert any(ev.type == "ask_rejected" and ev.data.get("reason") == "ask budget exhausted" for ev in result.events)
-
-
-async def test_ask_without_teacher_is_rejected(tmp_path) -> None:
-    local = FakeLocal([ASK_LINE, "ok whatever"])
+async def test_user_ask_without_teacher_is_rejected(tmp_path) -> None:
+    """No teacher configured → the ask is rejected, not silently faked."""
+    local = FakeLocal(["never"])
     remote = FakeRemote("deepseek", result="nope")
     router = await AloneRouter.init(
         _cfg(
@@ -225,9 +232,12 @@ async def test_ask_without_teacher_is_rejected(tmp_path) -> None:
         ),
         RouterDeps(local=local, remotes=[remote]),
     )
-    result = await router.chat("hard task")
+    result = await router.chat_messages(
+        [{"role": "user", "content": "hard task"}],
+        ChatMessagesOptions(target={"mode": "ask"}),
+    )
     await router.stop()
-    assert result.text == "ok whatever"
+    assert "ASK failed" in result.text
     assert len(remote.calls) == 0
     assert any(ev.type == "ask_rejected" for ev in result.events)
 
@@ -329,15 +339,19 @@ async def test_validate_issues_teacher_empty(tmp_path) -> None:
 
 
 async def test_ask_writes_audit_entry(tmp_path) -> None:
+    """Teacher traffic is audited, so an ask is a recorded outbound event."""
     audit_path = str(tmp_path / "audit.jsonl")
     cfg = _teacher_cfg(
         tmp_path,
         privacy={"enabled": True, "mode": "rewrite", "blockOnCritical": True, "auditLogPath": audit_path},
     )
-    local = FakeLocal([ASK_LINE, "ok"])
+    local = FakeLocal(["never"])
     remote = FakeRemote("deepseek", result="instruction")
     router = await AloneRouter.init(cfg, RouterDeps(local=local, remotes=[remote]))
-    await router.chat("task")
+    await router.chat_messages(
+        [{"role": "user", "content": "task"}],
+        ChatMessagesOptions(target={"mode": "ask"}),
+    )
     await router.stop()
 
     with open(audit_path) as f:

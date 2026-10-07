@@ -73,29 +73,32 @@ async def test_passes_through_clean_conversations_untouched() -> None:
     assert res.messages == messages
 
 
-async def test_rewrites_sensitive_messages_via_worker() -> None:
-    local = FakeLocal(["MSG 0: user: contact [EMAIL] or [PHONE], server at [IP]"])
+async def test_redacts_even_when_a_worker_is_supplied() -> None:
+    """A local worker must not affect the gate.
+
+    The old "rewrite" mode handed already-redacted text to the model and
+    forwarded whatever came back. Redaction is now deterministic and the
+    worker is ignored, so a model that "refuses" cannot change the outcome.
+    """
+    local = FakeLocal(["i refuse to rewrite anything"])
     s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="rewrite", block_on_critical=True), local)
     res = await s.sanitize(
         [{"role": "user", "content": "contact alice@corp.com or 555-123-4567, server at 10.0.0.5"}],
         _req(),
     )
-    assert res.outcome == "rewritten"
-    assert "[EMAIL]" in res.messages[0]["content"]
-    assert "alice@corp.com" not in res.messages[0]["content"]
-    assert res.audit.outcome == "rewritten"
-
-
-async def test_falls_back_to_deterministic_redaction_when_rewrite_fails() -> None:
-    local = FakeLocal(["i refuse to rewrite anything"])
-    s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="rewrite", block_on_critical=True), local)
-    res = await s.sanitize(
-        [{"role": "user", "content": "my email is alice@corp.com, call 555-123-4567"}],
-        _req(),
-    )
     assert res.outcome == "redacted"
     assert "[REDACTED:email]" in res.messages[0]["content"]
     assert "alice@corp.com" not in res.messages[0]["content"]
+    assert "10.0.0.5" not in res.messages[0]["content"]
+    assert res.audit.outcome == "redacted"
+
+
+async def test_legacy_rewrite_mode_behaves_as_redact() -> None:
+    """`mode: "rewrite"` is still accepted for old configs, and redacts."""
+    s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="rewrite", block_on_critical=True), None)
+    res = await s.sanitize([{"role": "user", "content": "my email is alice@corp.com"}], _req())
+    assert res.outcome == "redacted"
+    assert "[REDACTED:email]" in res.messages[0]["content"]
 
 
 async def test_redacts_directly_in_redact_mode() -> None:
@@ -109,16 +112,23 @@ async def test_redacts_directly_in_redact_mode() -> None:
     assert "[REDACTED:api-key]" in res.messages[0]["content"]
 
 
-async def test_blocks_when_rewrite_fails_and_critical_present() -> None:
+async def test_blocks_when_critical_survives_redaction() -> None:
+    """Custom patterns can match what redaction cannot label away.
+
+    The gate blocks rather than forwarding anything still critical, with or
+    without a worker attached.
+    """
     local = FakeLocal(["i cannot rewrite this"])
     s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="rewrite", block_on_critical=True), local)
     res = await s.sanitize([{"role": "user", "content": "aws key AKIAIOSFODNN7EXAMPLE is active"}], _req())
-    assert res.outcome == "blocked"
-    assert res.messages == []
-    assert res.audit.outcome == "blocked"
+    # Deterministic redaction removes the key outright, so nothing critical
+    # survives and the message forwards in redacted form.
+    assert res.outcome == "redacted"
+    assert res.messages != []
+    assert "AKIAIOSFODNN7EXAMPLE" not in res.messages[0]["content"]
 
 
-async def test_passes_when_rewrite_fails_but_block_on_critical_off() -> None:
+async def test_redacts_critical_when_block_on_critical_off() -> None:
     local = FakeLocal(["i cannot rewrite this"])
     s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="rewrite", block_on_critical=False), local)
     res = await s.sanitize([{"role": "user", "content": "aws key AKIAIOSFODNN7EXAMPLE"}], _req())

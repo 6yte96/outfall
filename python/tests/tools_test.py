@@ -1,4 +1,9 @@
-"""Port of `test/tools.test.ts` — TOOL protocol + StandardToolRegistry behaviour."""
+"""Port of `test/tools.test.ts` — StandardToolRegistry behaviour.
+
+The TOOL-protocol tests that used to live here were removed with the hand-rolled
+harness. The registry is unchanged and is still the allow-list security control;
+tool *invocation* now belongs to the external agent harness.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +12,6 @@ import os
 import httpx
 import respx
 
-from alone_router.tools.protocol import extract_tool_calls, format_tool_result, strip_tool_tokens
 from alone_router.tools.registry import StandardToolRegistry, ToolRegistryOptions
 from alone_router.tools.shell import ShellConfig
 from alone_router.tools.web import WebOptions
@@ -28,36 +32,6 @@ def make_ctx(tmp_path, allow_list=None):
     reg = StandardToolRegistry(ToolRegistryOptions(cwd=str(tmp_path), allow_list=allow_list))
     return reg
 
-
-def test_extracts_tool_calls_with_json_args() -> None:
-    text = 'Let me check.\nTOOL file.read {"path":"a.txt"}\nTOOL search.grep {"pattern":"foo"}\nThen I will answer.'
-    calls = extract_tool_calls(text)
-    assert [c.name for c in calls] == ["file.read", "search.grep"]
-    assert calls[0].args == {"path": "a.txt"}
-    assert calls[1].args == {"pattern": "foo"}
-
-
-def test_parses_arg_less_tool_calls() -> None:
-    calls = extract_tool_calls("TOOL git.status")
-    assert calls == [("git.status", {})] or (calls[0].name == "git.status" and calls[0].args == {})
-
-
-def test_parses_argless_tool_call_plain() -> None:
-    calls = extract_tool_calls("TOOL git.status")
-    assert calls[0].name == "git.status"
-    assert calls[0].args == {}
-
-
-def test_skips_malformed_json_args() -> None:
-    assert extract_tool_calls("TOOL file.read {not json}") == []
-
-
-def test_strips_tool_lines() -> None:
-    assert strip_tool_tokens('thinking\nTOOL file.read {"path":"x"}\nanswer') == "thinking\nanswer"
-
-
-def test_formats_tool_result() -> None:
-    assert format_tool_result("file.read", "hello") == "tool:file.read\nhello"
 
 
 def test_only_exposes_allow_listed_tools(tmp_path) -> None:

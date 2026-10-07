@@ -1,5 +1,11 @@
-"""Regression tests for the M0 fixes (tool schemas, protocol tolerance, leaks,
-num_ctx, hardware advisory)."""
+"""Regression tests for the still-relevant M0 fixes (num_ctx, hardware advisory,
+delegate parsing, hermetic init).
+
+The tool-protocol sections that used to live here were removed with the
+hand-rolled harness: the router no longer parses `TOOL ...` lines out of model
+text. `tests/router_tools_test.py` pins that model text can no longer execute
+anything.
+"""
 
 from __future__ import annotations
 
@@ -11,101 +17,6 @@ import httpx
 from alone_router.core.runners.hardware import HardwareProbe, advise, estimate_cpu_tps
 from alone_router.providers.local.base import GenerateOptions
 from alone_router.providers.local.ollama import OllamaProvider
-from alone_router.tools.protocol import (
-    extract_tool_calls,
-    normalise_tool_name,
-    strip_tool_control_lines,
-)
-from alone_router.tools.registry import StandardToolRegistry, ToolRegistryOptions
-
-
-def _registry() -> StandardToolRegistry:
-    return StandardToolRegistry(
-        ToolRegistryOptions(cwd="/tmp", allow_list=["file.read", "file.list", "shell.env"])
-    )
-
-
-# ---------------------------------------------------------------------------
-# 1. worker prompt must carry tool argument schemas
-# ---------------------------------------------------------------------------
-
-
-def test_registry_exposes_descriptions_with_arg_schemas():
-    descs = dict(_registry().descriptions())
-    assert "file.read" in descs
-    assert "path" in descs["file.read"]
-
-
-def test_descriptions_cover_every_enabled_tool():
-    reg = _registry()
-    assert sorted(n for n, _ in reg.descriptions()) == sorted(reg.list())
-
-
-# ---------------------------------------------------------------------------
-# 3. tolerant TOOL parsing
-# ---------------------------------------------------------------------------
-
-
-def test_attached_json_args_are_parsed():
-    calls = extract_tool_calls('TOOL file.read{"path":"README.md"}')
-    assert len(calls) == 1
-    assert calls[0].name == "file.read"
-    assert calls[0].args == {"path": "README.md"}
-
-
-def test_spaced_json_args_still_parsed():
-    calls = extract_tool_calls('TOOL file.read {"path": "README.md"}')
-    assert len(calls) == 1
-    assert calls[0].args == {"path": "README.md"}
-
-
-def test_doubled_tool_prefix_is_normalised():
-    calls = extract_tool_calls('TOOL TOOL.file.read{"path":"a"}')
-    assert len(calls) == 1
-    assert calls[0].name == "file.read"
-
-
-def test_normalise_tool_name_strips_repeated_prefix():
-    assert normalise_tool_name("TOOL.TOOL.file.read") == "file.read"
-
-
-def test_plain_prose_is_not_parsed_as_a_tool_call():
-    assert extract_tool_calls("The TOOL is broken, use ls instead.") == []
-
-
-# ---------------------------------------------------------------------------
-# 4. malformed control lines never reach the user
-# ---------------------------------------------------------------------------
-
-
-def test_malformed_tool_line_is_stripped():
-    text = 'TOOL TOOL.file.read{"filename":"main"}'
-    assert strip_tool_control_lines(text) == ""
-
-
-def test_attached_json_tool_line_is_stripped():
-    assert strip_tool_control_lines('TOOL file.read{"filename":"main"}') == ""
-
-
-def test_valid_tool_line_is_stripped():
-    assert strip_tool_control_lines('TOOL file.read {"path":"a"}') == ""
-
-
-def test_prose_around_a_tool_line_survives():
-    out = strip_tool_control_lines('I will read it.\nTOOL file.read{"filename":"main"}\nDone.')
-    assert "TOOL" not in out
-    assert "I will read it." in out
-    assert "Done." in out
-
-
-def test_prose_mentioning_tool_is_preserved():
-    text = "The TOOL command failed because the path was wrong."
-    assert strip_tool_control_lines(text) == text
-
-
-def test_empty_text_is_safe():
-    assert strip_tool_control_lines("") == ""
-
 
 # ---------------------------------------------------------------------------
 # 5. num_ctx reaches the ollama runtime

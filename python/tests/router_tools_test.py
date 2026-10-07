@@ -28,64 +28,51 @@ def _with_tools(tmp_path, tools: dict) -> str:
     return config
 
 
-async def test_executes_tool_calls_and_feeds_results_back(tmp_path) -> None:
-    local = FakeLocal(['TOOL file.write {"path":"greeting.txt","content":"hello from the worker"}', "done"])
+async def test_text_protocol_tool_lines_are_not_executed(tmp_path) -> None:
+    """A `TOOL ...` line in worker text must not run anything.
+
+    The router used to scrape `TOOL file.write {...}` out of the model's prose
+    and execute it. That was a hand-rolled harness: it required a small model to
+    emit exact protocol syntax, guessed argument names when it did not, and
+    re-ran the loop when a call failed. Tool execution now belongs to the agent
+    harness driving this router, which uses structured tool calls.
+
+    This test is the security boundary for that change — model text must never
+    be able to reach an executor on its own.
+    """
+    local = FakeLocal(['TOOL file.write {"path":"owned.txt","content":"pwned"}'])
     router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
 
     res = await router.chat("write a greeting file")
 
-    assert res.text == "done"
-    tool_calls = [e for e in res.events if e.type == "tool_call"]
-    assert len(tool_calls) == 1
-    assert tool_calls[0].data.get("name") == "file.write"
-    tool_results = [e for e in res.events if e.type == "tool_result"]
-    assert tool_results[0].data.get("name") == "file.write"
-    assert tool_results[0].data.get("ok") is True
-    assert any(m.get("role") == "tool" and "tool:file.write" in m.get("content", "") for m in local.prompt_history[-1])
-    assert (tmp_path / "greeting.txt").read_text() == "hello from the worker"
+    assert not (tmp_path / "owned.txt").exists()
+    assert [e for e in res.events if e.type == "tool_call"] == []
+    # Single worker turn — no retry loop after the unparsed line.
+    assert len(local.prompt_history) == 1
 
 
-async def test_worker_chains_tool_calls_across_iterations(tmp_path) -> None:
-    local = FakeLocal(
-        [
-            'TOOL file.write {"path":"a.txt","content":"42"}',
-            'TOOL file.read {"path":"a.txt"}',
-            "the value is 42",
-        ]
-    )
+async def test_worker_runs_exactly_one_turn(tmp_path) -> None:
+    """The worker gets one turn regardless of what it emits."""
+    local = FakeLocal(['TOOL file.list {"path":"."}', "second turn should never happen"])
     router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
 
-    res = await router.chat("store 42 and read it back")
+    res = await router.chat("list my directory")
 
-    assert res.text == "the value is 42"
-    assert len([e for e in res.events if e.type == "tool_call"]) == 2
+    assert len(local.prompt_history) == 1
     assert res.cost_tracker is not None
-    assert res.cost_tracker.summary().worker.calls == 3
+    assert res.cost_tracker.summary().worker.calls == 1
 
 
-async def test_errors_when_worker_requests_tools_but_disabled(tmp_path) -> None:
-    local = FakeLocal(['TOOL shell.run {"command":"ls"}'])
-    config = _cfg_path(tmp_path)
-    with open(config, "w") as f:
-        json.dump({"tools": {"enabled": False, "allowList": [], "cwd": "/tmp"}}, f)
-    router = await AloneRouter.init(config, RouterDeps(local=local))
+async def test_tool_executors_still_registered(tmp_path) -> None:
+    """The executors stay available for the external harness.
 
-    res = await router.chat("list my directory")
-
-    assert "no tools are enabled" in res.text
-    assert any(e.type == "error" for e in res.events)
-
-
-async def test_feeds_unknown_tool_results_back(tmp_path) -> None:
-    local = FakeLocal(['TOOL shell.run {"command":"ls"}', "shell isn't available, but that's fine"])
-    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
-
-    res = await router.chat("list my directory")
-
-    assert res.text == "shell isn't available, but that's fine"
-    assert any(
-        m.get("role") == "tool" and "Unknown tool: shell.run" in m.get("content", "") for m in local.prompt_history[-1]
-    )
+    Removing the text protocol must not remove the capability: the allow-list
+    registry is the security control that survives this change.
+    """
+    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=FakeLocal(["ok"])))
+    assert router.tools is not None
+    assert "file.read" in router.tools.list()
+    assert "file.write" in router.tools.list()
 
 
 async def test_answers_directly_when_no_tools_requested(tmp_path) -> None:
@@ -114,16 +101,27 @@ async def test_sanitizes_outbound_delegation_content(tmp_path) -> None:
     assert "[REDACTED:email]" in sent
 
 
-async def test_blocks_outbound_when_critical_info_cannot_be_sanitized(tmp_path) -> None:
+async def test_critical_info_never_reaches_the_remote_on_delegation(tmp_path) -> None:
+    """The core promise, pinned: a secret in the user's query must not go out.
+
+    Redaction is deterministic now, so this cannot "fail to sanitize" — the
+    secret is replaced and the delegation completes. Previously a model refusal
+    blocked the whole task, which held the secret but also returned nothing to
+    the user. The invariant that matters is that the raw value never appears in
+    outbound text.
+    """
     local = FakeLocal(["DELEGATE check my key"])
     remote = FakeRemote("claude")
     router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
     res = await router.chat("is my aws key AKIAIOSFODNN7EXAMPLE valid?")
 
-    assert "blocked" in res.text.lower()
-    assert remote.calls == []
-    assert any(e.type == "error" and "blocked" in e.data.get("error", "").lower() for e in res.events)
+    assert res.text == "fake remote answer"
+    assert len(remote.calls) == 1
+    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
+    assert "AKIAIOSFODNN7EXAMPLE" not in sent
+    assert "[REDACTED:aws-access-key]" in sent
+    assert any(e.type == "privacy_sanitized" for e in res.events)
 
 
 async def test_skips_privacy_gate_in_legacy_mode(tmp_path) -> None:

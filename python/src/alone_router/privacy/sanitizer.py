@@ -1,25 +1,29 @@
-"""Port of `src/privacy/sanitizer.ts` — the privacy gate between worker and any remote AI.
+"""The privacy gate between the local worker and any remote AI.
 
-Nothing leaves the perimeter without passing through here: outbound messages are
-scanned for critical info, and when found, the worker model itself rewrites them
-into sanitized form before forwarding. Deterministic redaction is the fallback;
-hard-blocking is the last line of defense.
+Nothing leaves the perimeter without passing through here.
+
+**Redaction is deterministic and always applied.** The detector matches known
+sensitive shapes (keys, tokens, emails, PII) and replaces each match with a
+label placeholder. There is no model-in-the-loop rewriting: an LLM handed
+already-redacted text can only paraphrase what is left, so it cannot improve
+privacy — while costing a full generation on the critical path of every
+delegation and opening a prompt-injection surface (untrusted content is fed to a
+model that then emits the content that gets forwarded).
+
+So the gate has three deterministic steps and no model: redact, rescan, block
+what is still critical.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
-from typing import cast
 
 from alone_router.contracts import PrivacyConfig
-from alone_router.providers.local.base import GenerateOptions, ILocalProvider
+from alone_router.providers.local.base import ILocalProvider
 
 from .audit import AuditLogger
 from .detector import DetectOptions, detect_critical_info, redact_text
-from .types import AuditEntry, DetectorHit, SanitizeOutcome, SanitizeRequest, SanitizeResult
-
-_REWRITE_MSG_RE = re.compile(r"^MSG\s+(\d+):\s*([\s\S]*)$", re.MULTILINE)
+from .types import AuditEntry, DetectorHit, SanitizeRequest, SanitizeResult
 
 Message = dict[str, str]  # {"role": str, "content": str}
 
@@ -60,8 +64,13 @@ class PrivacySanitizer:
         worker: ILocalProvider | None = None,
         audit: AuditLogger | None = None,
     ) -> None:
+        """`worker` is accepted for call-site compatibility and ignored.
+
+        Redaction no longer runs a model in the loop, so the gate has no use for
+        a local provider. Kept as a positional no-op rather than removed so
+        existing callers (`AloneRouter._rebuild_privacy`, tests) do not change.
+        """
         self._config = config
-        self._worker = worker
         self._audit = audit or AuditLogger(config.audit_log_path)
 
     @property
@@ -73,9 +82,8 @@ class PrivacySanitizer:
         return self._audit
 
     def reconfigure(self, config: PrivacyConfig, worker: ILocalProvider | None = None) -> None:
+        """`worker` is accepted for compatibility and ignored — see `__init__`."""
         self._config = config
-        if worker is not None:
-            self._worker = worker
 
     @property
     def _block_on_critical(self) -> bool:
@@ -88,6 +96,12 @@ class PrivacySanitizer:
         return all_hits
 
     async def sanitize(self, messages: list[Message], req: SanitizeRequest) -> SanitizeResult:
+        """Redact, rescan, and block anything still critical.
+
+        Deterministic at every step: the detector is the only thing that decides
+        what is sensitive, so this cannot be talked out of its verdict by model
+        output or by untrusted content in the conversation.
+        """
         chars_in = _chars(messages)
         all_hits = self._scan(messages)
 
@@ -96,33 +110,24 @@ class PrivacySanitizer:
             await self._audit.record(audit)
             return SanitizeResult(messages=messages, outcome="pass", hits=[], audit=audit)
 
-        out = messages
-        outcome = "redacted"
-        # Never send raw secrets to the rewrite worker — only already-redacted text.
-        redacted_src = [
+        out = [
             {"role": m.get("role", ""), "content": redact_text(m.get("content", ""), all_hits)} for m in messages
         ]
 
-        if self._config.mode == "rewrite" and self._worker:
-            rewritten = await self._rewrite(redacted_src, all_hits)
-            if rewritten:
-                out = rewritten
-                outcome = "rewritten"
-            elif self._block_on_critical and any(h.severity == "critical" for h in all_hits):
-                return await self._block(messages, all_hits, req, chars_in)
-
+        # Rescan what actually survived redaction. A hit here means the detector
+        # found something the first pass did not fully cover, so redact again and
+        # re-verify rather than assuming the first pass was complete.
         remaining = self._scan(out)
         if remaining:
             out = [{"role": m.get("role", ""), "content": redact_text(m.get("content", ""), remaining)} for m in out]
-            outcome = "redacted"
 
         still_critical = self._scan(out)
         if any(h.severity == "critical" for h in still_critical) and self._block_on_critical:
-            return await self._block(messages, remaining, req, chars_in)
+            return await self._block(messages, remaining or all_hits, req, chars_in)
 
-        audit = _make_audit(req, outcome, all_hits, messages, out)
+        audit = _make_audit(req, "redacted", all_hits, messages, out)
         await self._audit.record(audit)
-        return SanitizeResult(messages=out, outcome=cast(SanitizeOutcome, outcome), hits=all_hits, audit=audit)
+        return SanitizeResult(messages=out, outcome="redacted", hits=all_hits, audit=audit)
 
     async def _block(
         self,
@@ -145,50 +150,6 @@ class PrivacySanitizer:
         )
         await self._audit.record(audit)
         return SanitizeResult(messages=[], outcome="blocked", hits=hits, audit=audit)
-
-    async def _rewrite(
-        self,
-        messages: list[Message],
-        hits: list[DetectorHit],
-    ) -> list[Message] | None:
-        worker = self._worker
-        if worker is None:
-            return None
-        flagged = [(i, m) for i, m in enumerate(messages) if len(m.get("content", "")) > 0]
-        labels = ", ".join(sorted({h.label for h in hits}))
-        prompt_lines = [
-            "You are the privacy rewrite step inside an enterprise AI gateway.",
-            f"The following conversation contains sensitive information ({labels}) that must never",
-            "reach an external AI model.",
-            "Rewrite EVERY message below into a sanitized version:",
-            "- Replace each sensitive value with a placeholder like [EMAIL], [API-KEY], [TOKEN], [IP].",
-            "- Keep the structure, intent, and non-sensitive content intact.",
-            '- Output exactly one line per message: "MSG <index>: <sanitized text>"',
-            "",
-        ]
-        prompt_lines.extend(f"MSG {i}: {m.get('content', '')}" for i, m in flagged)
-        try:
-            res = await worker.generate(
-                [
-                    {
-                        "role": "system",
-                        "content": "You output only sanitized rewrites, never the original sensitive text.",
-                    },
-                    {"role": "user", "content": "\n".join(prompt_lines)},
-                ],
-                GenerateOptions(max_tokens=1024, temperature=0.1, stop=["<|im_end|>"]),
-            )
-            out = [dict(m) for m in messages]
-            seen = 0
-            for m in _REWRITE_MSG_RE.finditer(res.text):
-                idx = int(m.group(1))
-                text = m.group(2).strip()
-                if 0 <= idx < len(out) and text:
-                    out[idx] = {**out[idx], "content": text}
-                    seen += 1
-            return out if seen == len(flagged) else None
-        except Exception:
-            return None
 
 
 __all__ = ["PrivacySanitizer"]

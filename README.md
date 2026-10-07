@@ -4,10 +4,11 @@
 > contract and privacy gate are stabilizing. Expect minor breaking changes before 1.0.
 
 Local-first AI router for enterprises and tinkerers: a small worker model gets **every** request
-first, answers what it can, drives local tools itself, and only ever hands work to a frontier LLM
-through a **privacy gate** that rewrites the outbound conversation — critical info never leaves
-the perimeter. Ships as a library, an OpenAI/Anthropic-compatible gateway, a CLI, and a
-paper-and-ink control-room dashboard.
+first, answers what it can, and only ever hands work to a frontier LLM through a **privacy
+gate** that redacts the outbound conversation — critical info never leaves the perimeter. The
+agent loop and tool calls come from the harness that drives this router, so the privacy gate and
+the delegation contract stay under your control. Ships as a library, an
+OpenAI/Anthropic-compatible gateway, a CLI, and a paper-and-ink control-room dashboard.
 
 ## Core Idea
 
@@ -15,20 +16,19 @@ paper-and-ink control-room dashboard.
 user request
      │
      ▼
-┌──────────────────┐   TOOL <name> <json>   ┌──────────────────────┐
-│  WORKER          │───────────────────────▶│  LOCAL TOOL ENGINE   │
-│  small model     │  file / search / shell │  everything stays    │
-│  (on-prem or     │  / git / web           │  inside the machine  │
-│   hosted API)    │◀───────────────────────┘                      │
-└────────┬─────────┘                        └──────────────────────┘
-         │ DELEGATE <reason>  (needs real work)
+┌──────────────────┐                        ┌──────────────────────┐
+│  WORKER          │  answer directly ─────▶│  back to the user    │
+│  small model,    │                        │  (never left the     │
+│  on your machine │  DELEGATE <reason>     │   machine)           │
+└────────┬─────────┘        (needs real work)└──────────────────────┘
+         │
          ▼
-┌──────────────────────┐  deterministic scan   ┌──────────────────────┐
-│   PRIVACY GATE       │  (keys, emails, PII)  │  worker rewrites the │
-│  nothing leaves the  │────▶  + worker        │  outbound convo:     │
-│  perimeter unfiltered│      rewrite pass     │  secrets → placeholders│
-└────────┬─────────────┘                      └──────────────────────┘
-         │  sanitized, bounded task contract
+┌──────────────────────┐  deterministic detect   ┌──────────────────────┐
+│   PRIVACY GATE       │  → redact → rescan →   │  secrets replaced by │
+│  nothing leaves the  │────▶  block if critical │  labelled placeholders│
+│  perimeter unfiltered│                        │  (no model involved) │
+└────────┬─────────────┘                        └──────────────────────┘
+         │  sanitized, token-bounded task contract
          ▼
 ┌──────────────────────┐                        ┌──────────────────────┐
 │  REMOTE specialist   │───────────────────────▶│ DelegationResult     │
@@ -36,24 +36,26 @@ user request
 └──────────────────────┘                        └──────────────────────┘
 ```
 
-- The worker **is** the agent: it answers directly, calls local tools itself, and only
-  delegates what genuinely needs frontier capability.
-- Everything the worker does with tools stays in your perimeter. The remote only ever sees
-  what the privacy gate lets through — every outbound call is scanned, rewritten, and audited.
+- The worker **is** the agent: it answers what it can, and delegates only what
+  genuinely needs frontier capability. One turn, two moves.
+- Anything it hands off is redacted first — detection is deterministic regex + Luhn,
+  so untrusted content can't talk its way past the gate.
 - Think "outbound Cloudflare for AI requests": one control point in front of all remote AI
   traffic, enforcing privacy policy by construction.
 - The remote is a **delegation**, not a Q&A: a bounded task contract (`Delegation`) returns a
   structured `DelegationResult`.
+- **The agent loop and tool invocation live in the external harness** that drives this
+  router — not in the router. This repo owns the privacy gate, the routing decision, and
+  the delegation contract; it deliberately does not parse tool calls out of model text.
 
 ## Why it's split like this
 
 | Concern | Module | Why |
 |---|---|---|
-| Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing + instruction/refusal detection. Pure, no I/O. |
-| Tool protocol | `tools/protocol.py` | `TOOL <name> <json-args>` control lines, parsed exactly like `DELEGATE`. |
-| Tool engine | `tools/` | Plain executors (file, search, shell with allow-list, git, web) behind an allow-listed registry. |
-| Privacy gate | `privacy/` | Critical-info detector (keys, emails, PII + enterprise patterns), worker-driven rewrite, deterministic redaction fallback, JSONL audit log. |
-| Router loop | `core/router.py` | Worker phase (tools + answers) → privacy gate → delegate phase. Observable via events, costed per tier. |
+| Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing. Pure, no I/O. |
+| Tool engine | `tools/` | Plain executors (file, search, shell with allow-list, git, web) behind an allow-listed registry. Invocation is the harness's job. |
+| Privacy gate | `privacy/` | Critical-info detector (keys, emails, PII + enterprise patterns), deterministic redact → rescan → block, JSONL audit log. No model in the loop. |
+| Router | `core/router.py` | Single worker turn → privacy gate → delegate phase. Observable via events, costed per tier. |
 | Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus local workers (Ollama zero-dep, llama.cpp managed, or a hosted worker API). |
 | Gateway | `gateway/` | FastAPI app exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the bundled vanilla SPA (no build step). |
 | Contract | `contracts/types.py` | `Delegation` / `DelegationResult` — designed so the remote can later run its own agent loop with tools. |
@@ -63,7 +65,7 @@ user request
 ```bash
 cd python
 uv sync                      # or: pip install -e ".[dev]"
-uv run pytest                # 207 tests, no network needed
+uv run pytest                # 231 tests, no network needed
 ```
 
 Copy `alone-router.config.example.json` to `alone-router.config.json` and fill in
@@ -76,7 +78,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 207 tests
+uv run pytest            # 231 tests
 uv run ruff check src tests
 uv run mypy src          # strict
 ```
@@ -160,7 +162,7 @@ asyncio.run(main())
     "fallback": [                    // last-resort chain (was a single object)
       { "provider": "glm", "model": "glm-4.7" }
     ],
-    "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }
+    "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }  // maxCost is advisory; the enforced bound is maxOutputTokens
   },
   "tools": {
     "enabled": true,
@@ -176,8 +178,8 @@ asyncio.run(main())
   },
   "privacy": {
     "enabled": true,
-    "mode": "rewrite",               // worker rewrites outbound content; "redact" for deterministic only
-    "blockOnCritical": true,         // hard-block outbound call if critical info can't be sanitized
+    "mode": "redact",                // deterministic. "rewrite" is accepted for compatibility and behaves the same
+    "blockOnCritical": true,         // hard-block outbound call if critical info survives redaction
     "patterns": [                    // extra enterprise patterns
       { "label": "codename", "regex": "project-blackrock", "severity": "critical" }
     ],

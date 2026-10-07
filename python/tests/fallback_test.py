@@ -114,11 +114,16 @@ async def test_records_remote_usage_against_quotas_on_success(tmp_path) -> None:
     await router.stop()
 
 
-async def test_emits_compression_event_and_shrinks_oversized_reads(tmp_path) -> None:
-    big_file = tmp_path / "listing.txt"
-    big_file.write_text("\n".join(f"./module-{i}/src/index.ts" for i in range(400)))
-    local = FakeLocal([f'TOOL file.read {{"path":"{big_file}"}}', "Answer: done"])
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local))
+async def test_compression_config_still_applies_to_the_tool_registry(tmp_path) -> None:
+    """Compression config survives the harness removal.
+
+    The router no longer runs a tool loop, so it emits no `compression` event of
+    its own — the executor harness does that now. What must survive here is the
+    configuration reaching the registry, since `compression_stats()` and the
+    dashboard still read it. `compress_tool_output` itself is covered by
+    `tests/compress_test.py`.
+    """
+    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
     router.config.tools = {
         "enabled": True,
         "allowList": ["file.read"],
@@ -127,33 +132,10 @@ async def test_emits_compression_event_and_shrinks_oversized_reads(tmp_path) -> 
     }
     await router.apply_config({"tools": router.config.tools})
 
-    res = await router.chat("read the file")
-    comp = next((e for e in res.events if e.type == "compression"), None)
-    assert comp is not None
-    assert comp.data.get("filter") == "listing"
-    assert comp.data.get("savedChars", 0) > 0
-    stats = router.compression_stats()
-    assert stats.calls == 1
-    assert stats.saved_chars == comp.data.get("savedChars")
-    await router.stop()
-
-
-async def test_worker_tool_loop_compression_limit_honored(tmp_path) -> None:
-    big_file = tmp_path / "big.log"
-    big_file.write_text("\n".join(f"line {i} of the log" for i in range(300)))
-    local = FakeLocal([f'TOOL file.read {{"path":"{big_file}"}}', "ok done"])
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local))
-    router.config.tools = {
-        "enabled": True,
-        "allowList": ["file.read"],
-        "cwd": str(tmp_path),
-        "compression": {"enabled": False},
-    }
-    await router.apply_config({"tools": router.config.tools})
-
-    res = await router.chat("read the log")
-    assert res.text == "ok done"
-    assert [e for e in res.events if e.type == "compression"] == []
+    assert router.tools is not None
+    assert "file.read" in router.tools.list()
+    # No tool loop => nothing was compressed by the router itself.
+    assert router.compression_stats().calls == 0
     await router.stop()
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from alone_router.core.router import AloneRouter, ChatOptions, RouterDeps
+from alone_router.core.router import AloneRouter, ChatMessagesOptions, ChatOptions, RouterDeps
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -47,13 +47,58 @@ async def test_delegates_when_worker_emits_delegate(tmp_path) -> None:
     assert summary.total.cost == 0.01
 
 
-async def test_delegates_when_worker_refuses(tmp_path) -> None:
+async def test_delegation_spend_is_bounded_by_a_real_token_cap(tmp_path) -> None:
+    """The bound on a remote call is enforced, not requested in prose.
+
+    `maxCost` used to be interpolated into the prompt as "stay within a $X
+    budget" and then never checked — the model was asked to self-police a number
+    nothing measured. The enforceable quantity is tokens, so the cap is passed to
+    the provider as a hard limit.
+    """
+    local = FakeLocal(["DELEGATE deep work"])
+    remote = FakeRemote("claude")
+    config = _cfg_path(tmp_path)
+    with open(config, "w") as f:
+        json.dump({"delegation": {"defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120}}}, f)
+    router = await AloneRouter.init(config, RouterDeps(local=local, remotes=[remote]))
+
+    await router.chat("do something hard")
+
+    opts = remote.options[0]
+    assert opts is not None and opts.max_tokens == 4096
+    prompt = remote.calls[0]["messages"][1]["content"]
+    assert "$0.1 budget" not in prompt
+    assert "4096 tokens" in prompt
+
+
+async def test_explicit_max_tokens_overrides_the_default_cap(tmp_path) -> None:
+    local = FakeLocal(["DELEGATE deep work"])
+    remote = FakeRemote("claude")
+    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    await router.chat_messages(
+        [{"role": "user", "content": "do something hard"}],
+        ChatMessagesOptions(max_tokens=512),
+    )
+
+    opts = remote.options[0]
+    assert opts is not None and opts.max_tokens == 512
+
+
+async def test_worker_refusal_is_returned_not_paid_for(tmp_path) -> None:
+    """A capability refusal is the worker's own answer, not an escalation.
+
+    The router used to regex the worker's prose for `\bi can't\b` and treat a
+    match as a reason to make a billable remote call — so "I'm a small model and
+    can't do that" cost the user money and still produced nothing useful. Now
+    only an explicit DELEGATE line escalates, and the worker owns the rest.
+    """
     local = FakeLocal(["I can't access your machine."])
     remote = FakeRemote("openai")
     router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("set up a web server")
-    assert res.text == "fake remote answer"
-    assert len(remote.calls) == 1
+    assert res.text == "I can't access your machine."
+    assert len(remote.calls) == 0
 
 
 async def test_does_not_delegate_instructional_answers(tmp_path) -> None:
@@ -98,7 +143,13 @@ async def test_matches_delegation_targets_by_task_pattern(tmp_path) -> None:
     assert sent.data.get("provider") == "claude"
 
 
-async def test_delegates_after_iterations_exhausted(tmp_path) -> None:
+async def test_delegates_when_worker_returns_nothing(tmp_path) -> None:
+    """A silent worker escalates instead of looping.
+
+    The worker used to be retried up to `maxIterations`, so an empty response
+    burned the whole budget at ~1 tok/s before delegating. One silent turn now
+    escalates straight away.
+    """
     local = FakeLocal(["", "", ""])
     remote = FakeRemote("claude")
     config = _cfg_path(tmp_path)
@@ -107,8 +158,8 @@ async def test_delegates_after_iterations_exhausted(tmp_path) -> None:
     router = await AloneRouter.init(config, RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("do something")
     assert res.text == "fake remote answer"
-    sent = next(e for e in res.events if e.type == "delegation_sent")
-    assert "no usable response" in sent.data.get("reason", "").lower()
+    # One worker call, not two iterations' worth.
+    assert len(local.prompt_history) == 1
 
 
 async def test_reports_error_when_delegated_but_no_remote(tmp_path) -> None:

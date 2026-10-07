@@ -136,6 +136,16 @@ class DelegationTarget(BaseModel):
 
 
 class DelegationDefaults(BaseModel):
+    """Bounds applied to a delegated call.
+
+    `max_cost` is **advisory only** and is not enforced. Enforcing a dollar bound
+    needs a real price table, and estimating spend from tokens × a hand-typed
+    rate produces a fabricated number. The enforceable bound is
+    `max_output_tokens` (via `TaskConstraints.maxOutputTokens`), which is passed
+    to the provider as a hard token cap. `max_cost` is kept so existing configs
+    validate, and so an operator's intent is recorded for a future real budget.
+    """
+
     max_cost: float = Field(alias="maxCost")
     max_iterations: int = Field(alias="maxIterations")
     timeout_sec: int = Field(alias="timeoutSec")
@@ -218,8 +228,18 @@ class PrivacyPatternConfig(BaseModel):
 
 
 class PrivacyConfig(BaseModel):
+    """Privacy gate settings.
+
+    `mode` is retained for config compatibility only — the gate is always
+    deterministic redaction. The old `"rewrite"` mode asked the local model to
+    paraphrase *already-redacted* text, which could not improve privacy but did
+    cost a generation on every delegation and exposed untrusted content to a
+    model whose output was then forwarded. `"rewrite"` is still accepted and
+    behaves exactly like `"redact"`.
+    """
+
     enabled: bool = True
-    mode: Literal["rewrite", "redact"] = "rewrite"
+    mode: Literal["redact", "rewrite"] = "redact"
     patterns: list[PrivacyPatternConfig] | None = None
     block_on_critical: bool | None = Field(default=None, alias="blockOnCritical")
     audit_log_path: str | None = Field(default=None, alias="auditLogPath")

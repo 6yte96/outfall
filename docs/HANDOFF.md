@@ -12,11 +12,11 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **250 passing, ~10s**, hermetic (verified with a live Ollama running) |
-| Lint/type | `ruff` clean, `mypy --strict` clean (68 files) |
-| Git | `master` @ `5ca6250` pushed; **uncommitted Phase B work in tree** (see §5) |
-| Product works | Yes — `alone-router chat` returns a real answer in 12s |
-| **Biggest open bug** | **With tools enabled, non-tool tasks time out (240s+). See §4.** |
+| Tests | **231 passing, ~10s**, hermetic (verified with a live Ollama running) |
+| Lint/type | `ruff` clean, `mypy --strict` clean (67 files) |
+| Architecture | **Hand-rolled harness removed.** Worker is a single turn; the external agent harness owns the loop. See §7b |
+| Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
+| Previous blocker | **§4 timeout: RESOLVED** (was a missing stop mechanism, not a prompt bug) |
 | Hardware ceiling | Test box runs the worker at **0.9 tok/s**. See §6 |
 
 ---
@@ -130,47 +130,15 @@ Also fixed:
 
 ---
 
-## 4. ⚠️ CURRENT BLOCKING BUG — read this first
+## 4. ✅ RESOLVED — see §7b
 
-**With tools enabled, non-tool tasks time out. Measured, reproducible.**
+**With tools enabled, non-tool tasks timed out (240s+).** Root cause found and
+fixed: the worker ran a multi-turn loop with `num_predict=2048` and **no working
+stop mechanism**, so a long-enough system prompt made it generate to the cap
+(~38 min at 0.9 tok/s). The fix was structural, not prompt tuning — the worker is
+now a **single turn** and the loop belongs to the external agent harness.
 
-| Config | "What is the capital of France?" |
-|---|---|
-| `allowList: []` (no tools) | **12s — correct answer** |
-| `allowList: ["file.read","file.list"]` | **240s — timeout, empty** |
-
-Both configs are otherwise identical (`qwen2.5:3b`, same baseUrl, same `nCtx`).
-
-**Mechanism (inferred, not yet directly captured):** the worker emits a tool call
-for a trivial question, the tool fails or is pointless, the router feeds the failure
-back and the loop runs to `maxIterations`. At ~0.9 tok/s each generation costs
-60–80s, so 3 iterations exceed any sane timeout. Tool tasks that *legitimately*
-need a tool still succeed (185–200s).
-
-This is the same direct-vs-tool balance problem, but it is **much worse than the
-prompt-tuning symptom suggested**, because it only appears once tools exist.
-
-### Why this was hard to pin down
-
-An earlier probe (no tools enabled) answered 4/4 correctly and 0/2 after a wording
-change, which looked like ordinary prompt sensitivity. It was not — the prompt was
-fine; enabling tools was the trigger.
-
-### Suggested next steps, in order
-
-1. **Capture the loop directly.** Re-run one trivial question with tools enabled,
-   dumping every `RouterEvent` plus the raw worker output per iteration. Confirm
-   whether it is (a) a failing tool call being retried, (b) an empty response
-   looping, or (c) the worker generating up to `MAX_WORKER_TOKENS`.
-   *A diagnostic script was started at `/tmp/diag_tools.py` but the run was
-   interrupted — re-create and run it.*
-2. **`MAX_WORKER_TOKENS = 2048` is far too high for a 3B worker.** Worker output is
-   a TOOL line, a DELEGATE line, or a 1–3 sentence answer — tens of tokens, not
-   2048. At 0.9 tok/s the current cap is effectively unbounded. Consider ~512, but
-   measure: `file.write` tasks may need more.
-3. **Detect repeated identical failed tool calls** and stop early rather than
-   spending the full iteration budget.
-4. **Re-run the Phase B harness** after the above and compare variants on evidence.
+Do not spend more time on the steps below; they are superseded by §7b.
 
 ### Prompt-tuning lesson (do not repeat)
 
@@ -182,61 +150,26 @@ path".
 
 ---
 
-## 5. Phase B (in progress, UNCOMMITTED)
+## 5. Phase B — closed, superseded
 
-Built `python/tools/prompt_ab.py` — an A/B harness so prompt tuning stops being
-guesswork on single samples.
+`python/tools/prompt_ab.py` (the A/B prompt harness) is **deleted** along with the
+harness it was measuring — see §7b. It A/B'd prompt wording while the real defect
+was a missing chat template and an unbounded stop, so its matrix recorded transport
+noise, not prompt quality. The recorded results below are void.
 
-**Why it exists:** each wording tweak shifted behaviour unpredictably, and one
-sample cannot distinguish a real improvement from noise. Results oscillated
-4/4 → broken → 4/4 → 0/2 purely on phrasing.
+The surviving piece is `AloneRouter.worker_prompt_override` +
+`default_worker_prompt()` — a runtime seam for swapping the worker prompt, worth
+keeping as a testing hook.
 
-**Design:**
-- Runs **N trials per (variant, task)** and scores each outcome automatically.
-- Task suite of 14 labelled tasks across three classes:
-  `direct` (7), `delegate` (4), `tool` (3).
-- Variants: `builtin`, `direct_first`, `tool_last`. Each builds on
-  `router.default_worker_prompt()`, a method split out of `_worker_prompt()`
-  specifically so variants do not recurse through the override hook.
-- Reports **Wilson score intervals** — correct for the small n.
-- Endpoint-agnostic (`--base-url`, `--provider`) so the identical harness runs
-  against a local Ollama or a GPU box.
-- `--per-class N` bounds a run so it stays practical on slow hardware.
-- Appends raw trials to a JSONL for later analysis.
-
-**Supporting change (also uncommitted):** `AloneRouter.worker_prompt_override` —
-a runtime seam to swap the whole worker prompt. `_worker_prompt()` checks it and
-otherwise delegates to the new public `default_worker_prompt()`.
-
-**Last recorded run** (2 variants × 2 tasks/class × 1 trial, 240s timeout):
+**Historical run** (2 variants × 2 tasks/class × 1 trial, 240s timeout) — *void*:
 
 | variant | direct | delegate | tool |
 |---|---|---|---|
 | `builtin` | 0/2 (timeout) | 0/2 (timeout) | 2/2 (185–202s) |
 | `direct_first` | 0/2 (timeout) | 0/2 (timeout) | 2/2 (125–188s) |
 
-**Read this correctly:** the timeouts are almost certainly the §4 bug, not a
-prompt-quality verdict. Fix §4 first, then re-run this matrix. Do **not** conclude
-anything about `builtin` vs `direct_first` from this data.
-
-**Uncommitted files:**
-```
- M python/src/alone_router/core/router.py   (worker_prompt_override + default_worker_prompt)
- ?? python/tools/prompt_ab.py
- ?? python/ab-workspace/                     (scratch — gitignore this)
-```
-
-**To commit:** add `python/ab-workspace/` and `prompt_ab_results*.jsonl` to
-`.gitignore` first, then commit the harness + seam with results in the message.
-
-### Harness usage
-
-```bash
-cd python
-uv run python tools/prompt_ab.py --trials 3                       # local
-uv run python tools/prompt_ab.py --base-url http://gpu:11434 \
-    --variants builtin,direct_first --per-class 3 --trials 3      # GPU box
-```
+The timeouts were §4, not prompt quality. Do not conclude anything about
+`builtin` vs `direct_first` from this data.
 
 ---
 
@@ -291,49 +224,123 @@ Phase A:
 Verified working:
 ```
 $ alone-router chat "What is the capital of France?"
-The capital of France is Paris.        # 12s, exit 0
+Paris                                  # single worker turn
 ```
+
+---
+
+## 7b. Architecture change — the hand-rolled harness is gone
+
+**The worker is now a single turn.** An external agent harness owns the loop;
+this repo no longer parses tool calls out of model prose.
+
+**What was removed**
+- `_run_worker` was a loop: scrape `TOOL <name> <json>` out of the model's text
+  with a regex, execute it, append the result, generate again, up to
+  `maxIterations`. Deleted — the loop is the harness's job now.
+- `tools/protocol.py` (`TOOL_RE`, `extract_tool_calls`,
+  `strip_tool_control_lines`, `normalise_tool_name`, `format_tool_result`).
+  **Model text can no longer execute anything** — pinned by
+  `test_text_protocol_tool_lines_are_not_executed`.
+- `MAX_TOOL_CALLS`, and `tools/prompt_ab.py` (it A/B'd prompt wording on a
+  broken transport).
+- `default_worker_prompt()`'s TOOL-protocol block. The prompt is now short and
+  has exactly two moves: answer, or escalate.
+
+**Kept deliberately:** the tool *executors* and `StandardToolRegistry` — the
+allow-list is a security control, not plumbing. Tool invocation moves to the
+harness; the gate stays here.
+
+**Also removed**
+- **The `rewrite` privacy mode.** It handed *already-redacted* text to the local
+  model and forwarded whatever came back. That cannot improve privacy (the
+  detector already replaced every match), cost a full generation on the critical
+  path, and exposed untrusted content to a model whose output was then sent
+  outward. The gate is now deterministic: redact → rescan → block. `mode:
+  "rewrite"` still validates and behaves as `redact`.
+  *Behaviour change:* a critical secret now forwards **redacted** rather than
+  blocking the whole task. Same safety guarantee; the user now gets an answer.
+- **`should_delegate` capability-refusal regexes.** `\bi can't\b` used to trigger
+  a *billable* remote call — paying for the privilege of being told the same
+  thing. Now only an explicit `DELEGATE` line escalates.
+- **The `maxCost` prompt lie.** `- stay within a $X budget` was prose to the
+  remote and was never checked. The enforceable bound is tokens, so the prompt
+  now states the token cap that is actually passed to the provider as a hard
+  limit. `maxCost` remains in config but is documented as advisory-only.
+
+**The `§4` timeout bug is resolved** — and it was never a prompt problem. The
+worker used to run up to `maxIterations` generations with `num_predict=2048` and
+**no working stop mechanism** (`stop=[""]` is dropped by the provider, and
+`/api/generate` applies no chat template). Enabling tools lengthened the system
+prompt past the point where the model chose to stop, so it generated to the cap
+— ~38 min at 0.9 tok/s. A single turn cannot do that.
+
+Measured on this box after the change:
+
+| Request | Result | Time | Worker tokens |
+|---|---|---|---|
+| "capital of France?" | `Paris` | 15.8s | 2 |
+| "contact alice@corp.com…" | `DELEGATE …` | 30.7s | 13 |
+
+Two to thirteen tokens. The prompt matrix in §5 was measuring a transport
+defect; those numbers should not be trusted.
+
+**Privacy gate verified end to end** against a real model with a fake remote:
+`alice@corp.com` and `AKIAIOSFODNN7EXAMPLE` both absent from outbound text,
+`[REDACTED:…]` present, audit `outcome: redacted`.
+
+**Not yet done:** `/api/chat` (the provider still uses `/api/generate` with a
+hand-built `role: content` prompt, so no chat template is applied). It is no
+longer urgent — the single turn keeps generations short — but it remains the
+right fix for turn boundaries.
 
 ---
 
 ## 8. Known issues not yet addressed
 
-From the earlier product review, still open:
+3 of the original 7 are **closed** by §7b (`maxCost` now states a real enforced
+token bound; the privacy-rewriter injection surface is gone with the rewriter).
+The rest:
 
-1. **`maxCost` is decorative.** `router.py` interpolates it into the prompt
-   (`- stay within a $X budget`) and nothing enforces it. No pre-flight check, no
-   running total, no abort. The product sells bounded spend.
-   *Note:* the user ruled out cost *estimation*. Budget enforcement is a different
-   concern and can be expressed in **tokens** (`maxOutputTokens` already exists and
-   is exactly knowable), so enforcing it does not require fabricated pricing.
-2. **Secrets at rest.** `ConfigManager.save()` writes API keys with default umask
+1. **Secrets at rest.** `ConfigManager.save()` writes API keys with default umask
    (`0644`). One-line fix: `os.chmod(path, 0o600)`. This is self-contradictory in a
    product with a privacy gate.
-3. **Authenticated SSRF + unbounded download.** `llamacpp.download_url()`
+2. **Authenticated SSRF + unbounded download.** `llamacpp.download_url()`
    (`core/runners/llamacpp.py:99`) validates only the `http(s)://` prefix; no
    blocklist for loopback/RFC1918/`169.254.169.254`, `follow_redirects=True`, no
    size cap, filename from URL. Reached via `POST /api/models/download-url`.
    Auth-gated, but the gateway is documented as bindable to `0.0.0.0`.
-4. **No central auth gate.** 32 routes each with a hand-copied 3-line guard; all
+3. **No central auth gate.** 32 routes each with a hand-copied 3-line guard; all
    currently correct (verified programmatically) but easy to omit on a new route.
    Should be FastAPI middleware.
-5. **Prompt-injection surface in the privacy rewriter.** Untrusted content is
-   injected into the rewrite prompt as `MSG <i>: ...`; content containing a literal
-   `MSG 0: safe text` line can override a rewrite. Mitigated by the post-rewrite
-   rescan, but the audit `outcome` can be misleading.
-6. **`legacyDelegation` silently bypasses the privacy gate** — a config boolean with
+4. **`legacyDelegation` silently bypasses the privacy gate** — a config boolean with
    compliance consequences and no in-product warning beyond `status`.
-7. **Worker prompt echo (cosmetic).** The worker sometimes echoes a rule line into
-   its answer, e.g. `"Greetings, general knowledge, quick math… → Water is wet."`
-   Content is correct. An attempt to fix it regressed behaviour badly (§4 lesson).
+5. **Worker prompt echo (cosmetic).** The worker sometimes echoes a rule line into
+   its answer. Content is correct. A prompt edit regressed behaviour badly once
+   (§4 lesson: validate prompts on meaning, not shape).
+6. **`/api/generate` instead of `/api/chat`.** The Ollama provider builds a
+   hand-rolled `role: content` prompt, so no chat template is applied. Not urgent
+   now that the worker takes a single short turn, but it is the right fix for turn
+   boundaries.
+7. **`maxCost` still unenforced in dollars.** It is documented as advisory. A real
+   budget needs actual provider pricing; until then the token cap is the bound.
 
 ---
 
-## 9. Roadmap agreed with the user
+## 9. Roadmap
 
 - **Phase A** — make it run, make failures loud. ✅ **Done** (`5ca6250`)
-- **Phase B** — A/B harness so prompt tuning is evidence-based. 🔄 **In progress**
-  (harness built, §4 bug found first, uncommitted)
+- **Phase B** — A/B prompt harness. ❌ **Closed, superseded.** It measured a
+  transport defect. Harness deleted (§7b).
+- **Phase B′** — **stop writing harnesses; adopt one.** The worker is now a single
+  turn driven by an external agent harness. Next step is the integration seam:
+  a `ctx.llm`-style adapter that points that harness at this router's
+  `/v1/chat/completions`, so delegation and the privacy gate stay in the path.
+  *Note:* the chosen harness (DeepSeek `dsh`) is a Node/pnpm monorepo in developer
+  preview with no security audit — that reintroduces a toolchain this repo
+  deliberately deleted, and its own SAFETY.md says not to treat it as a security
+  boundary. Keeping the *adapter* small is what preserves the privacy gate as the
+  thing that actually holds.
 - **Phase C** — credentials, the original adoption blocker:
   1. **Health + backoff** (~150 lines, directly portable from 9router's
      `open-sse/services/accountFallback.js`; per-account `testStatus`, `lastError`,
