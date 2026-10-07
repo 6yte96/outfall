@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+# The suite is fully mocked and must stay that way: it is verified both with a
+# live Ollama daemon and with none running, and the results must be identical.
+# Anything that reaches the network belongs in a test with a mock transport.
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install
+        run: uv sync --frozen
+
+      - name: Tests
+        run: uv run pytest -q
+
+      - name: Lint
+        run: uv run ruff check src tests tools
+
+      - name: Types
+        run: uv run mypy src
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: Build distributions
+        run: uv build
+      - name: Check the wheel installs and imports
+        run: |
+          uv run --isolated --with dist/alone_router-*.whl -- python -c \
+            "import alone_router; print('import ok', alone_router.__version__)"

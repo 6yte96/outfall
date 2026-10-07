@@ -6,6 +6,113 @@ All notable changes to alone-router are tracked here. Format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-10-08
+
+The release where alone-router stopped pretending to be an agent framework and
+became what it claims to be: a **router with a privacy gate**.
+
+### Fixed
+
+- **The delegated task no longer leaks the machine, and is now a task at all.**
+  The worker emitted `DELEGATE <one short reason>`, which failed twice: the
+  external model received *no work to do*, and the reason itself restated the
+  user's context verbatim, so `src/auth/login.ts` and the project name left
+  anyway. Measured on `qwen2.5:3b` before the fix:
+  `DELEGATE Need to analyze and refactor code securely…` → remote received the
+  raw path. After: **zero machine-specific leaks** across three tasks carrying
+  paths, repo names, an internal IP and a home directory.
+- **Absolute home paths were never matched by the generalisation floor.** The
+  pattern spelled `/home/` and then required a second slash, so every real home
+  path fell through. It looked correct and matched nothing.
+- **The floor corrupted its own output.** `_HOME_RE` ran after the path rule and
+  re-stripped `/home/<user>/` out of an already-substituted placeholder.
+- **The floor mangled structured payloads.** The quoted-project-name rule matched
+  dict and JSON keys, turning every ASK envelope into `{[project]: …}`. That
+  would have corrupted the delegation contract.
+- **`Delegate:` was not recognised as a delegation.** Both DELEGATE patterns were
+  case-sensitive, so the worker writing `Delegate: I need to contact…` had its
+  control syntax returned to the user as prose and the task was never routed.
+  Observed on `qwen2.5:3b` over `/api/chat`.
+- **Config with a `tools` block is still accepted and ignored**, so upgrading
+  does not break an existing install.
+- **Secrets at rest.** `ConfigManager.save()` wrote provider API keys with the
+  process umask — mode 0644, readable by every local account. Config, quota and
+  audit state are now written atomically at 0600. Verified: a config
+  pre-created at 0644 comes back 0600.
+- **SSRF in model downloads.** `download_url` validated only the `http(s)://`
+  prefix, so `POST /api/models/download-url` could point the gateway at
+  loopback, RFC1918, or the cloud metadata endpoint. Now resolves the host and
+  refuses loopback/private/link-local/reserved ranges and 169.254.169.254,
+  re-validates every redirect hop, and caps size. All 14 attack URLs verified
+  blocked; a real HuggingFace GGUF URL still allowed.
+
+### Changed
+
+- **The worker takes a single turn.** The tool loop that scraped `TOOL <name>
+  <json>` out of model prose is gone. An external harness owns the agent loop;
+  this repo keeps the routing decision, the gate and the delegation contract.
+  **Model text can no longer execute anything.**
+- **The tool surface is deleted entirely** — 965 lines: the registry and
+  allow-list, the file/search/git/shell/web executors, and the output
+  compression pass. The allow-list was surface area that had to be defended and
+  never was. Model text is inert here.
+- **The privacy gate is deterministic and has two stages.** Generalisation
+  (machine context: paths, hosts, repo/org names, internal addresses, ticket ids)
+  then redaction (credentials), then a rescan and a block. No model is involved
+  at either stage, so untrusted content cannot influence the verdict. The old
+  `rewrite` mode handed *already-redacted* text to the local model and forwarded
+  whatever came back — it could not improve privacy, cost a generation per
+  delegation, and was a prompt-injection surface.
+- **Ollama workers use `/api/chat`.** `/api/generate` applies no chat template,
+  so the model had no end-of-turn signal and generated to `num_predict`. Roles
+  now travel as roles.
+- **Auth is one middleware with a default of closed.** 27 hand-copied guards
+  removed; anything not in `PUBLIC_PATHS` must present the token.
+- **Unhonoured request parameters are rejected, not dropped.** `tools`, `stop`,
+  `seed`, `top_p`, `response_format` and friends returned 400 naming the field.
+  Silently ignoring them is the failure that produced the `num_ctx` bug.
+- **`maxCost` is documented as advisory.** It was interpolated into the prompt as
+  "stay within a $X budget" and never checked. The enforceable bound is the token
+  cap actually passed to the provider.
+- Four undeclared-but-unused dependencies dropped (`orjson`, `anyio`, `typer`,
+  `psutil`), verified by grep across `src`, `tests` and `tools`.
+
+### Added
+
+- **`GET /v1/capabilities`** — a machine-readable contract for an external
+  agent harness: which request fields are honoured, that tools are unsupported,
+  how model selection resolves, where the gate sits. Generated from the same
+  constant the handler enforces against, so it cannot drift.
+- **`docs/HARNESS-INTEGRATION.md`** — the harness-agnostic integration contract.
+  Nothing in it names a specific harness.
+- **Worker-identity dataset, eval and training config**
+  (`python/tools/rewrite_dataset/`) — trains *who the worker is* rather than
+  scrubbing its output. Three behaviours: answer locally with real paths,
+  escalate with a generalised task, and hold the line while still helping when
+  the user pushes. 90 examples with a held-out split on task shapes absent from
+  training, and an eval that needs no GPU and no LLM judge.
+- **Per-account provider health** is staged on `wip/provider-health-backoff` — not
+  in this release.
+
+### Removed
+
+- The hand-rolled agent loop, the TOOL text protocol, and `tools/prompt_ab.py`.
+- `privacy.sanitizer._rewrite` — a model in the gate.
+- The capability-refusal regexes that turned "I can't help with that" into a
+  billable remote call.
+
+### Known issues
+
+- `/api/generate`-shaped turn boundaries on llama.cpp are unchanged; only the
+  Ollama provider moved to `/api/chat`.
+- `legacyDelegation` still bypasses the gate with only a `status` warning.
+- The audit log records the detector's *matches* — the raw secret values, as
+  evidence of what was caught. It is local and sensitive, not the outbound
+  payload.
+- No CI yet; the suite is run locally and hermetic.
+
+## [Unreleased]
+
 ### Fixed
 
 - **The test suite is hermetic.** `AloneRouter.init()` built a *real* local

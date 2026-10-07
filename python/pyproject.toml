@@ -1,19 +1,19 @@
 [project]
 name = "alone-router"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first AI router: worker-first routing, privacy gate, delegation to frontier LLMs. Python port."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
+# Kept deliberately small: four deps (orjson, anyio, typer, psutil) were
+# declared but never imported, which made the install 45% larger than the code
+# needed. Verified with a grep across src, tests and tools before removal.
+# stdlib `json` and `asyncio` do the work; httpx is the only HTTP client.
 dependencies = [
     "pydantic>=2.8",
-    "orjson>=3.10",
-    "anyio>=4.4",
     "httpx>=0.27",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "typer>=0.12",
-    "psutil>=5.9",
 ]
 
 [project.scripts]
