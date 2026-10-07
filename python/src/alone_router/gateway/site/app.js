@@ -543,8 +543,6 @@ function renderBudget() {
     ["total cost", fmtMoney(total.cost)],
     ["worker / remote", `${fmtMoney((cost.worker || {}).cost)} / ${fmtMoney((cost.remote || {}).cost)}`],
   ];
-  const comp = st.compression || {};
-  if (comp.calls) rows.push(["compression", `${fmtSize(comp.savedChars)} saved · ${comp.calls} runs`]);
   const ask = st.ask || {};
   if (ask.remoteAsks != null) {
     rows.push(["ask ledger", `${ask.remoteAsks} remote · ${ask.knowledgeHits} known · ${ask.cacheHits} cached · ${ask.rejected} rej`]);
@@ -1073,8 +1071,8 @@ $("chat-input").addEventListener("input", () => {
 const EV_LABEL = {
   ask_sent: "ask", ask_result: "ask done", ask_rejected: "ask rej",
   knowledge_hit: "knowledge", delegation_sent: "delegate", delegation_result: "remote",
-  tool_call: "tool", tool_result: "tool res", privacy_sanitized: "privacy",
-  fallback: "fallback", quota_skip: "quota", compression: "compress",
+  privacy_sanitized: "privacy",
+  fallback: "fallback", quota_skip: "quota",
   cost_update: "cost", error: "error", text: "worker",
 };
 
@@ -1084,7 +1082,6 @@ function evFilter(t) {
   for (const [f, types] of Object.entries(map)) if (f === state.evFilter && types.includes(t)) return true;
   if (state.evFilter === "delegate" && (t === "delegation_sent" || t === "delegation_result" || t === "fallback")) return true;
   if (state.evFilter === "privacy" && (t === "privacy_sanitized" || t === "quota_skip")) return true;
-  if (state.evFilter === "tool" && (t === "tool_call" || t === "tool_result")) return true;
   if (state.evFilter === "error" && t === "error") return true;
   return false;
 }
@@ -1101,12 +1098,9 @@ function evText(t, d) {
     case "knowledge_hit": return `note <b>${esc(d.signature)}</b> (uses ${d.uses})`;
     case "delegation_sent": return esc(d.reason || "delegated");
     case "delegation_result": return `${esc(d.summary || "done")}${d.success ? "" : " — FAILED"}`;
-    case "tool_call": return `TOOL <b>${esc(d.name)}</b> ${esc(d.args || "")}`;
-    case "tool_result": return `exit ${d.ok ? 0 : 1} · ${d.outputLength} chars`;
     case "privacy_sanitized": return `outcome ${esc(d.outcome)}${d.hits ? " · " + d.hits.length + " hits" : ""}`;
     case "fallback": return `fell back ${esc(d.from)} → <b>${esc(d.to)}</b> (${esc(d.reason || "")})`;
     case "quota_skip": return `provider ${esc(d.provider)} quota exhausted (${d.percentUsed}%)`;
-    case "compression": return `saved ${d.savedChars} chars of ${d.beforeChars}`;
     case "error": return esc(d.error || "error");
     case "text": return esc((d.text || "").slice(0, 220));
     default: return JSON.stringify(d || {}).slice(0, 200);
@@ -1286,9 +1280,7 @@ function renderPolicy(cfg) {
   const wrap = $("cfg-policy");
   const items = [];
   const p = cfg.privacy || {};
-  items.push(["privacy", p.enabled ? `<span class="plug">on · ${esc(p.mode || "rewrite")}</span>${p.blockOnCritical ? " · hard-block critical" : ""}` : `<span class="plug">off</span>`]);
-  const t = cfg.tools || {};
-  items.push(["tools", t.enabled !== false ? `${(t.allowList || []).length} allowed · shell ${t.shell && t.shell.enabled ? "on" : "off"}` : "off"]);
+  items.push(["privacy", p.enabled ? `<span class="plug">on · ${esc(p.mode || "redact")}</span>${p.blockOnCritical ? " · hard-block critical" : ""}` : `<span class="plug">off</span>`]);
   const d = cfg.delegation || {};
   items.push(["delegation", `${(d.targets || []).length} targets · ${(d.fallback || []).length} fallbacks`]);
   items.push(["legacy mode", cfg.legacyDelegation ? `<span class="plug">DELEGATE</span>` : `<span class="plug">ASK</span>`]);

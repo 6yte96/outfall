@@ -26,8 +26,6 @@ async def test_chat_describe_helpers() -> None:
     def ev(t: str, data: dict) -> RouterEvent:
         return RouterEvent(type=t, timestamp="t", data=data)
 
-    assert describe(ev("tool_call", {"name": "file.read"})) == "[tool] file.read"
-    assert describe(ev("tool_result", {"name": "file.read"})) == "[tool] file.read done"
     assert describe(ev("delegation_sent", {"provider": "deepseek"})) == "[delegate] deepseek"
     assert describe(ev("privacy_sanitized", {"outcome": "redacted", "hits": [{"label": "email"}]})) == (
         "[privacy] redacted (email)"
@@ -46,10 +44,8 @@ async def test_status_text_covers_sections(tmp_path) -> None:
     for section in (
         "WORKER",
         "REMOTES",
-        "TOOLS",
         "DELEGATION",
         "QUOTAS",
-        "TOKEN SAVER",
         "PRIVACY",
         "COST",
         "VALIDATION",
@@ -83,7 +79,6 @@ async def test_validate_issues_detects_problems(tmp_path) -> None:
             }
         ],
         privacy={"enabled": False, "mode": "rewrite", "patterns": [{"label": "bad", "regex": "(", "severity": "high"}]},
-        tools={"enabled": True, "allowList": [], "cwd": str(tmp_path)},
         legacyDelegation=True,
     )
     router = await AloneRouter.init(cfg)
@@ -100,10 +95,22 @@ async def test_validate_issues_detects_problems(tmp_path) -> None:
 
 
 async def test_config_is_clean(tmp_path) -> None:
-    router = await AloneRouter.init(_cfg(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
+    cfg = _cfg(
+        tmp_path,
+        providers=[
+            {
+                "name": "deepseek",
+                "type": "openai-compat",
+                "models": ["deepseek-chat"],
+                "apiKey": "sk-x",
+                "enabled": True,
+            }
+        ],
+    )
+    router = await AloneRouter.init(cfg, RouterDeps(local=FakeLocal(["ok"])))
     issues = validate_issues(router)
     await router.stop()
-    assert "no tools allow-listed" in "\n".join(issues)
+    assert issues == []
 
 
 async def test_validate_passes_on_good_config(tmp_path) -> None:
@@ -118,7 +125,6 @@ async def test_validate_passes_on_good_config(tmp_path) -> None:
                 "enabled": True,
             }
         ],
-        tools={"enabled": True, "allowList": ["file.read"], "cwd": str(tmp_path)},
     )
     router = await AloneRouter.init(cfg)
     issues = validate_issues(router)

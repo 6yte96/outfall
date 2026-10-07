@@ -39,7 +39,6 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         providers = cfg["providers"]
         delegation = cfg["delegation"]
         privacy = cfg["privacy"]
-        tools = cfg["tools"]
 
         remotes = (
             ", ".join(f"{p['name']} ({p['type']}{' @ ' + p['baseUrl'] if p.get('baseUrl') else ''})" for p in providers)
@@ -66,8 +65,6 @@ async def main(args: list[str], config_path: str | None = None) -> None:
                 else "disabled"
             )
             + (f"\n  audit log:   {privacy.get('auditLogPath')}" if privacy.get("auditLogPath") else ""),
-            f"tools:        {', '.join(tools.get('allowList', [])) if tools.get('allowList') else 'none'}"
-            + ("" if tools.get("enabled") else " (disabled)"),
             f"legacy:       {'yes' if cfg['legacyDelegation'] else 'no'}",
             "",
             "VALIDATION",

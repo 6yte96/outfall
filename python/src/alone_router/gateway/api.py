@@ -50,7 +50,6 @@ def sanitized_config(router: Any) -> dict[str, Any]:
         ],
         "delegation": _dump(router.config.delegation),
         "privacy": _dump(router.config.privacy),
-        "tools": _dump(router.config.tools),
         "legacyDelegation": bool(router.config.legacy_delegation),
         "teacher": _dump(router.config.teacher),
         "knowledge": _dump(router.config.knowledge),
@@ -83,16 +82,11 @@ def status_snapshot(router: Any) -> dict[str, Any]:
     return {
         "worker": ({**_stats_dict(local.stats()), "modelId": local.model_id} if local is not None else None),
         "providers": providers,
-        "tools": router.tools.list() if router.tools else [],
         "delegationTargets": _dump(router.config.delegation.targets),
         "privacy": _dump(router.config.privacy),
         "legacyDelegation": bool(router.config.legacy_delegation),
         "cost": router.cost_tracker.summary().to_dict(),
         "quotas": [q.to_dict() for q in router.quota_states()],
-        "compression": {
-            "calls": router.compression_stats().calls,
-            "savedChars": router.compression_stats().saved_chars,
-        },
         "ask": router.ask_stats(),
     }
 
@@ -151,30 +145,6 @@ def dangerous_changes(patch: dict, current: dict) -> list[str]:
             ]
             if weakened:
                 out.append(f"lowers severity of patterns: {', '.join(w.get('label', '') for w in weakened)}")
-
-    t = patch.get("tools")
-    if isinstance(t, dict):
-        cur_t = current["tools"]
-        if t.get("allowList") is not None and cur_t is not None:
-            added = [name for name in t["allowList"] if name not in cur_t.allow_list]
-            if added:
-                out.append(f"adds tools to the worker: {', '.join(added)}")
-        shell = t.get("shell")
-        if isinstance(shell, dict):
-            cur_shell = getattr(cur_t, "shell", None) if cur_t else None
-            if shell.get("allowAll") is True and not (cur_shell and cur_shell.allow_all):
-                out.append("allows the worker to run ANY shell command")
-            if shell.get("allowCommands"):
-                cur_cmds = [c for c in (cur_shell.allow_commands if cur_shell else [])]
-                added = [c for c in shell["allowCommands"] if c not in cur_cmds]
-                if added:
-                    out.append(f"adds shell commands to the allow-list: {', '.join(added)}")
-        web = t.get("web")
-        if isinstance(web, dict) and web.get("allowedHosts"):
-            cur_hosts = getattr(getattr(cur_t, "web", None) if cur_t else None, "allowed_hosts", None) or []
-            added = [h for h in web["allowedHosts"] if h not in cur_hosts]
-            if added:
-                out.append(f"adds web hosts the worker may fetch: {', '.join(added)}")
 
     if patch.get("legacyDelegation") is True and not current["legacyDelegation"]:
         out.append("enables legacyDelegation — raw conversations are sent to remotes with no privacy gate")
@@ -240,57 +210,6 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             p_out["patterns"] = patterns
         patch["privacy"] = p_out
 
-    if "tools" in b:
-        t = b["tools"]
-        if not isinstance(t, dict):
-            return False, "tools must be an object"
-        out: dict[str, Any] = {}
-        if "enabled" in t:
-            if not isinstance(t["enabled"], bool):
-                return False, "tools.enabled must be a boolean"
-            out["enabled"] = t["enabled"]
-        if "allowList" in t:
-            if not isinstance(t["allowList"], list) or any(not isinstance(x, str) for x in t["allowList"]):
-                return False, "tools.allowList must be an array of strings"
-            out["allowList"] = t["allowList"]
-        if "cwd" in t:
-            if not isinstance(t["cwd"], str):
-                return False, "tools.cwd must be a string"
-            out["cwd"] = t["cwd"]
-        if "maxOutputChars" in t:
-            if not isinstance(t["maxOutputChars"], (int, float)):
-                return False, "tools.maxOutputChars must be a number"
-            out["maxOutputChars"] = t["maxOutputChars"]
-        if "shell" in t:
-            s = t["shell"]
-            if not isinstance(s, dict):
-                return False, "tools.shell must be an object"
-            shell: dict[str, Any] = {"allowCommands": []}
-            if "allowCommands" in s:
-                if not isinstance(s["allowCommands"], list) or any(not isinstance(x, str) for x in s["allowCommands"]):
-                    return False, "tools.shell.allowCommands must be an array of strings"
-                shell["allowCommands"] = s["allowCommands"]
-            if "allowAll" in s:
-                if not isinstance(s["allowAll"], bool):
-                    return False, "tools.shell.allowAll must be a boolean"
-                shell["allowAll"] = s["allowAll"]
-            out["shell"] = shell
-        if "web" in t:
-            w = t["web"]
-            if not isinstance(w, dict):
-                return False, "tools.web must be an object"
-            web: dict[str, Any] = {}
-            if "searchBaseUrl" in w:
-                if not isinstance(w["searchBaseUrl"], str):
-                    return False, "tools.web.searchBaseUrl must be a string"
-                web["searchBaseUrl"] = w["searchBaseUrl"]
-            if "allowedHosts" in w:
-                if not isinstance(w["allowedHosts"], list) or any(not isinstance(x, str) for x in w["allowedHosts"]):
-                    return False, "tools.web.allowedHosts must be an array of strings"
-                web["allowedHosts"] = w["allowedHosts"]
-            out["web"] = web
-        patch["tools"] = out
-
     if "local" in b:
         lc = b["local"]
         if not isinstance(lc, dict):
@@ -298,10 +217,10 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
         l_out: dict[str, Any] = {}
         if not isinstance(lc.get("provider"), str) or lc["provider"] not in ("node-llama-cpp", "ollama", "openai"):
             return False, "local.provider must be node-llama-cpp, ollama, or openai"
-        out["provider"] = lc["provider"]
+        l_out["provider"] = lc["provider"]
         if not isinstance(lc.get("modelPath"), str) or not lc["modelPath"]:
             return False, "local.modelPath must be a non-empty string"
-        out["modelPath"] = lc["modelPath"]
+        l_out["modelPath"] = lc["modelPath"]
         if "nCtx" in lc:
             if not isinstance(lc["nCtx"], (int, float)) or lc["nCtx"] < 256:
                 return False, "local.nCtx must be a number >= 256"
@@ -575,12 +494,10 @@ async def handle_api_config(gw: Any, request: Request) -> Any:
     patch = patch_or_err
 
     privacy = gw.router.config.privacy
-    tools = gw.router.config.tools
     danger = dangerous_changes(
         patch,
         {
             "privacy": privacy,
-            "tools": tools,
             "legacyDelegation": bool(gw.router.config.legacy_delegation),
         },
     )

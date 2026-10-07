@@ -630,13 +630,11 @@ td .btn { padding: 4px 10px; font-size: 11px; }
 .ev .d { color: var(--ink); word-break: break-word; }
 .ev .d b { font-weight: 600; }
 
-.ev.k-tool_call .k, .ev.k-tool_result .k { color: var(--cyan); background: #e6f2f5; }
 .ev.k-delegation_sent .k, .ev.k-delegation_result .k, .ev.k-fallback .k { color: var(--accent-ink); background: #fdeee6; }
 .ev.k-ask_sent .k, .ev.k-ask_result .k, .ev.k-ask_rejected .k, .ev.k-knowledge_hit .k { color: #7c3aed; background: #f3ecfd; }
 .ev.k-privacy_sanitized .k { color: var(--warn); background: #faf4e8; }
 .ev.k-quota_skip .k { color: var(--warn); background: #faf4e8; }
 .ev.k-error .k { color: var(--bad); background: #fdecea; }
-.ev.k-compression .k { color: var(--ok); background: #e9f6ef; }
 .ev.k-cost_update .k { color: var(--ok); background: #e9f6ef; }
 
 /* ------------------------------------------------------------ audit */

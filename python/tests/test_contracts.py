@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
+from pydantic import ValidationError
+
 from alone_router.contracts import (
     Delegation,
     DelegationConfig,
@@ -47,13 +50,6 @@ EXAMPLE_JSON = """{
     "fallback": [{ "provider": "glm", "model": "glm-4.7" }],
     "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }
   },
-  "tools": {
-    "enabled": true,
-    "allowList": ["file.read"],
-    "cwd": "/srv/app",
-    "shell": { "allowCommands": ["ls", "cat"], "allowAll": false },
-    "compression": { "enabled": true, "maxInputChars": 4000 }
-  },
   "privacy": {
     "enabled": true,
     "mode": "rewrite",
@@ -92,10 +88,6 @@ def test_config_json_parses_byte_compatible() -> None:
     assert cfg.delegation.defaults.max_cost == 0.1
     assert cfg.delegation.defaults.max_iterations == 3
 
-    assert cfg.tools is not None
-    assert cfg.tools.cwd == "/srv/app"
-    assert cfg.tools.shell is not None
-    assert cfg.tools.shell.allow_commands == ["ls", "cat"]
     assert cfg.privacy is not None
     assert cfg.privacy.mode == "rewrite"
     assert cfg.privacy.block_on_critical is True
@@ -114,7 +106,6 @@ def test_config_serializes_with_camel_case_keys() -> None:
     assert "tokenLimit" in raw["providers"][0]["quota"]
     assert "blockOnCritical" in raw["privacy"]
     assert "legacyDelegation" in raw
-    assert "maxInputChars" in raw["tools"]["compression"]
 
 
 def test_config_missing_optionals_have_defaults() -> None:
@@ -131,7 +122,6 @@ def test_config_missing_optionals_have_defaults() -> None:
     assert cfg.local.n_gpu_layers == -1
     assert cfg.legacy_delegation is None
     assert cfg.privacy is None
-    assert cfg.tools is None
 
 
 def test_delegation_round_trip() -> None:
@@ -169,11 +159,19 @@ def test_delegation_result_defaults() -> None:
 
 
 def test_create_event_shape() -> None:
-    ev = create_event("tool_call", {"name": "file.read", "args": {}, "iteration": 1})
+    ev = create_event("delegation_sent", {"provider": "claude", "model": "sonnet", "iteration": 1})
     assert isinstance(ev, RouterEvent)
-    assert ev.type == "tool_call"
-    assert ev.data["name"] == "file.read"
+    assert ev.type == "delegation_sent"
+    assert ev.data["provider"] == "claude"
     assert ev.timestamp.endswith("Z")
+
+
+def test_tool_events_are_no_longer_accepted() -> None:
+    """Tool events died with the tool surface; nothing may emit them."""
+    with pytest.raises(ValidationError):
+        create_event("tool_call", {"name": "file.read", "args": {}})  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        create_event("tool_result", {"name": "file.read", "ok": True})  # type: ignore[arg-type]
 
 
 def test_delegation_config_validation() -> None:

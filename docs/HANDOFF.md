@@ -12,8 +12,8 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **231 passing, ~10s**, hermetic (verified with a live Ollama running) |
-| Lint/type | `ruff` clean, `mypy --strict` clean (67 files) |
+| Tests | **212 passing, ~10s**, hermetic (verified with a live Ollama running) |
+| Lint/type | `ruff` clean, `mypy --strict` clean (57 files) |
 | Architecture | **Hand-rolled harness removed.** Worker is a single turn; the external agent harness owns the loop. See §7b |
 | Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
 | Previous blocker | **§4 timeout: RESOLVED** (was a missing stop mechanism, not a prompt bug) |
@@ -247,9 +247,32 @@ this repo no longer parses tool calls out of model prose.
 - `default_worker_prompt()`'s TOOL-protocol block. The prompt is now short and
   has exactly two moves: answer, or escalate.
 
-**Kept deliberately:** the tool *executors* and `StandardToolRegistry` — the
-allow-list is a security control, not plumbing. Tool invocation moves to the
-harness; the gate stays here.
+**The tool surface is deleted entirely.** Not just the protocol — the whole thing:
+
+- `python/src/alone_router/tools/` — **removed** (965 lines): `registry.py`
+  (the allow-list), `file.py`, `search.py`, `git.py`, `shell.py`, `web.py`,
+  `compress.py`, `util.py`, `types.py`.
+- `ToolsConfig`, `ShellConfig`, `WebConfig`, `CompressionConfig` deleted from
+  `contracts/types.py`; the `tools` key is gone from `RouterConfig`.
+- The `tools` config key is **accepted and ignored** on load, so an existing
+  config file still starts. Pinned by
+  `test_legacy_tools_config_is_accepted_and_ignored`.
+- `tool_call` / `tool_result` / `compression` removed from `EventType`.
+- Dashboard: tools panel, Tool event filter chip, compression readout gone.
+- CLI: `TOOLS` and `TOKEN SAVER` status sections, the `config` tools line, and
+  the "no tools allow-listed" validator issue are gone.
+- `POST /api/config` no longer accepts or validates a `tools` patch.
+- `compress_tool_output` and its 6 tests are gone — they compressed *tool
+  output*, which no longer exists.
+
+**Why:** controlling the user's tools is not this product's job. The router's
+value is the privacy gate and the routing decision. Every layer of tool control
+was surface area that had to be defended and never was. Model text is now inert:
+whatever the worker writes, the router does not act on it.
+
+**Unaffected:** `local.provider: "openai"` (`RemoteWorkerProvider`) is a hosted
+worker *model*, not a tool. `/api/models/*` (download, convert, GGUF upload,
+runner launch) has no dependency on `tools/` and is untouched.
 
 **Also removed**
 - **The `rewrite` privacy mode.** It handed *already-redacted* text to the local

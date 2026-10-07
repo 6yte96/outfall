@@ -53,7 +53,6 @@ user request
 | Concern | Module | Why |
 |---|---|---|
 | Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing. Pure, no I/O. |
-| Tool engine | `tools/` | Plain executors (file, search, shell with allow-list, git, web) behind an allow-listed registry. Invocation is the harness's job. |
 | Privacy gate | `privacy/` | Critical-info detector (keys, emails, PII + enterprise patterns), deterministic redact → rescan → block, JSONL audit log. No model in the loop. |
 | Router | `core/router.py` | Single worker turn → privacy gate → delegate phase. Observable via events, costed per tier. |
 | Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus local workers (Ollama zero-dep, llama.cpp managed, or a hosted worker API). |
@@ -65,7 +64,7 @@ user request
 ```bash
 cd python
 uv sync                      # or: pip install -e ".[dev]"
-uv run pytest                # 231 tests, no network needed
+uv run pytest                # 212 tests, no network needed
 ```
 
 Copy `alone-router.config.example.json` to `alone-router.config.json` and fill in
@@ -78,7 +77,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 231 tests
+uv run pytest            # 212 tests
 uv run ruff check src tests
 uv run mypy src          # strict
 ```
@@ -164,18 +163,6 @@ asyncio.run(main())
     ],
     "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }  // maxCost is advisory; the enforced bound is maxOutputTokens
   },
-  "tools": {
-    "enabled": true,
-    "allowList": ["file.read", "file.write", "file.list", "file.delete",
-                  "search.grep", "search.glob", "shell.env", "git.status", "git.diff", "git.log"],
-    "cwd": "/srv/app",
-    "shell": { "allowCommands": ["ls", "cat"], "allowAll": false },
-    "web": { "allowedHosts": ["example.com"] },
-    "compression": {                 // token saver: shrink big tool outputs in the worker loop
-      "enabled": true,
-      "maxInputChars": 4000
-    }
-  },
   "privacy": {
     "enabled": true,
     "mode": "redact",                // deterministic. "rewrite" is accepted for compatibility and behaves the same
@@ -202,16 +189,13 @@ The registry is dynamic — providers can be added/removed at runtime via
 
 ### Events & cost
 
-Every phase emits a `RouterEvent` (`text`, `tool_call`, `tool_result`, `compression`,
-`delegation_sent`, `delegation_result`, `fallback`, `quota_skip`, `privacy_sanitized`,
-`cost_update`, `error`) through `chat(message, { onEvent })`, and the `CostTracker` keeps a
-per-tier breakdown — worker (local, $0) vs remote (frontier, real money).
+Every phase emits a `RouterEvent` (`text`, `delegation_sent`, `delegation_result`, `fallback`,
+`quota_skip`, `privacy_sanitized`, `cost_update`, `error`) through `chat(message, { onEvent })`,
+and the `CostTracker` keeps a per-tier breakdown — worker (local, $0) vs remote (frontier,
+real money).
 
-### Token saving & resilience (ported from 9router's feature set)
+### Resilience
 
-- **Tool-output compression** — `git diff`, listings, grep results and log dumps are detected
-  and shrunk before they re-enter the worker context. Lossless-safe: never grows output, never
-  throws, capped with explicit omission markers. Stats surface in `status` and the dashboard.
 - **Delegation fallback chains** — each target can carry its own failover chain, plus a global
   last-resort chain. On error or quota exhaustion the router walks the chain and emits
   `fallback` / `quota_skip` events. A blocked privacy gate still aborts hard — never a leak.
@@ -298,7 +282,7 @@ Installed as `alone-router` (or `uv run alone-router` from `python/` in this rep
 
 ```bash
 alone-router chat "write a haiku about routers"   # one-shot, or no arg for an interactive REPL
-alone-router status                                # worker / remotes / tools / privacy / quotas / cost
+alone-router status                                # worker / remotes / privacy / quotas / cost
 alone-router audit --limit 20 --outcome blocked    # tail the privacy audit log
 alone-router config --json                         # merged config, secrets redacted, validated
 alone-router usage                                 # usage analytics: per-provider spend + 14-day trend
@@ -324,12 +308,12 @@ skips straight to SIGKILL.
 | View | What it shows |
 |---|---|
 | STATUS | One-glance state: worker, remotes, privacy gate, session cost, quotas, token saver. First run shows a 3-step onboarding ("connect a model → add a provider → route tasks") that jumps straight into the right config section |
-| LIVE | Per-request event stream via SSE — tool calls, delegation, privacy decisions |
+| LIVE | Per-request event stream via SSE — delegation, privacy decisions, cost |
 | AUDIT | Searchable privacy audit log: what was rewritten, redacted, or blocked, with char deltas |
-| CONFIG | Point-and-click edits of the entire configuration: local worker (Ollama / GGUF / any OpenAI-compatible server, reloads live), providers (keys kept server-side, ✓ only), delegation targets with cost caps and fallback chains, privacy patterns, tools allowlist with shell/web scoping. A raw-JSON editor stays available for everything else |
+| CONFIG | Point-and-click edits of the entire configuration: local worker (Ollama / GGUF / any OpenAI-compatible server, reloads live), providers (keys kept server-side, ✓ only), delegation targets with cost caps and fallback chains, privacy patterns. A raw-JSON editor stays available for everything else |
 | GUIDE | Drawer on the rail (?) — copy-paste setup for Ollama, node-llama-cpp, unsloth→GGUF workflows, OpenAI-compatible local servers, and remote providers |
 
-Widening changes (disabling the privacy gate, adding shell access or tools, enabling legacy
+Widening changes (disabling the privacy gate, enabling legacy
 delegation) require explicit confirmation in the UI; `serve --read-only` locks every form.
 
 The SPA is plain static assets under `python/src/alone_router/gateway/site/`.
@@ -341,8 +325,9 @@ Backing API: `GET /api/status`, `GET /api/audit`, `GET/POST /api/config`, `GET /
 ## Scope discipline
 
 This package is deliberately **not** a coding agent toolkit:
-- tools are plain, allow-listed, local executors the worker calls over a text protocol — no
-  agent framework, no approval UX
+- **no tool surface at all** — no executors, no allow-list, no text protocol. Model text is
+  inert here. The agent loop and tool calls belong to the harness that drives this router,
+  and building them here is what broke it before
 - the CLI is subcommands and plain text; the dashboard is one self-contained page — no TUI
   framework, no per-user frontend build (the SPA is bundled once at release time)
 - no model downloader — the sidecar (Ollama) owns model lifecycle

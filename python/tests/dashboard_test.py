@@ -15,11 +15,6 @@ from .helpers import FakeLocal, FakeRemote
 def _cfg_path(tmp_path, extra: dict | None = None) -> str:
     config = {
         "privacy": {"enabled": True, "mode": "rewrite", "blockOnCritical": True},
-        "tools": {
-            "enabled": True,
-            "allowList": ["file.list"],
-            "cwd": str(tmp_path),
-        },
         **(extra or {}),
     }
     p = str(tmp_path / "config.json")
@@ -52,7 +47,7 @@ async def test_serves_the_dashboard_page(tmp_path) -> None:
         await gw.close()
 
 
-async def test_reports_status_worker_remotes_tools_cost(tmp_path) -> None:
+async def test_reports_status_worker_remotes_cost(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]), remotes=[FakeRemote("deepseek")])
     try:
         async with httpx.AsyncClient() as client:
@@ -63,7 +58,9 @@ async def test_reports_status_worker_remotes_tools_cost(tmp_path) -> None:
         assert len(data["providers"]) == 1
         assert "cost" in data
         assert data["privacy"]["enabled"] is True
-        assert data["compression"]["calls"] == 0
+        # The tool surface is gone; nothing may advertise one.
+        assert "tools" not in data
+        assert "compression" not in data
     finally:
         await gw.close()
 
@@ -99,12 +96,10 @@ async def test_serves_config_with_secrets_redacted(tmp_path) -> None:
         await gw.close()
 
 
-async def test_applies_config_patches_and_rebuilds_tool_registry(tmp_path) -> None:
+async def test_applies_config_patches_to_the_local_worker(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
     try:
-        body = {
-            "tools": {"allowList": ["file.list", "file.write"]},
-        }
+        body = {"local": {"provider": "ollama", "modelPath": "qwen2.5:3b", "nCtx": 4096}}
         async with httpx.AsyncClient() as client:
             res = await client.post(
                 f"{base}/api/config",
@@ -112,8 +107,25 @@ async def test_applies_config_patches_and_rebuilds_tool_registry(tmp_path) -> No
                 content=json.dumps(body),
             )
         assert res.status_code == 200
-        names = sorted(router.tools.list())
-        assert names == ["file.list", "file.write"]
+        assert router.config.local.model_path == "qwen2.5:3b"
+        assert router.config.local.n_ctx == 4096
+    finally:
+        await gw.close()
+
+
+async def test_rejects_a_tools_config_patch(tmp_path) -> None:
+    """The tool surface is gone, so a `tools` patch must not be accepted."""
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json"},
+                content=json.dumps({"tools": {"allowList": ["file.read"]}}),
+            )
+        assert res.status_code == 200
+        assert not hasattr(router, "tools")
+        assert "tools" not in router.config._cfg.model_dump()
     finally:
         await gw.close()
 

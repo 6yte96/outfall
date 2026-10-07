@@ -13,10 +13,6 @@ from alone_router.core.router import AloneRouter, ChatMessagesOptions, ChatOptio
 def describe(ev: Any) -> str | None:
     t = ev.type
     d = ev.data if isinstance(ev.data, dict) else {}
-    if t == "tool_call":
-        return f"[tool] {d.get('name')}"
-    if t == "tool_result":
-        return f"[tool] {d.get('name')} done"
     if t == "delegation_sent":
         return f"[delegate] {d.get('reason') or d.get('provider') or 'sent'}"
     if t == "privacy_sanitized":

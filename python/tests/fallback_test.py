@@ -7,8 +7,6 @@ import time
 from alone_router.core.router import AloneRouter, RouterDeps
 from alone_router.providers.remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
 
-from .helpers import FakeLocal
-
 
 class FlakyRemote(IRemoteProvider):
     type = "openai-compat"
@@ -111,31 +109,6 @@ async def test_records_remote_usage_against_quotas_on_success(tmp_path) -> None:
     await router.chat("billing check")
     assert router.quota.state("metered") is not None
     assert router.quota.state("metered").used > 0
-    await router.stop()
-
-
-async def test_compression_config_still_applies_to_the_tool_registry(tmp_path) -> None:
-    """Compression config survives the harness removal.
-
-    The router no longer runs a tool loop, so it emits no `compression` event of
-    its own — the executor harness does that now. What must survive here is the
-    configuration reaching the registry, since `compression_stats()` and the
-    dashboard still read it. `compress_tool_output` itself is covered by
-    `tests/compress_test.py`.
-    """
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
-    router.config.tools = {
-        "enabled": True,
-        "allowList": ["file.read"],
-        "cwd": str(tmp_path),
-        "compression": {"enabled": True, "maxInputChars": 50},
-    }
-    await router.apply_config({"tools": router.config.tools})
-
-    assert router.tools is not None
-    assert "file.read" in router.tools.list()
-    # No tool loop => nothing was compressed by the router itself.
-    assert router.compression_stats().calls == 0
     await router.stop()
 
 

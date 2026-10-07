@@ -44,28 +44,9 @@
   },
   "privacy": {
     "enabled": true,
-    "mode": "rewrite",
+    "mode": "redact",
     "blockOnCritical": true,
     "auditLogPath": "~/.alone-router/audit.jsonl"
-  },
-  "tools": {
-    "enabled": true,
-    "allowList": [
-      "file.read",
-      "file.write",
-      "file.list",
-      "file.delete",
-      "search.grep",
-      "search.glob",
-      "git.status",
-      "git.diff",
-      "git.log"
-    ],
-    "cwd": ".",
-    "shell": { "allowCommands": [], "allowAll": false },
-    "web": { "allowedHosts": [] },
-    "compression": { "enabled": true, "maxInputChars": 4000 },
-    "autoApprove": true
   },
   "legacyDelegation": false,
   "style": { "worker": "none", "remote": "none" },

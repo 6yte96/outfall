@@ -39,10 +39,6 @@ def validate_issues(router: Any) -> list[str]:
             except re.error:
                 issues.append(f'privacy pattern "{p.label}": invalid regex')
 
-    tools = cfg.tools
-    if tools is not None and not tools.allow_list:
-        issues.append("no tools allow-listed (worker runs without tools)")
-
     teacher = cfg.teacher
     if teacher is not None:
         if not teacher.targets:

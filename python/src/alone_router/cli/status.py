@@ -29,9 +29,6 @@ def status_text(router: Any) -> str:
     remotes = router.remotes.list()
     remote_block = [f"  {n}" for n in remotes] if remotes else ["  none configured"]
 
-    tools = router.tools.list() if router.tools else []
-    tools_block = [f"  {t}" for t in tools] if tools else ["  no tools enabled"]
-
     fallback = ", ".join(f"{f.provider}/{f.model}" for f in (router.config.delegation.fallback or [])) or "none"
 
     quota_block: list[str]
@@ -49,13 +46,6 @@ def status_text(router: Any) -> str:
             )
     else:
         quota_block = ["  no provider quotas configured"]
-
-    c = router.compression_stats()
-    saver_block = (
-        [f"  tool outputs: {c.calls} calls, {c.saved_chars:,} chars saved"]
-        if c.calls > 0
-        else ["  no tool outputs compressed yet"]
-    )
 
     ask = router.ask_stats()
     ask_block = (
@@ -87,9 +77,6 @@ def status_text(router: Any) -> str:
         "REMOTES",
         *remote_block,
         "",
-        "TOOLS",
-        *tools_block,
-        "",
         "DELEGATION",
         f"  targets:   {len(router.config.delegation.targets)}",
         f"  fallback:  {fallback}",
@@ -97,9 +84,6 @@ def status_text(router: Any) -> str:
         "",
         "QUOTAS",
         *quota_block,
-        "",
-        "TOKEN SAVER",
-        *saver_block,
         "",
         "ASK / TEACHER",
         *ask_block,

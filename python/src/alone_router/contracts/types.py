@@ -248,45 +248,6 @@ class PrivacyConfig(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Tools config
-# ---------------------------------------------------------------------------
-
-
-class ShellConfig(BaseModel):
-    allow_commands: list[str] = Field(default_factory=list, alias="allowCommands")
-    allow_all: bool | None = Field(default=None, alias="allowAll")
-
-    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
-
-
-class WebConfig(BaseModel):
-    search_base_url: str | None = Field(default=None, alias="searchBaseUrl")
-    allowed_hosts: list[str] | None = Field(default=None, alias="allowedHosts")
-
-    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
-
-
-class CompressionConfig(BaseModel):
-    enabled: bool = True
-    max_input_chars: int | None = Field(default=None, alias="maxInputChars")
-
-    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
-
-
-class ToolsConfig(BaseModel):
-    enabled: bool = True
-    allow_list: list[str] = Field(default_factory=list, alias="allowList")
-    cwd: str
-    shell: ShellConfig | None = None
-    web: WebConfig | None = None
-    max_output_chars: int | None = Field(default=None, alias="maxOutputChars")
-    compression: CompressionConfig | None = None
-    auto_approve: bool = Field(default=True, alias="autoApprove")
-
-    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
-
-
-# ---------------------------------------------------------------------------
 # Style / logging
 # ---------------------------------------------------------------------------
 
@@ -338,7 +299,6 @@ class RouterConfig(BaseModel):
     providers: list[ProviderConfig] = Field(default_factory=list)
     delegation: DelegationConfig
     privacy: PrivacyConfig | None = None
-    tools: ToolsConfig | None = None
     legacy_delegation: bool | None = Field(default=None, alias="legacyDelegation")
     style: ResponseStyleConfig | None = None
     request_log: RequestLogConfig | None = Field(default=None, alias="requestLog")
@@ -358,10 +318,7 @@ EventType = Literal[
     "text",
     "error",
     "cost_update",
-    "tool_call",
-    "tool_result",
     "privacy_sanitized",
-    "compression",
     "fallback",
     "quota_skip",
     "ask_sent",
@@ -381,7 +338,6 @@ class RouterEvent(BaseModel):
 
 __all__ = [
     "Artifact",
-    "CompressionConfig",
     "ContextItem",
     "Delegation",
     "DelegationConfig",
@@ -403,10 +359,7 @@ __all__ = [
     "ResponseStyleConfig",
     "RouterConfig",
     "RouterEvent",
-    "ShellConfig",
     "StyleMode",
     "TaskConstraints",
     "TeacherConfig",
-    "ToolsConfig",
-    "WebConfig",
 ]

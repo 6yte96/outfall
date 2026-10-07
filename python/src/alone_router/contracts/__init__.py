@@ -1,6 +1,5 @@
 from .types import (
     Artifact,
-    CompressionConfig,
     ContextItem,
     Delegation,
     DelegationConfig,
@@ -22,17 +21,13 @@ from .types import (
     ResponseStyleConfig,
     RouterConfig,
     RouterEvent,
-    ShellConfig,
     StyleMode,
     TaskConstraints,
     TeacherConfig,
-    ToolsConfig,
-    WebConfig,
 )
 
 __all__ = [
     "Artifact",
-    "CompressionConfig",
     "ContextItem",
     "Delegation",
     "DelegationConfig",
@@ -54,10 +49,7 @@ __all__ = [
     "ResponseStyleConfig",
     "RouterConfig",
     "RouterEvent",
-    "ShellConfig",
     "StyleMode",
     "TaskConstraints",
     "TeacherConfig",
-    "ToolsConfig",
-    "WebConfig",
 ]

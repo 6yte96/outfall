@@ -16,7 +16,7 @@ Usage:
 
 Commands:
   chat [message]      Interactive chat with the router (or a one-shot message)
-  status              Worker, providers, tools, privacy, quotas and cost summary
+  status              Worker, providers, privacy, quotas and cost summary
   audit [--limit N]   Tail the privacy audit log (--outcome, --q, --limit)
   config [--json]     Show the merged config (secrets redacted) and validate
   usage [--path P]    Usage analytics from the request log (per-provider + trend)

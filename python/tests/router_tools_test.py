@@ -1,4 +1,11 @@
-"""Port of `test/router-tools.test.ts` — tool loop + privacy gate in the router."""
+"""Router privacy gate, and the guarantee that the router has no tool surface.
+
+Port of `test/router-tools.test.ts`. The tool-loop tests that used to live here
+are gone: the router no longer parses tool calls out of model text, and there is
+no tool registry, executor, or allow-list to configure. The remaining tests pin
+the two properties that matter — the gate is deterministic, and the router
+cannot execute anything the model writes.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +21,12 @@ def _cfg_path(tmp_path) -> str:
 
 
 def _with_tools(tmp_path, tools: dict) -> str:
+    """A config that still carries a legacy `tools` block.
+
+    Old config files on disk will have one. It must be accepted and ignored —
+    silently ignored, not fatally rejected — so upgrading does not break a
+    working install.
+    """
     config = _cfg_path(tmp_path)
     body = {
         "tools": {
@@ -28,17 +41,28 @@ def _with_tools(tmp_path, tools: dict) -> str:
     return config
 
 
-async def test_text_protocol_tool_lines_are_not_executed(tmp_path) -> None:
-    """A `TOOL ...` line in worker text must not run anything.
+async def test_router_has_no_tool_surface(tmp_path) -> None:
+    """No registry, no executor, nothing to allow-list."""
+    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
+    assert not hasattr(router, "tools")
+    assert not hasattr(router, "_rebuild_tools")
+    await router.stop()
 
-    The router used to scrape `TOOL file.write {...}` out of the model's prose
-    and execute it. That was a hand-rolled harness: it required a small model to
-    emit exact protocol syntax, guessed argument names when it did not, and
-    re-ran the loop when a call failed. Tool execution now belongs to the agent
-    harness driving this router, which uses structured tool calls.
 
-    This test is the security boundary for that change — model text must never
-    be able to reach an executor on its own.
+async def test_legacy_tools_config_is_accepted_and_ignored(tmp_path) -> None:
+    """An existing config with a `tools` block still loads."""
+    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=FakeLocal(["ok"])))
+    res = await router.chat("hi")
+    assert res.text == "ok"
+    await router.stop()
+
+
+async def test_tool_lines_in_worker_text_are_inert(tmp_path) -> None:
+    """A `TOOL ...` line is just text, and it must not run anything.
+
+    The router used to scrape this syntax out of the model's prose and execute
+    it. Removing that harness is only safe while this holds: whatever a model
+    writes, the router does not act on it.
     """
     local = FakeLocal(['TOOL file.write {"path":"owned.txt","content":"pwned"}'])
     router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
@@ -46,8 +70,7 @@ async def test_text_protocol_tool_lines_are_not_executed(tmp_path) -> None:
     res = await router.chat("write a greeting file")
 
     assert not (tmp_path / "owned.txt").exists()
-    assert [e for e in res.events if e.type == "tool_call"] == []
-    # Single worker turn — no retry loop after the unparsed line.
+    assert [e for e in res.events if e.type in ("tool_call", "tool_result")] == []
     assert len(local.prompt_history) == 1
 
 
@@ -63,26 +86,14 @@ async def test_worker_runs_exactly_one_turn(tmp_path) -> None:
     assert res.cost_tracker.summary().worker.calls == 1
 
 
-async def test_tool_executors_still_registered(tmp_path) -> None:
-    """The executors stay available for the external harness.
-
-    Removing the text protocol must not remove the capability: the allow-list
-    registry is the security control that survives this change.
-    """
-    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=FakeLocal(["ok"])))
-    assert router.tools is not None
-    assert "file.read" in router.tools.list()
-    assert "file.write" in router.tools.list()
-
-
-async def test_answers_directly_when_no_tools_requested(tmp_path) -> None:
+async def test_answers_directly_without_a_tool_turn(tmp_path) -> None:
     local = FakeLocal(["plain answer"])
     router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
 
     res = await router.chat("hi")
 
     assert res.text == "plain answer"
-    assert [e for e in res.events if e.type == "tool_call"] == []
+    assert [e for e in res.events if e.type in ("tool_call", "tool_result")] == []
 
 
 async def test_sanitizes_outbound_delegation_content(tmp_path) -> None:

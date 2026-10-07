@@ -48,9 +48,6 @@ from alone_router.providers.local.remote_worker import RemoteWorkerProvider
 from alone_router.providers.registry import RemoteProviderRegistry
 from alone_router.providers.remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
 from alone_router.providers.remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
-from alone_router.tools.registry import StandardToolRegistry, ToolRegistryOptions
-from alone_router.tools.shell import ShellConfig
-from alone_router.tools.web import WebOptions
 
 # A worker turn is a direct answer, an escalation line, or nothing. It is not a
 # multi-step transcript, so the cap only needs to be generous enough not to
@@ -108,12 +105,6 @@ class RouterDeps:
 
 
 @dataclass
-class CompressionStats:
-    calls: int = 0
-    saved_chars: int = 0
-
-
-@dataclass
 class WorkerState:
     messages: list[ChatMessage]
     iteration: int = 0
@@ -153,11 +144,8 @@ class AloneRouter:
         self.request_log = deps.request_log or RequestLog(rl_path)
 
         self.local: ILocalProvider | None = deps.local
-        self.tools: StandardToolRegistry | None = None
         self.sanitizer: PrivacySanitizer | None = None
         self._global_listeners: set[Callable[[RouterEvent], None]] = set()
-        self._compression_calls = 0
-        self._compression_saved_chars = 0
         kcfg = config.knowledge
         self._knowledge: KnowledgeStore | None = (
             KnowledgeStore(kcfg.dir, kcfg.top_k, kcfg.max_notes, kcfg.staleness_days) if kcfg else None
@@ -171,7 +159,6 @@ class AloneRouter:
 
         for p in deps.remotes or []:
             self.remotes.register(p)
-        self._rebuild_tools()
         self._rebuild_privacy()
 
     @staticmethod
@@ -222,8 +209,6 @@ class AloneRouter:
             router.sanitizer.reconfigure(router.config.privacy, router.local)
         if router.remotes.list():
             print(f"[alone-router] remotes: {', '.join(router.remotes.list())}", file=sys.stderr)
-        if router.tools and router.tools.list():
-            print(f"[alone-router] tools: {', '.join(router.tools.list())}", file=sys.stderr)
 
         return router
 
@@ -236,42 +221,12 @@ class AloneRouter:
 
     async def apply_config(self, patch: dict) -> None:
         self.config.update(patch)
-        if "tools" in patch:
-            self._rebuild_tools()
         if "privacy" in patch:
             self._rebuild_privacy()
         if "providers" in patch:
             self._rebuild_remotes()
         if "local" in patch:
             await self._reload_local()
-
-    def _rebuild_tools(self) -> None:
-        t = self.config.tools
-        if t is None or not t.enabled:
-            self.tools = None
-            return
-        ts_shell = None
-        if t.shell is not None:
-            ts_shell = ShellConfig(
-                allow_commands=t.shell.allow_commands,
-                allow_all=bool(t.shell.allow_all),
-            )
-        ts_web = None
-        if t.web is not None:
-            ts_web = WebOptions(
-                search_base_url=t.web.search_base_url,
-                allowed_hosts=t.web.allowed_hosts,
-            )
-        self.tools = StandardToolRegistry(
-            ToolRegistryOptions(
-                cwd=t.cwd,
-                allow_list=t.allow_list,
-                max_output_chars=t.max_output_chars,
-                shell=ts_shell,
-                web=ts_web,
-                auto_approve=t.auto_approve,
-            )
-        )
 
     def _rebuild_privacy(self) -> None:
         p = self.config.privacy
@@ -1108,10 +1063,11 @@ class AloneRouter:
             msg = "No remote provider configured — no teacher available."
             track(create_event("error", {"error": msg}))
             return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
-        tools = self.tools.list() if self.tools else []
+        # No local tool surface, so the envelope advertises no tools. The teacher
+        # is asked for guidance, not for tool execution.
         tgt = opts.target
         force = tgt is not None and bool(tgt.get("force"))
-        out = await self._ask_help(task, tools, track, force=force)
+        out = await self._ask_help(task, [], track, force=force)
         if out is None:
             msg = "ASK failed — the teacher did not answer."
             track(create_event("error", {"error": msg}))
@@ -1143,20 +1099,6 @@ class AloneRouter:
                 "facts) over prose. No disclaimers, no summaries, no polite padding."
             )
         return ""
-
-    def _tool_specs(self) -> list[tuple[str, str]]:
-        """`(name, description)` for the enabled tools.
-
-        Prefers the registry's own `descriptions()` (which carries the argument
-        schema); falls back to bare names for a minimal/duck-typed registry.
-        """
-        tools = self.tools
-        if not tools:
-            return []
-        described = getattr(tools, "descriptions", None)
-        if callable(described):
-            return list(described())
-        return [(name, "") for name in tools.list()]
 
     def _worker_prompt(self, goal: str | None = None) -> str:
         if self.worker_prompt_override is not None:
@@ -1302,9 +1244,6 @@ class AloneRouter:
     # Stats / lifecycle
     # ------------------------------------------------------------------
 
-    def compression_stats(self) -> CompressionStats:
-        return CompressionStats(calls=self._compression_calls, saved_chars=self._compression_saved_chars)
-
     def ask_stats(self) -> dict[str, int]:
         """ASK ledger — the seed metric: how many asks left the machine."""
         return dict(self._ask_stats)
@@ -1335,7 +1274,6 @@ __all__ = [
     "ChatMessagesOptions",
     "ChatOptions",
     "ChatResult",
-    "CompressionStats",
     "RouterDeps",
     "WorkerState",
 ]

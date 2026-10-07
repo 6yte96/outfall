@@ -4,16 +4,17 @@ Quick orientation for coding agents. **Read this before exploring.** Most questi
 answered here; only dig into files when a task requires detail.
 
 > **Start with [`docs/HANDOFF.md`](docs/HANDOFF.md).** It records what has been done,
-> what is currently broken (tools enabled → non-tool tasks time out), what is
+> what is currently in flight, what is
 > uncommitted, and the agreed roadmap. This file is the *map*; HANDOFF is the *state*.
 
 ---
 
 ## What this project is
 
-A local-first AI router: a small worker model answers every request first, drives local
-tools itself, and only delegates hard work to frontier LLMs — through a privacy gate that
-scans/rewrites outbound conversations and audits everything. Ships as a library, an
+A local-first AI router: a small worker model answers every request first, and only delegates
+hard work to frontier LLMs — through a privacy gate that redacts outbound conversations and
+audits everything. The agent loop and tool calls come from the harness that drives this router,
+so the router has no tool surface of its own. Ships as a library, an
 OpenAI/Anthropic-compatible gateway, a CLI, and a dashboard control plane.
 
 ## Stack — one language, no exceptions
@@ -24,8 +25,8 @@ dashboard SPA — lives under `python/`.
 
 | Path | What it is |
 |---|---|
-| `python/src/alone_router/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, tools, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 231 pytest tests. |
+| `python/src/alone_router/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
+| `python/tests/` | 212 pytest tests. |
 | `python/src/alone_router/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 | `landing/` | Static marketing page. No build. |
@@ -47,8 +48,8 @@ to the Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 231 passed
-uv run ruff check src tests tools
+uv run pytest              # 212 passed
+uv run ruff check src tests
 uv run mypy src            # strict
 ```
 
@@ -75,14 +76,14 @@ the external harness driving this router — the router never executes a tool ca
 it found in model text.
 
 Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask_sent`,
-`delegation_sent`, `privacy_sanitized`, `tool_call`, `fallback`, `error`, … These feed
+`delegation_sent`, `privacy_sanitized`, `fallback`, `error`, … These feed
 `/api/events` (SSE) and the dashboard event console.
 
 ## Python module map (`python/src/alone_router/`)
 
 | Path | Responsibility |
 |---|---|
-| `contracts/types.py` | All pydantic models: `RouterConfig`, `Delegation`, `DelegationResult`, `RouterEvent`, `DelegationTarget`, `PrivacyConfig`, `ToolsConfig`, `LocalModelConfig`, … |
+| `contracts/types.py` | All pydantic models: `RouterConfig`, `Delegation`, `DelegationResult`, `RouterEvent`, `DelegationTarget`, `PrivacyConfig`, `LocalModelConfig`, … |
 | `protocol.py` | Event creation helper. |
 | `core/decision.py` | **Pure** routing decisions — `DELEGATE`/`ASK` parsing. No I/O, trivially testable. |
 | `core/router.py` | `AloneRouter` — worker-first routing, single-turn worker, delegation chain, quota skips, fallbacks, cost/request accounting. The core. |
@@ -96,7 +97,6 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `providers/registry.py` | Account pools, round-robin, failover. |
 | `providers/catalog.py` | Curated registry of ~28 common remote providers (kind, baseUrl, default models) — "just add an API key". |
 | `providers/local/` | `base.py` (interface), `ollama.py`, `llama_cpp.py`, `remote_worker.py` (wraps a remote provider as a local worker). |
-| `tools/` | Tool executors + `registry.py` (allow-list gate + shell allow/deny), `file.py`, `search.py`, `git.py`, `web.py`, `shell.py`, `compress.py`. **Invocation is the external harness's job** — the router does not parse tool calls out of model text. The allow-list is a security control. |
 | `privacy/` | `detector.py` (12 built-in PII/secret patterns), `sanitizer.py` (deterministic redact → rescan → block), `audit.py` (append-only JSONL). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
 | `gateway/openai.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/messages` (streaming SSE via async generators). |
@@ -124,7 +124,7 @@ and config-zone edits need the `x-confirm-danger: true` header (409 otherwise).
 `alone-router.config.json` (see `alone-router.config.example.json`) — `local` (worker
 model), `providers[]` (remote accounts), `delegation` (targets: taskPattern→provider/model,
 fallbacks, maxCost/maxIterations/timeoutSec), `privacy` (enabled/mode/auditLogPath),
-`tools` (allowList, shell, web hosts, compression), `style`, `legacyDelegation`, `requestLog`.
+`style`, `legacyDelegation`, `requestLog`.
 Config path search order: `--config` arg → `alone-router.config.json` → `~/.alone-router/config.json`.
 
 ## Wire protocol (worker ↔ router)
@@ -136,15 +136,19 @@ The worker takes one turn and has exactly two moves:
   that escalates. A bare `DELEGATE`, `DELEGATE:`, or `DELEGATE {"reason": "…"}`
   all count; the reason is unwrapped for logs and the dashboard.
 
-There is deliberately **no** `TOOL <name> <json>` line protocol any more. The
-router used to scrape that out of model prose and execute it, which meant a small
-model had to emit exact syntax and guessed argument names when it didn't. Tool
-invocation is the external harness's job now; `StandardToolRegistry`'s allow-list
-remains the security control.
+**There is no tool surface at all.** No line protocol, no registry, no executors,
+no allow-list, no `tools` config key. The router used to scrape `TOOL <name>
+<json>` out of model prose and execute it, which meant a small model had to emit
+exact syntax and guessed argument names when it didn't. Tool invocation is the
+external harness's job now. Model text is inert here — see
+`test_tool_lines_in_worker_text_are_inert`.
 
-`ASK {"goal": "...", "tools": [...]}` remains for the **user-triggered** teacher
-path (`?ask`, or target `{mode: "ask"}`) with knowledge-note recall. The worker no
-longer emits ASK automatically — that needed the deleted loop.
+A legacy `tools` block in an existing config file is **accepted and ignored**, so
+upgrading does not break a working install.
+
+`ASK {"goal": "..."}` remains for the **user-triggered** teacher path (`?ask`, or
+target `{mode: "ask"}`) with knowledge-note recall. The worker no longer emits ASK
+automatically — that needed the deleted loop.
 
 DELEGATE lines are stripped from worker text, so protocol syntax never reaches
 the client as prose.
@@ -159,7 +163,7 @@ forwarded. `mode: "rewrite"` is accepted for config compatibility and behaves as
 ```bash
 cd python
 uv run alone-router serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 231 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 212 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

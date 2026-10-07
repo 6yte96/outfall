@@ -20,7 +20,6 @@ from alone_router.contracts import (
     ResponseStyleConfig,
     RouterConfig,
     TeacherConfig,
-    ToolsConfig,
 )
 
 
@@ -155,14 +154,6 @@ class ConfigManager:
     @privacy.setter
     def privacy(self, value: object) -> None:
         self._replace(privacy=value)
-
-    @property
-    def tools(self) -> ToolsConfig | None:
-        return self._cfg.tools
-
-    @tools.setter
-    def tools(self, value: object) -> None:
-        self._replace(tools=value)
 
     @property
     def legacy_delegation(self) -> bool | None:
