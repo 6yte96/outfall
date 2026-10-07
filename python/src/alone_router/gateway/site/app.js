@@ -562,7 +562,34 @@ function renderBudget() {
       </div>`;
     }).join("") + `</div>`;
   }
-  wrap.innerHTML = kvHtml(rows) + quotas;
+
+  // Per-account credential health: which keys are live, which are dead, and when
+  // a throttled one becomes usable again.
+  let health = "";
+  const ph = st.providerHealth || {};
+  const accounts = Object.entries(ph).flatMap(([provider, list]) =>
+    (list || []).map((a) => ({ ...a, provider }))
+  );
+  if (accounts.length > 1) {
+    health = `<div class="policy-list" style="padding:4px 18px 12px">` + accounts.map((a) => {
+      const tone = { ok: "ok", degraded: "warn", dead: "bad", rate_limited: "warn" }[a.status] || "";
+      const retry = a.status === "ok"
+        ? `${fmtNum(a.calls)} calls`
+        : a.cooldownRemainingSec > 0
+          ? `retry in ${Math.round(a.cooldownRemainingSec)}s`
+          : "ready";
+      const err = a.lastError ? ` · ${esc(a.lastError).slice(0, 60)}` : "";
+      return `<div style="margin-top:8px">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)">
+          <span>${esc(a.provider)} / ${esc(a.label)}</span>
+          <span><b style="color:var(--${tone === "ok" ? "ok" : tone === "bad" ? "bad" : "warn"})">${esc(a.status)}</b> · ${esc(retry)}</span>
+        </div>
+        ${err ? `<div style="font-size:10px;color:var(--muted);opacity:.75">${err}</div>` : ""}
+      </div>`;
+    }).join("") + `</div>`;
+  }
+
+  wrap.innerHTML = kvHtml(rows) + quotas + health;
 }
 
 function renderAllStatus() {
