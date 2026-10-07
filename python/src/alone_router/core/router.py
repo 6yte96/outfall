@@ -168,6 +168,11 @@ class AloneRouter:
         self._ask_cache: dict[str, str] = {}
         self._ask_stats: dict[str, int] = {"knowledgeHits": 0, "remoteAsks": 0, "cacheHits": 0, "rejected": 0}
 
+        # Testing seam: swap the whole worker system prompt at runtime.
+        # `tools/prompt_ab.py` uses this to A/B prompt variants without editing
+        # core or restarting. None means "use the built-in prompt".
+        self.worker_prompt_override: Callable[[AloneRouter, str | None], str] | None = None
+
         for p in deps.remotes or []:
             self.remotes.register(p)
         self._rebuild_tools()
@@ -1286,6 +1291,16 @@ class AloneRouter:
         return [(name, "") for name in tools.list()]
 
     def _worker_prompt(self, goal: str | None = None) -> str:
+        if self.worker_prompt_override is not None:
+            return self.worker_prompt_override(self, goal)
+        return self.default_worker_prompt(goal)
+
+    def default_worker_prompt(self, goal: str | None = None) -> str:
+        """The built-in worker prompt.
+
+        Split out from `_worker_prompt` so a prompt variant can build on top of
+        the real thing without recursing back through the override hook.
+        """
         tool_specs = self._tool_specs()
         if tool_specs:
             tool_block = (

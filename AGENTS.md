@@ -3,6 +3,10 @@
 Quick orientation for coding agents. **Read this before exploring.** Most questions are
 answered here; only dig into files when a task requires detail.
 
+> **Start with [`docs/HANDOFF.md`](docs/HANDOFF.md).** It records what has been done,
+> what is currently broken (tools enabled → non-tool tasks time out), what is
+> uncommitted, and the agreed roadmap. This file is the *map*; HANDOFF is the *state*.
+
 ---
 
 ## What this project is
@@ -43,12 +47,13 @@ to the Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 207 passed
-uv run ruff check src tests
-uv run mypy src            # strict, 68 files
+uv run pytest              # 250 passed
+uv run ruff check src tests tools
+uv run mypy src            # strict
 ```
 
-All three must be green before you call anything done.
+All three must be green before you call anything done. The suite is hermetic — it
+should be identical with an Ollama daemon running or not.
 
 ## Request flow (the heart)
 

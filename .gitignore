@@ -27,3 +27,7 @@ ENV/
 # python/src/alone_router/gateway/site/ — there is no build step)
 node_modules
 *.tsbuildinfo
+
+# Phase B prompt A/B harness scratch
+ab-workspace/
+prompt_ab_results*.jsonl
