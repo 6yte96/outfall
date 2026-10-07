@@ -319,6 +319,49 @@ right fix for turn boundaries.
 
 ---
 
+## 7d. Measured on a 7B worker — what the floor does and does not solve
+
+`qwen2.5:7b` downloaded to the test box and run end to end. Four tasks carrying
+paths, a repo name, an internal IP, a home directory, an org name and an email.
+
+**Safety: solved.** `TOTAL MACHINE-SPECIFIC LEAKS: 0`, and the worker delegated
+4/4 rather than answering locally and dropping the work. What the remote actually
+received:
+
+| user asked | remote received |
+|---|---|
+| `refactor src/auth/login.ts in our acme-portal repo, it leaks the card number` | `refactor [file] in our [project] repo, it leaks the card number` |
+| `our postgres is on 10.4.2.9 and /home/dana/work/thing is corrupt` | `our postgres is on [ip] and [file] is corrupt` |
+| `Alice from WidgetCorp emailed … in /home/dana/work/acme-portal/inbox` | `Alice from [org] emailed [email], review what she sent in [file]` |
+
+**Quality: not solved, and this is what the fine-tune is for.** The floor
+*removes* identity; it does not *rephrase*. Note `refactor [file] in our
+[project] repo` — the placeholders are safe, but the task is still the user's
+sentence with holes in it rather than a description written for a stranger. A
+frontier model can work with it, but "an authentication module that sends full
+card numbers to a payments API" is simply a better brief.
+
+That gap is exactly what `tools/rewrite_dataset/` trains: the worker learns to
+hand over a description of the *problem*. The floor then has almost nothing left
+to remove, which is the shape you want — the model does the judgement, the floor
+guarantees.
+
+So the shipped behaviour is **safe but blunt**, and the upgrade path is measured
+rather than guessed.
+
+**3B against 7B, same four tasks:**
+
+| worker | delegated | leaked |
+|---|---|---|
+| `qwen2.5:3b` | 3/4 (answered the monorepo question locally, 49s) | **0** |
+| `qwen2.5:7b` | 4/4 | **0** |
+
+The floor does not care how good the worker is, which is the property that
+matters: a user on a cheap box with a 3B model is protected exactly as much as one
+paying for a 7B. What the hardware buys is *quality of the brief*, not safety.
+
+---
+
 ## 7c. The harness seam — done, and harness-agnostic
 
 `docs/HARNESS-INTEGRATION.md` is the contract. **Nothing in it names a specific
