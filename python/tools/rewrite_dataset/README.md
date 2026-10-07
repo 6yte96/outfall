@@ -86,6 +86,25 @@ Recommended base `qwen2.5-1.5b` (smallest that holds it, CPU-viable).
 `qwen2.5-7b` holds it most reliably if the user's hardware can afford it — which
 is the point: **the worker's judgement should scale with the worker's hardware.**
 
+## Training on Colab (no local GPU)
+
+[`colab_train.ipynb`](./colab_train.ipynb) trains the adapter on a free Colab T4
+in roughly 6–10 minutes. [`COLAB.md`](./COLAB.md) is the narrative version with
+the reasoning for each step, the serving path, and troubleshooting.
+
+It imports the dataset from this repo rather than duplicating it, so the seeds
+stay the single source of truth. Set `OWNER`/`REPO` to your fork.
+
+```bash
+# or drive it from the CLI
+colab new && colab upload --path python/tools/rewrite_dataset . && colab run --script train.py
+```
+
+Both metrics are printed before and after training. `withheld%` is the safety
+property; `preserved%` is whether the model learned to *generalise* rather than
+just to delete. A high `withheld%` with a low `preserved%` is the failure mode to
+watch for.
+
 ## Files
 
 | file | role |
@@ -95,6 +114,8 @@ is the point: **the worker's judgement should scale with the worker's hardware.*
 | `build.py` | emits train/held-out JSONL; enforces label invariants |
 | `evaluate.py` | mechanical scoring against those invariants |
 | `train_config.py` | LoRA recipe, base-model guidance, notes |
+| `colab_train.ipynb` | Colab training notebook |
+| `COLAB.md` | narrative training guide, serving path, troubleshooting |
 | `tests/rewrite_dataset_test.py` | 17 tests pinning the data and the eval |
 
 ## At runtime
