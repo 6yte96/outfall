@@ -31,3 +31,6 @@ node_modules
 # Phase B prompt A/B harness scratch
 ab-workspace/
 prompt_ab_results*.jsonl
+
+# Worker-identity dataset: generated, not source
+python/tools/data/
