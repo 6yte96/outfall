@@ -12,7 +12,7 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **345 passing, ~18s**, hermetic (verified with a live Ollama running) |
+| Tests | **346 passing, ~18s**, hermetic (verified with a live Ollama running) |
 | Lint/type | `ruff` clean, `mypy --strict` clean (60 files) |
 | Architecture | **Pure router.** No agent loop, no tool surface. An external harness drives it over a documented contract. See §7b + §7c |
 | Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
@@ -50,7 +50,7 @@ python/src/outfall/     ← the ENTIRE implementation
   privacy/                   ← the differentiator: generalise/detector/sanitizer/audit
   providers/                 ← remote + local model adapters, per-account health
   gateway/                   ← FastAPI app, SSE, dashboard control plane
-python/tests/                ← 345 tests
+python/tests/                ← 346 tests
 python/tools/
   rewrite_dataset/           ← worker-identity dataset, eval, Colab training
 docs/                        ← design docs
@@ -485,7 +485,7 @@ credential patterns.
 - Verify with:
   ```bash
   cd python
-  uv run pytest -q                 # expect: 345 passed
+  uv run pytest -q                 # expect: 346 passed
   uv run ruff check src tests tools
   uv run mypy src
   ```

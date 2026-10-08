@@ -20,6 +20,20 @@ async def test_loads_defaults_when_no_config_exists(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_default_privacy_mode_names_the_mode_that_exists(tmp_path) -> None:
+    """A fresh install must not advertise a mode the gate does not have.
+
+    The default was `rewrite`, which since model-based rewriting was removed is
+    nothing but a legacy alias for `redact`. So every new install reported
+    itself as "rewrite" on `/api/status` and in `outfall status` while running
+    deterministic redaction. The literal still validates, for configs written
+    before the removal, but nothing new should be written with it.
+    """
+    cfg = await ConfigManager.load(str(tmp_path / "nonexistent.json"))
+    assert cfg.privacy.mode == "redact"
+
+
+@pytest.mark.asyncio
 async def test_loads_and_merges_partial_config_file(tmp_path) -> None:
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"local": {"modelPath": "llama3.2:1b"}, "delegation": {"defaults": {"maxCost": 0.5}}}))

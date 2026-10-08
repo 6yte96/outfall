@@ -49,6 +49,20 @@ An audit that over-counts is worse than one that under-counts.
 
 Tests: 321 → 345.
 
+### Fixed — the default config advertised a mode that does not exist
+
+`mode: "rewrite"` was removed as a real behaviour months ago; the literal survives only so old
+config files keep loading. But the *default* in `ConfigManager` was still `rewrite`, so every fresh
+install wrote a config claiming it was rewriting, and both `outfall status` and `/api/status`
+reported `privacy: rewrite` while the gate ran deterministic redaction. The default is now `redact`.
+
+Also removed the `rewrite` → `redact` "downgrades privacy mode" warning from `/api/config`. The two
+are the same code path, so the warning described a difference that no longer existed. A config patch
+that sets either value now normalises to `redact`, so the dead literal stops being written back into
+a file the user will read later.
+
+Tests: 345 → 346.
+
 ## [0.2.0] — 2026-10-08
 
 The release where outfall stopped pretending to be an agent framework and

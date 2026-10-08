@@ -55,7 +55,10 @@ def _defaults() -> dict:
             "targets": [],
             "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
         },
-        "privacy": {"enabled": True, "mode": "rewrite", "blockOnCritical": True},
+        # "redact", not the legacy "rewrite". The default used to say rewrite, so
+        # every fresh install advertised a mode that does not exist and reported
+        # itself as "rewrite" on /api/status. It always behaved as redact.
+        "privacy": {"enabled": True, "mode": "redact", "blockOnCritical": True},
         "tools": {
             "enabled": True,
             "allowList": [],

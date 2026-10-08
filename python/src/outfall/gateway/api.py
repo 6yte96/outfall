@@ -130,8 +130,10 @@ def dangerous_changes(patch: dict, current: dict) -> list[str]:
         cur_p = current["privacy"]
         if p.get("enabled") is False:
             out.append("disables the privacy gate — outbound delegation is no longer sanitized")
-        if p.get("mode") == "redact" and cur_p and cur_p.mode == "rewrite":
-            out.append("downgrades privacy mode from rewrite to deterministic redact")
+        # No warning for rewrite -> redact. They are the same code path now: the
+        # legacy literal is accepted and behaves as redact, so switching between
+        # them changes nothing and there is no downgrade to report. The old
+        # warning implied a difference that no longer exists.
         if p.get("blockOnCritical") is False and cur_p and cur_p.block_on_critical:
             out.append("stops hard-blocking outbound calls that still contain critical info")
         if p.get("patterns") is not None and cur_p is not None and cur_p.patterns:
@@ -173,9 +175,12 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             return False, "privacy must be an object"
         p_out: dict[str, Any] = {}
         if "mode" in p:
-            if p["mode"] not in ("rewrite", "redact"):
-                return False, "privacy.mode must be rewrite or redact"
-            p_out["mode"] = p["mode"]
+            if p["mode"] not in ("redact", "rewrite"):
+                return False, "privacy.mode must be redact (rewrite is accepted as a legacy alias)"
+            # Normalise so the stored config converges on the value that actually
+            # describes the behaviour, rather than keeping the dead literal alive
+            # in a file the user will read back later.
+            p_out["mode"] = "redact"
         if "blockOnCritical" in p:
             if not isinstance(p["blockOnCritical"], bool):
                 return False, "privacy.blockOnCritical must be a boolean"
