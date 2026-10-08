@@ -54,19 +54,20 @@ python/tests/                ← 345 tests
 python/tools/
   rewrite_dataset/           ← worker-identity dataset, eval, Colab training
 docs/                        ← design docs
-landing-nextjs/              ← marketing site (Next.js, the one Node project)
 ```
 
-There is **no `package.json`, no bundler, no Node toolchain in the product**. The dashboard is
+There is **no `package.json`, no bundler, no Node toolchain in this repo**. The dashboard is
 plain `index.html`/`app.js`/`styles.css` served from `gateway/site/`, edited in place — do not
 introduce a build step for it.
 
-`landing-nextjs/` is the sole exception and is documented as such in `AGENTS.md`. It is a
-self-contained marketing site, not part of the Python distribution, and shares no code with
-`python/`. Do not let `pyproject.toml` grow a Node dependency.
+The marketing site is a **separate repo** (`outfall-site`, Next.js) as a sibling checkout, not
+part of this tree. `pyproject.toml` must never gain a Node dependency. The one coupling is that
+the site imports this package to verify its demo output still matches; see `AGENTS.md`.
 
-The old build-free `landing/` page was removed: its copy claimed 85% cost savings, "zero-knowledge"
-privacy and a "sanitized reasoning abstract" the gate never produced. Nothing referenced it.
+Two marketing pages are now retired. The build-free `landing/` and then `landing-nextjs/`: both
+made claims the code does not support (85% cost savings, "zero-knowledge" privacy, a "sanitized
+reasoning abstract" the gate never produced). The replacement shows captured real output and
+labels what the gate does *not* remove.
 
 ---
 
@@ -484,9 +485,39 @@ credential patterns.
 - Verify with:
   ```bash
   cd python
-  uv run pytest -q                 # expect: 250 passed
+  uv run pytest -q                 # expect: 345 passed
   uv run ruff check src tests tools
   uv run mypy src
   ```
   Run the suite **with an Ollama daemon up** as well as down — it should be
   identical either way.
+---
+
+## 7e. The rebrand to Outfall, and the marketing repo split
+
+Two related changes, both already committed.
+
+**Renamed `alone-router` → `outfall`.** "Alone" described nothing about the software. An outfall
+is the designated discharge point of a drainage system — a controlled, inspected outlet — which is
+exactly what the privacy gate is. Availability was validated *before* renaming anything: free on
+PyPI, npm, GitHub and `outfall.sh`. "Bastion" was rejected outright; BastionGate, bastion.tech,
+Bastio, BastionAI and an open-source AI gateway already hold it.
+
+Seven things moved at once, because half of them are runtime-visible and there is no way to shadow
+rename: `pip install`, the `outfall` console script, `import outfall`, `outfall.config.json`,
+`~/.outfall/`, `.outfallrc`, and the `OUTFALL_*` env prefix. No `alone-router` alias is kept — the
+project is pre-1.0 with no external dependents, so a clean break costs less than a permanent shim.
+
+Migration for an existing checkout: rename the config file (contents unchanged), update `ALONE_ROUTER_*`
+variables in the shell profile, and use `--config` if you prefer not to move the file at all.
+
+**The marketing site is now its own repository** (`outfall-site`, a sibling checkout, branch
+`main`). This was done specifically to restore this repo's "no Node toolchain" property, which had
+been eroded to "no Node toolchain except one deliberate carve-out". A carve-out in a rule is how the
+rule gets forgotten.
+
+The one coupling is read-only: the site's `tools/verify_simulator.py` imports `outfall` to confirm
+its displayed output still matches what the gate produces, and searches upward to find the Python
+project (override with `OUTFALL_REPO`). That script is what stopped the site from quietly shipping
+invented output — it caught a real international-phone leak and a `+[REDACTED:phone]` artifact, and
+later caught an install command still asserting the old package name.

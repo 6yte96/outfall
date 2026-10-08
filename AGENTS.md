@@ -29,29 +29,27 @@ Node toolchain in the product.
 | `python/tests/` | 345 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
-| `landing-nextjs/` | **The one exception** — the marketing site, built with Next.js. A self-contained project with its own `package.json`, `tsconfig.json` and `node_modules/`. It is **not part of the Python distribution** and shares no code with it. |
 
-### The `landing-nextjs/` exception
+**This repository is pure Python.** There is no `package.json`, no bundler, and no Node toolchain.
 
-The marketing site is the only Node project in the repo, and it stays that way deliberately:
+### The marketing site lives in its own repo
 
-- **Nothing in `python/` may import from it, and it may not import from `python/`** except for the
-  verification script described below. If you find yourself wanting to share code between them, that
-  is the signal to copy a value rather than couple the two.
-- `python/pyproject.toml` must not gain a Node dependency. The wheel must stay installable with
-  `uv` alone.
-- The dashboard SPA in `gateway/site/` remains build-free. Do not migrate it into `landing-nextjs/`.
+The marketing site is a separate Next.js repository (`outfall-site`, a sibling checkout). It is
+deliberately not in this tree, so the wheel stays installable with `uv` alone and the product keeps
+no build step. Do not add a Node project here; if you need one for the dashboard, add it to the
+Python project on purpose.
+
+One coupling remains, and it is read-only: the site's `tools/verify_simulator.py` imports this
+package to check that its displayed output still matches. That is the site's problem to solve — do
+not point this repo at it.
 
 ### Keeping the marketing page honest
 
-`landing-nextjs/` claims its simulator output is real. That claim decays silently: change a pattern
-in `privacy/generalise.py` and the page starts lying with nothing failing. `tools/verify_simulator.py`
-is the tripwire — it re-derives every displayed string from the actual privacy code and exits
-non-zero on drift. **Run it after any change to `privacy/` or `lib/simulator.ts`:**
-
-```bash
-cd python && uv run python ../landing-nextjs/tools/verify_simulator.py
-```
+The marketing site claims its simulator output is real. That claim decays silently: change a
+pattern in `privacy/generalise.py` and the page starts lying with nothing failing. The site owns a
+tripwire for this that re-derives every displayed string from the actual privacy code and exits
+non-zero on drift — run it there after any change to `privacy/`. If you change a pattern and the
+page's copy needs to move with it, that is a bug in the other repo, not a reason to pull it back.
 
 ### History (for context only — do not resurrect this)
 
@@ -63,8 +61,8 @@ predecessor TypeScript project `6yte96/alone` is archived on GitHub.
 `docs/PYTHON-MIGRATION.md` still cites `src/core/decision.ts` etc. — those are *historical
 mapping rows*, not live file paths. Map them to `python/src/outfall/...`.
 
-Do not reintroduce a second language into the product. `landing-nextjs/` is the sole carve-out; keep
-it that way. If you need a bundler for the dashboard, add one to the Python project deliberately.
+Do not reintroduce a second language. If you need a bundler for the dashboard, add one to the
+Python project deliberately.
 
 ## Verifying your work
 
