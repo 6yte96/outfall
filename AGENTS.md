@@ -19,17 +19,40 @@ OpenAI/Anthropic-compatible gateway, a CLI, and a dashboard control plane.
 
 ## Stack — one language, no exceptions
 
-**This is a pure Python project.** There is no TypeScript, no `package.json`, no bundler,
-and no Node toolchain anywhere in the repo. Everything — gateway, router, CLI, and the
-dashboard SPA — lives under `python/`.
+**The product is a pure Python project.** Everything that ships to users — gateway, router, CLI,
+and the bundled dashboard SPA — lives under `python/`. There is no TypeScript, no bundler, and no
+Node toolchain in the product.
 
 | Path | What it is |
 |---|---|
 | `python/src/alone_router/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 321 pytest tests. |
+| `python/tests/` | 345 pytest tests. |
 | `python/src/alone_router/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
-| `landing/` | Static marketing page. No build. |
+| `landing/` | Legacy static marketing page (no build). Superseded by `landing-nextjs/`; kept until the new one is deployed. |
+| `landing-nextjs/` | **The one exception** — the marketing site, built with Next.js. A self-contained project with its own `package.json`, `tsconfig.json` and `node_modules/`. It is **not part of the Python distribution** and shares no code with it. |
+
+### The `landing-nextjs/` exception
+
+The marketing site is the only Node project in the repo, and it stays that way deliberately:
+
+- **Nothing in `python/` may import from it, and it may not import from `python/`** except for the
+  verification script described below. If you find yourself wanting to share code between them, that
+  is the signal to copy a value rather than couple the two.
+- `python/pyproject.toml` must not gain a Node dependency. The wheel must stay installable with
+  `uv` alone.
+- The dashboard SPA in `gateway/site/` remains build-free. Do not migrate it into `landing-nextjs/`.
+
+### Keeping the marketing page honest
+
+`landing-nextjs/` claims its simulator output is real. That claim decays silently: change a pattern
+in `privacy/generalise.py` and the page starts lying with nothing failing. `tools/verify_simulator.py`
+is the tripwire — it re-derives every displayed string from the actual privacy code and exits
+non-zero on drift. **Run it after any change to `privacy/` or `lib/simulator.ts`:**
+
+```bash
+cd python && uv run python ../landing-nextjs/tools/verify_simulator.py
+```
 
 ### History (for context only — do not resurrect this)
 
@@ -41,14 +64,14 @@ predecessor TypeScript project `6yte96/alone` is archived on GitHub.
 `docs/PYTHON-MIGRATION.md` still cites `src/core/decision.ts` etc. — those are *historical
 mapping rows*, not live file paths. Map them to `python/src/alone_router/...`.
 
-Do not reintroduce a second language. If you need a bundler for the dashboard, add one
-to the Python project deliberately.
+Do not reintroduce a second language into the product. `landing-nextjs/` is the sole carve-out; keep
+it that way. If you need a bundler for the dashboard, add one to the Python project deliberately.
 
 ## Verifying your work
 
 ```bash
 cd python
-uv run pytest              # 321 passed
+uv run pytest              # 345 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -169,7 +192,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run alone-router serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 321 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 345 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
