@@ -54,12 +54,19 @@ python/tests/                ← 345 tests
 python/tools/
   rewrite_dataset/           ← worker-identity dataset, eval, Colab training
 docs/                        ← design docs
-landing/                     ← static marketing page
+landing-nextjs/              ← marketing site (Next.js, the one Node project)
 ```
 
-There is **no `package.json`, no bundler, no Node toolchain**. Do not reintroduce one.
-The dashboard is plain `index.html`/`app.js`/`styles.css` served from
-`gateway/site/`, edited in place.
+There is **no `package.json`, no bundler, no Node toolchain in the product**. The dashboard is
+plain `index.html`/`app.js`/`styles.css` served from `gateway/site/`, edited in place — do not
+introduce a build step for it.
+
+`landing-nextjs/` is the sole exception and is documented as such in `AGENTS.md`. It is a
+self-contained marketing site, not part of the Python distribution, and shares no code with
+`python/`. Do not let `pyproject.toml` grow a Node dependency.
+
+The old build-free `landing/` page was removed: its copy claimed 85% cost savings, "zero-knowledge"
+privacy and a "sanitized reasoning abstract" the gate never produced. Nothing referenced it.
 
 ---
 

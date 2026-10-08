@@ -29,7 +29,6 @@ Node toolchain in the product.
 | `python/tests/` | 345 pytest tests. |
 | `python/src/alone_router/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
-| `landing/` | Legacy static marketing page (no build). Superseded by `landing-nextjs/`; kept until the new one is deployed. |
 | `landing-nextjs/` | **The one exception** — the marketing site, built with Next.js. A self-contained project with its own `package.json`, `tsconfig.json` and `node_modules/`. It is **not part of the Python distribution** and shares no code with it. |
 
 ### The `landing-nextjs/` exception
