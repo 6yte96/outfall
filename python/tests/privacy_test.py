@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from alone_router.contracts import PrivacyConfig
 from alone_router.privacy.detector import DetectOptions, detect_critical_info, redact_text
 from alone_router.privacy.sanitizer import PrivacySanitizer, SanitizeRequest
@@ -95,6 +97,111 @@ async def test_redacts_even_when_a_worker_is_supplied() -> None:
     assert "555-123-4567" not in text
     assert "10.0.0.5" not in text
     assert res.audit.outcome == "redacted"
+
+
+def test_redaction_consumes_a_leading_plus() -> None:
+    """A `+` belongs to the number, not to the surrounding sentence.
+
+    The phone pattern is anchored with a lookbehind rather than `\b` so the
+    international sign is part of the match. With `\b`, the engine re-anchors
+    after the `+` and emits `+[REDACTED:phone]` — a stranded plus that reads as
+    corruption in the text the user actually sees.
+    """
+    for raw in ("+1 415-555-0142", "+1.415.555.0142", "+44 20 7946 0958"):
+        text = f"call {raw} today"
+        out = redact_text(text, detect_critical_info(text))
+        assert "[REDACTED:phone]" in out, out
+        assert "+[" not in out, f"stranded plus survived: {out}"
+
+
+def test_overlapping_patterns_do_not_double_report_a_value() -> None:
+    """One secret, one audit record.
+
+    An international number matches both the 3-3-4 rule and the country-code
+    rule. Unmerged, the audit log lists the same phone twice and the removal
+    count overstates what was stripped — which in a compliance artefact is worse
+    than an undercount, because it implies the gate is noisier than it is.
+    """
+    hits = detect_critical_info("contact +1 415-555-0142 today")
+    phones = [h for h in hits if h.label == "phone"]
+    assert len(phones) == 1
+    assert phones[0].matches == ["+1 415-555-0142"]
+
+
+def test_contained_matches_are_dropped_from_a_hit() -> None:
+    """A short match inside a long one is redundant, not a second finding."""
+    hits = detect_critical_info("card 4111 1111 1111 1111 on file")
+    cards = [h for h in hits if h.label == "credit-card"]
+    assert cards[0].matches == ["4111 1111 1111 1111"]
+
+
+def test_period_suffixed_phone_is_still_caught() -> None:
+    """A number ending a sentence must not slip through.
+
+    `generalise._PHONE_RE` declines these: its trailing `(?![\\w.])` guard reads
+    a sentence period as part of the value. The credential stage is therefore
+    the only backstop, so its trailing guard stays a permissive `\\b`. Adding the
+    stricter guard here silently let `+1 415-555-0142.` through both stages.
+    """
+    text = "contact +1 415-555-0142."
+    hits = detect_critical_info(text)
+    assert "phone" in {h.label for h in hits}
+    assert "+1 415-555-0142" not in redact_text(text, hits)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "+1 415-555-0142",
+        "+44 20 7946 0958",
+        "+1.415.555.0142",
+        "+49 30 901820",
+        "+33 1 42 68 53 00",
+        "+81 3-1234-5678",
+        "+61 2 9374 4000",
+        "+7 495 123-45-67",
+        "+91 98765 43210",
+        "020 7946 0958",
+        "0161 496 0000",
+        "415-555-0142",
+        "555-123-4567",
+        "(415) 555-0142",
+    ],
+)
+def test_detects_phone_numbers_outside_the_nan_format(raw: str) -> None:
+    """The 3-3-4 pattern alone missed most of the world.
+
+    `+44 20 7946 0958` and `020 7946 0958` used to pass through both stages
+    untouched — a PII leak in a product whose only promise is that this does not
+    leave the machine. Group sizes vary by country, so the pattern bounds them
+    rather than fixing them.
+    """
+    text = f"call {raw} today"
+    assert "phone" in {h.label for h in detect_critical_info(text)}, raw
+    assert raw not in redact_text(text, detect_critical_info(text)), raw
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # Long unbroken digit runs: order numbers, timestamps, card hashes.
+        "order 1234567890123",
+        "build 20240115123456",
+        "sha 5d41402abc4b2a76b9719d911017c592",
+        # Trunk-prefixed lookalike: 0 then four groups, but the last is 4+4.
+        "serial 0 1234 5678 9012",
+        # Already handled by more specific patterns; ensure no phone overlap.
+        "ip 10.0.0.1",
+        "2024-01-15T10:30:00Z",
+    ],
+)
+def test_long_digit_runs_are_not_mistaken_for_phones(raw: str) -> None:
+    """Loosening the phone pattern must not start eating numeric data.
+
+    A false positive costs a placeholder in a brief an external model reads, so
+    the looser international patterns are only acceptable because this holds.
+    """
+    assert "phone" not in {h.label for h in detect_critical_info(f"value {raw} here")}, raw
 
 
 async def test_legacy_rewrite_mode_behaves_as_redact() -> None:

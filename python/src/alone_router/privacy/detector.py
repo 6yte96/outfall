@@ -11,6 +11,8 @@ from .types import DetectorHit, Severity
 
 MAX_MATCHES_PER_HIT = 10
 
+_SEVERITY_RANK: dict[Severity, int] = {"low": 0, "high": 1, "critical": 2}
+
 
 @dataclass(frozen=True)
 class _Builtin:
@@ -48,7 +50,35 @@ BUILTIN_PATTERNS: list[_Builtin] = [
     _Builtin("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "high"),
     _Builtin(
         "phone",
-        re.compile(r"\b(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b"),
+        # A leading `\b` cannot match *before* a `+` (space and plus are both non-word),
+        # so the engine re-anchors after the sign and emits `+[REDACTED:phone]` — a
+        # stranded plus in text the user reads. An explicit lookbehind instead lets
+        # the whole number including its `+` be the match. The trailing guard stays a
+        # permissive `\b`: a period-suffixed number must still be caught, because the
+        # generaliser declines those (its `(?![\w.])` blocks a trailing sentence dot)
+        # and this stage is the only thing standing behind it.
+        re.compile(r"(?<![\w.+])(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b"),
+        "high",
+    ),
+    # International numbers. The 3-3-4 pattern above is North-American in shape, so
+    # `+44 20 7946 0958` and `+33 1 42 68 53 00` slipped past it entirely — a PII
+    # leak in a product whose only promise is that this does not leave the machine.
+    # A literal `+` is a strong enough signal to allow looser grouping: erring
+    # toward redaction is the correct bias for a gate, and false positives only
+    # cost a placeholder in a brief the external model reads. Group sizes vary by
+    # country (1 to 4 digits), so they are bounded rather than fixed; the final
+    # group must still be 2-4 digits, which every real national number satisfies.
+    _Builtin(
+        "phone",
+        re.compile(r"(?<![\w+])\+\d{1,3}[\s.-]?(?:\(?\d{1,4}\)?[\s.-]?){1,4}\d{2,4}\b"),
+        "high",
+    ),
+    # Trunk-prefixed national format (`020 7946 0958`), which is how UK local
+    # numbers are normally written — no `+` in sight. Explicit separators are
+    # required so an unbroken 10-digit order or account number cannot match.
+    _Builtin(
+        "phone",
+        re.compile(r"(?<![\w.])0\d{1,4}[\s.-]\(?\d{3,4}\)?[\s.-]\d{3,4}\b"),
         "high",
     ),
     _Builtin("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "critical"),
@@ -98,6 +128,38 @@ def _collect(pattern: re.Pattern[str], text: str, *, luhn: bool = False) -> list
     return out
 
 
+def _merge_hits(hits: list[DetectorHit]) -> list[DetectorHit]:
+    """Collapse hits that share a label, and drop contained matches.
+
+    Several built-in patterns describe overlapping shapes of the same value — an
+    international number matches both the 3-3-4 rule and the looser country-code
+    rule, and a credit card can also read as a phone. Left alone the audit log
+    records the same secret twice, and the removal count overstates what was
+    actually stripped. A shorter match wholly inside a longer one is redundant:
+    `redact_text` replaces longest-first, so the short match is already gone by
+    the time it would be applied.
+    """
+    order: list[str] = []
+    merged: dict[str, DetectorHit] = {}
+    for h in hits:
+        existing = merged.get(h.label)
+        if existing is None:
+            merged[h.label] = DetectorHit(severity=h.severity, label=h.label, matches=list(h.matches))
+            order.append(h.label)
+            continue
+        # Keep the most severe classification if two patterns disagree.
+        if _SEVERITY_RANK[h.severity] > _SEVERITY_RANK[existing.severity]:
+            existing.severity = h.severity
+        existing.matches.extend(h.matches)
+
+    for label in order:
+        hit = merged[label]
+        uniq = list(dict.fromkeys(hit.matches))
+        kept = [m for m in uniq if not any(m != other and m in other for other in uniq)]
+        hit.matches = kept
+    return [merged[label] for label in order]
+
+
 def detect_critical_info(text: str, opts: DetectOptions | None = None) -> list[DetectorHit]:
     hits: list[DetectorHit] = []
     for p in BUILTIN_PATTERNS:
@@ -112,7 +174,7 @@ def detect_critical_info(text: str, opts: DetectOptions | None = None) -> list[D
                 hits.append(DetectorHit(severity=c.severity, label=c.label, matches=matches))
         except re.error:
             continue
-    return hits
+    return _merge_hits(hits)
 
 
 def redact_text(text: str, hits: list[DetectorHit]) -> str:
