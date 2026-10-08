@@ -6,9 +6,9 @@ import httpx
 import pytest
 import respx
 
-from alone_router.providers.local.base import GenerateOptions
-from alone_router.providers.local.ollama import DEFAULT_OLLAMA_BASE, OllamaProvider
-from alone_router.providers.local.remote_worker import RemoteWorkerProvider
+from outfall.providers.local.base import GenerateOptions
+from outfall.providers.local.ollama import DEFAULT_OLLAMA_BASE, OllamaProvider
+from outfall.providers.local.remote_worker import RemoteWorkerProvider
 
 from .helpers import FakeRemote
 

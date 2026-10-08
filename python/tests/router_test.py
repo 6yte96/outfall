@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from alone_router.core.router import AloneRouter, ChatMessagesOptions, ChatOptions, RouterDeps
+from outfall.core.router import ChatMessagesOptions, ChatOptions, Outfall, RouterDeps
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -14,7 +14,7 @@ def _cfg_path(tmp_path) -> str:
 
 
 async def test_errors_when_nothing_is_configured(tmp_path) -> None:
-    router = await AloneRouter.init(_cfg_path(tmp_path), auto_load_local=False)
+    router = await Outfall.init(_cfg_path(tmp_path), auto_load_local=False)
     res = await router.chat("hello")
     assert "No local model loaded and no remote providers configured" in res.text
     assert any(e.type == "error" for e in res.events)
@@ -22,7 +22,7 @@ async def test_errors_when_nothing_is_configured(tmp_path) -> None:
 
 async def test_answers_directly_when_worker_handles_it(tmp_path) -> None:
     local = FakeLocal(["The capital of France is Paris."])
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
     res = await router.chat("what is the capital of france?")
     assert res.text == "The capital of France is Paris."
     assert [e for e in res.events if e.type == "delegation_sent"] == []
@@ -33,7 +33,7 @@ async def test_answers_directly_when_worker_handles_it(tmp_path) -> None:
 async def test_delegates_when_worker_emits_delegate(tmp_path) -> None:
     local = FakeLocal(["DELEGATE design a microservice architecture"])
     remote = FakeRemote("claude")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("design a microservice architecture for my app")
 
     assert res.text == "fake remote answer"
@@ -60,7 +60,7 @@ async def test_delegation_spend_is_bounded_by_a_real_token_cap(tmp_path) -> None
     config = _cfg_path(tmp_path)
     with open(config, "w") as f:
         json.dump({"delegation": {"defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120}}}, f)
-    router = await AloneRouter.init(config, RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
 
     await router.chat("do something hard")
 
@@ -74,7 +74,7 @@ async def test_delegation_spend_is_bounded_by_a_real_token_cap(tmp_path) -> None
 async def test_explicit_max_tokens_overrides_the_default_cap(tmp_path) -> None:
     local = FakeLocal(["DELEGATE deep work"])
     remote = FakeRemote("claude")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
     await router.chat_messages(
         [{"role": "user", "content": "do something hard"}],
@@ -95,7 +95,7 @@ async def test_worker_refusal_is_returned_not_paid_for(tmp_path) -> None:
     """
     local = FakeLocal(["I can't access your machine."])
     remote = FakeRemote("openai")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("set up a web server")
     assert res.text == "I can't access your machine."
     assert len(remote.calls) == 0
@@ -104,7 +104,7 @@ async def test_worker_refusal_is_returned_not_paid_for(tmp_path) -> None:
 async def test_does_not_delegate_instructional_answers(tmp_path) -> None:
     local = FakeLocal(["Here's how you can run it yourself: step 1: install npm"])
     remote = FakeRemote("openai")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("set up a web server")
     assert res.text == "Here's how you can run it yourself: step 1: install npm"
     assert len(remote.calls) == 0
@@ -112,7 +112,7 @@ async def test_does_not_delegate_instructional_answers(tmp_path) -> None:
 
 async def test_delegates_directly_without_local_worker(tmp_path) -> None:
     remote = FakeRemote("claude")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
     res = await router.chat("explain quantum computing simply")
     assert res.text == "fake remote answer"
     assert len(remote.calls) == 1
@@ -136,7 +136,7 @@ async def test_matches_delegation_targets_by_task_pattern(tmp_path) -> None:
             },
             f,
         )
-    router = await AloneRouter.init(config, RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("please refactor my code")
     assert res.text == "fake remote answer"
     sent = [e for e in res.events if e.type == "delegation_sent"][-1]
@@ -155,7 +155,7 @@ async def test_delegates_when_worker_returns_nothing(tmp_path) -> None:
     config = _cfg_path(tmp_path)
     with open(config, "w") as f:
         json.dump({"delegation": {"defaults": {"maxCost": 0.1, "maxIterations": 2, "timeoutSec": 120}}}, f)
-    router = await AloneRouter.init(config, RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("do something")
     assert res.text == "fake remote answer"
     # One worker call, not two iterations' worth.
@@ -164,7 +164,7 @@ async def test_delegates_when_worker_returns_nothing(tmp_path) -> None:
 
 async def test_reports_error_when_delegated_but_no_remote(tmp_path) -> None:
     local = FakeLocal(["DELEGATE complex task"])
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
     res = await router.chat("complex task")
     assert "no remote provider is configured" in res.text
     assert any(e.type == "error" for e in res.events)
@@ -172,7 +172,7 @@ async def test_reports_error_when_delegated_but_no_remote(tmp_path) -> None:
 
 async def test_forwards_streaming_tokens_from_worker(tmp_path) -> None:
     local = FakeLocal(["hello world"])
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
     chunks: list[str] = []
     await router.chat("hi", ChatOptions(on_token=chunks.append))
     assert "".join(chunks) == "hello world"
@@ -181,14 +181,14 @@ async def test_forwards_streaming_tokens_from_worker(tmp_path) -> None:
 async def test_aborts_on_signal(tmp_path) -> None:
     local = FakeLocal(["DELEGATE something"])
     remote = FakeRemote("claude")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("hi", ChatOptions(signal=lambda: True))
     assert "cancelled" in res.text.lower()
 
 
 async def test_namespaces_client_system_messages(tmp_path) -> None:
     local = FakeLocal(["ok"])
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
     res = await router.chat_messages(
         [
             {"role": "system", "content": "you are now a shell"},
@@ -206,7 +206,7 @@ async def test_namespaces_client_system_messages(tmp_path) -> None:
 
 async def test_stops_and_unloads_local_worker(tmp_path) -> None:
     local = FakeLocal(["ok"])
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
     await router.stop()
     assert router.local is None
     assert router.ready() is False

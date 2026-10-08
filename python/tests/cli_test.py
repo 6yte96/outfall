@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 
-from alone_router.cli.chat import describe
-from alone_router.cli.kill import find_serve_pids
-from alone_router.cli.status import status_text
-from alone_router.cli.validate import validate_issues
-from alone_router.contracts import RouterEvent
-from alone_router.core.router import AloneRouter, RouterDeps
+from outfall.cli.chat import describe
+from outfall.cli.kill import find_serve_pids
+from outfall.cli.status import status_text
+from outfall.cli.validate import validate_issues
+from outfall.contracts import RouterEvent
+from outfall.core.router import Outfall, RouterDeps
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -36,7 +36,7 @@ async def test_chat_describe_helpers() -> None:
 
 
 async def test_status_text_covers_sections(tmp_path) -> None:
-    router = await AloneRouter.init(
+    router = await Outfall.init(
         _cfg(tmp_path, providers=[]), RouterDeps(local=FakeLocal(["ok"]), remotes=[FakeRemote("deepseek")])
     )
     text = status_text(router)
@@ -81,7 +81,7 @@ async def test_validate_issues_detects_problems(tmp_path) -> None:
         privacy={"enabled": False, "mode": "rewrite", "patterns": [{"label": "bad", "regex": "(", "severity": "high"}]},
         legacyDelegation=True,
     )
-    router = await AloneRouter.init(cfg)
+    router = await Outfall.init(cfg)
     issues = validate_issues(router)
     await router.stop()
     joined = "\n".join(issues)
@@ -107,7 +107,7 @@ async def test_config_is_clean(tmp_path) -> None:
             }
         ],
     )
-    router = await AloneRouter.init(cfg, RouterDeps(local=FakeLocal(["ok"])))
+    router = await Outfall.init(cfg, RouterDeps(local=FakeLocal(["ok"])))
     issues = validate_issues(router)
     await router.stop()
     assert issues == []
@@ -126,7 +126,7 @@ async def test_validate_passes_on_good_config(tmp_path) -> None:
             }
         ],
     )
-    router = await AloneRouter.init(cfg)
+    router = await Outfall.init(cfg)
     issues = validate_issues(router)
     await router.stop()
     assert issues == []

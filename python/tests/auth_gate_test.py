@@ -15,8 +15,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from alone_router.core.router import AloneRouter, RouterDeps
-from alone_router.gateway.gateway import PUBLIC_PATHS, LlmGateway
+from outfall.core.router import Outfall, RouterDeps
+from outfall.gateway.gateway import PUBLIC_PATHS, LlmGateway
 
 from .helpers import FakeLocal
 
@@ -32,7 +32,7 @@ def _cfg_path(tmp_path) -> str:
 
 
 async def _start(tmp_path, *, token: str | None = TOKEN):
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
     gw = LlmGateway(router, port=0, auth_token=token)
     await gw.start()
     return gw, router, gw.url
@@ -130,7 +130,7 @@ async def test_dashboard_html_is_public_but_its_data_is_not(tmp_path) -> None:
         async with httpx.AsyncClient() as client:
             html = await client.get(f"{base}/dashboard")
             assert html.status_code == 200
-            assert "alone-router" in html.text
+            assert "outfall" in html.text
             js = await client.get(f"{base}/dashboard/app.js")
             assert js.status_code == 200
             # The data it needs is not public.

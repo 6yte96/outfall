@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from alone_router.core.router import AloneRouter, RouterDeps
+from outfall.core.router import Outfall, RouterDeps
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -43,7 +43,7 @@ def _with_tools(tmp_path, tools: dict) -> str:
 
 async def test_router_has_no_tool_surface(tmp_path) -> None:
     """No registry, no executor, nothing to allow-list."""
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
     assert not hasattr(router, "tools")
     assert not hasattr(router, "_rebuild_tools")
     await router.stop()
@@ -51,7 +51,7 @@ async def test_router_has_no_tool_surface(tmp_path) -> None:
 
 async def test_legacy_tools_config_is_accepted_and_ignored(tmp_path) -> None:
     """An existing config with a `tools` block still loads."""
-    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=FakeLocal(["ok"])))
+    router = await Outfall.init(_with_tools(tmp_path, {}), RouterDeps(local=FakeLocal(["ok"])))
     res = await router.chat("hi")
     assert res.text == "ok"
     await router.stop()
@@ -65,7 +65,7 @@ async def test_tool_lines_in_worker_text_are_inert(tmp_path) -> None:
     writes, the router does not act on it.
     """
     local = FakeLocal(['TOOL file.write {"path":"owned.txt","content":"pwned"}'])
-    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
+    router = await Outfall.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
 
     res = await router.chat("write a greeting file")
 
@@ -77,7 +77,7 @@ async def test_tool_lines_in_worker_text_are_inert(tmp_path) -> None:
 async def test_worker_runs_exactly_one_turn(tmp_path) -> None:
     """The worker gets one turn regardless of what it emits."""
     local = FakeLocal(['TOOL file.list {"path":"."}', "second turn should never happen"])
-    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
+    router = await Outfall.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
 
     res = await router.chat("list my directory")
 
@@ -88,7 +88,7 @@ async def test_worker_runs_exactly_one_turn(tmp_path) -> None:
 
 async def test_answers_directly_without_a_tool_turn(tmp_path) -> None:
     local = FakeLocal(["plain answer"])
-    router = await AloneRouter.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
+    router = await Outfall.init(_with_tools(tmp_path, {}), RouterDeps(local=local))
 
     res = await router.chat("hi")
 
@@ -99,7 +99,7 @@ async def test_answers_directly_without_a_tool_turn(tmp_path) -> None:
 async def test_sanitizes_outbound_delegation_content(tmp_path) -> None:
     local = FakeLocal(["DELEGATE research needed"])
     remote = FakeRemote("claude")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
     res = await router.chat("analyze this contract: contact alice@corp.com")
 
@@ -125,7 +125,7 @@ async def test_critical_info_never_reaches_the_remote_on_delegation(tmp_path) ->
     """
     local = FakeLocal(["DELEGATE check my key"])
     remote = FakeRemote("claude")
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
     res = await router.chat("is my aws key AKIAIOSFODNN7EXAMPLE valid?")
 
@@ -143,7 +143,7 @@ async def test_skips_privacy_gate_in_legacy_mode(tmp_path) -> None:
     config = _cfg_path(tmp_path)
     with open(config, "w") as f:
         json.dump({"legacyDelegation": True}, f)
-    router = await AloneRouter.init(config, RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
 
     res = await router.chat("analyze this: contact alice@corp.com")
 

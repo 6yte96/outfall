@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import time
 
-from alone_router.core.router import AloneRouter, RouterDeps
-from alone_router.providers.remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
+from outfall.core.router import Outfall, RouterDeps
+from outfall.providers.remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
 
 
 class FlakyRemote(IRemoteProvider):
@@ -42,7 +42,7 @@ def _cfg_path(tmp_path) -> str:
 async def test_fails_over_to_target_fallback_on_error(tmp_path) -> None:
     primary = FlakyRemote("primary", 1)
     backup = FlakyRemote("backup", 0)
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(remotes=[primary, backup]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(remotes=[primary, backup]))
     router.config.delegation = {
         "targets": [
             {
@@ -67,7 +67,7 @@ async def test_falls_to_global_fallback_chain(tmp_path) -> None:
     a = FlakyRemote("tier-a", 1)
     b = FlakyRemote("tier-b", 1)
     c = FlakyRemote("tier-c", 0)
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(remotes=[a, b, c]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(remotes=[a, b, c]))
     router.config.delegation = {
         "targets": [{"taskPattern": "code review", "provider": "tier-a", "model": "a"}],
         "fallback": [{"provider": "tier-b", "model": "b"}, {"provider": "tier-c", "model": "c"}],
@@ -85,7 +85,7 @@ async def test_falls_to_global_fallback_chain(tmp_path) -> None:
 
 async def test_skips_quota_exhausted_providers(tmp_path) -> None:
     remote = FlakyRemote("quota-provider", 0)
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
     router.quota.set_quotas({"quota-provider": {"window": "daily", "tokenLimit": 100}})
     router.quota.record("quota-provider", 100)
 
@@ -98,7 +98,7 @@ async def test_skips_quota_exhausted_providers(tmp_path) -> None:
 
 async def test_records_remote_usage_against_quotas_on_success(tmp_path) -> None:
     remote = FlakyRemote("metered", 0)
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
     router.quota.set_quotas({"metered": {"window": "daily", "tokenLimit": 1000}})
     router.config.delegation = {
         "targets": [],
@@ -129,7 +129,7 @@ async def test_delegation_timeout_failure(tmp_path) -> None:
             return ProviderCallResult(content="never")
 
     remote = HangingRemote()
-    router = await AloneRouter.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
     router.config.delegation = {
         "targets": [],
         "fallback": [{"provider": "hang", "model": "h"}],

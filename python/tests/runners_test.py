@@ -13,12 +13,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from alone_router.core.router import AloneRouter
-from alone_router.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe
-from alone_router.core.runners.llamacpp import LlamaCppRunner
-from alone_router.core.runners.manager import RunnerManager
-from alone_router.core.runners.ollama import OllamaRunner
-from alone_router.gateway.gateway import LlmGateway
+from outfall.core.router import Outfall
+from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe
+from outfall.core.runners.llamacpp import LlamaCppRunner
+from outfall.core.runners.manager import RunnerManager
+from outfall.core.runners.ollama import OllamaRunner
+from outfall.gateway.gateway import LlmGateway
 
 # ---------------------------------------------------------------------------
 # Hardware probe
@@ -368,7 +368,7 @@ def test_worker_alive_probes_openai_endpoint(tmp_path) -> None:  # noqa: ANN001
 # ---------------------------------------------------------------------------
 
 
-async def _router(tmp_path) -> AloneRouter:  # noqa: ANN001
+async def _router(tmp_path) -> Outfall:  # noqa: ANN001
     cfg = {
         "knowledge": {"dir": str(tmp_path / "k"), "topK": 3, "maxNotes": 10, "stalenessDays": 30},
         "privacy": {"enabled": True, "mode": "rewrite", "blockOnCritical": True},
@@ -376,7 +376,7 @@ async def _router(tmp_path) -> AloneRouter:  # noqa: ANN001
     p = str(tmp_path / "config.json")
     with open(p, "w") as f:
         json.dump(cfg, f)
-    return await AloneRouter.init(p)
+    return await Outfall.init(p)
 
 
 def _snapshot() -> dict:

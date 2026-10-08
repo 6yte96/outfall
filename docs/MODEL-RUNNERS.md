@@ -17,10 +17,10 @@ changes: the panel just points `config.local` at whichever runner is live.
 
 | var                          | default                          |
 |------------------------------|----------------------------------|
-| `ALONE_ROUTER_OLLAMA_URL`    | `http://127.0.0.1:11434`         |
-| `ALONE_ROUTER_MODELS_DIR`    | `~/.alone-router/models`         |
-| `ALONE_ROUTER_LLAMACPP_BIN`  | `llama-server` via PATH          |
-| `ALONE_ROUTER_UNSLOTH_PYTHON`| `python3`                        |
+| `OUTFALL_OLLAMA_URL`    | `http://127.0.0.1:11434`         |
+| `OUTFALL_MODELS_DIR`    | `~/.outfall/models`         |
+| `OUTFALL_LLAMACPP_BIN`  | `llama-server` via PATH          |
+| `OUTFALL_UNSLOTH_PYTHON`| `python3`                        |
 
 ## Smart launch
 
@@ -63,7 +63,7 @@ HTML/CSS/JS, no build step). Layout:
 - **footer** — task progress bars, hardware probe, read-only badge
 
 The old React dashboard stays buildable in `dashboard/` but is no longer
-served; set `ALONE_ROUTER_DASHBOARD_DIR` to a directory to override `site/`.
+served; set `OUTFALL_DASHBOARD_DIR` to a directory to override `site/`.
 
 ## Verified end-to-end (dev machine, CPU only)
 

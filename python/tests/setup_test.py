@@ -11,9 +11,9 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from alone_router.core.runners.llamacpp import LlamaCppRunner
-from alone_router.core.runners.setup import GGFUF_CATALOG, OLLAMA_CATALOG, UNSLOTH_CATALOG, SetupManager
-from alone_router.gateway.gateway import LlmGateway
+from outfall.core.runners.llamacpp import LlamaCppRunner
+from outfall.core.runners.setup import GGFUF_CATALOG, OLLAMA_CATALOG, UNSLOTH_CATALOG, SetupManager
+from outfall.gateway.gateway import LlmGateway
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -235,7 +235,7 @@ def test_catalogs_are_well_formed() -> None:  # noqa: ANN001
 
 
 async def _router(tmp_path):  # noqa: ANN001
-    from alone_router.core.router import AloneRouter
+    from outfall.core.router import Outfall
 
     cfg = {
         "knowledge": {"dir": str(tmp_path / "k"), "topK": 3, "maxNotes": 10, "stalenessDays": 30},
@@ -244,7 +244,7 @@ async def _router(tmp_path):  # noqa: ANN001
     p = str(tmp_path / "config.json")
     with open(p, "w") as f:
         json.dump(cfg, f)
-    return await AloneRouter.init(p)
+    return await Outfall.init(p)
 
 
 def _gw(tmp_path, **kw) -> LlmGateway:  # noqa: ANN001

@@ -7,14 +7,14 @@ import re
 
 import httpx
 
-from alone_router.core.router import AloneRouter, RouterDeps
-from alone_router.gateway.gateway import LlmGateway
+from outfall.core.router import Outfall, RouterDeps
+from outfall.gateway.gateway import LlmGateway
 
 from .helpers import FakeLocal, FakeRemote
 
 
 async def _start(tmp_path, *, local=None, remotes=None, auth_token=None):
-    router = await AloneRouter.init(str(tmp_path / "config.json"), RouterDeps(local=local, remotes=remotes or []))
+    router = await Outfall.init(str(tmp_path / "config.json"), RouterDeps(local=local, remotes=remotes or []))
     gw = LlmGateway(router, port=0, auth_token=auth_token)
     port = await gw.start()
     base = f"http://127.0.0.1:{port}"

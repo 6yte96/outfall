@@ -13,16 +13,16 @@ import httpx
 import pytest
 import respx
 
-from alone_router.contracts import ProviderConfig
-from alone_router.providers.health import (
+from outfall.contracts import ProviderConfig
+from outfall.providers.health import (
     AUTH_BACKOFF_SECONDS,
     BACKOFF_BASE_SECONDS,
     AccountHealth,
     PoolHealth,
     classify_error,
 )
-from alone_router.providers.registry import RemoteProviderRegistry
-from alone_router.providers.remote.openai_compat import DEFAULT_OPENAI_BASE as OPENAI_BASE
+from outfall.providers.registry import RemoteProviderRegistry
+from outfall.providers.remote.openai_compat import DEFAULT_OPENAI_BASE as OPENAI_BASE
 
 
 def _status_error(code: int, retry_after: str | None = None) -> httpx.HTTPStatusError:
@@ -264,7 +264,7 @@ async def test_health_summary_exposes_every_provider() -> None:
 @respx.mock
 async def test_a_raw_provider_still_works() -> None:
     """Pools built from a bare provider get a synthetic health record."""
-    from alone_router.providers.remote.base import ProviderCallResult
+    from outfall.providers.remote.base import ProviderCallResult
 
     class P:
         type = "openai-compat"

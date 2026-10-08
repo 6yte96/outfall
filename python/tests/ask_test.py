@@ -7,12 +7,12 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 
-from alone_router.cli.chat import _ask_args, describe
-from alone_router.cli.validate import validate_issues
-from alone_router.contracts import RouterEvent
-from alone_router.core.decision import canonical_envelope, parse_ask
-from alone_router.core.knowledge import KnowledgeStore, signature_for
-from alone_router.core.router import AloneRouter, ChatMessagesOptions, RouterDeps
+from outfall.cli.chat import _ask_args, describe
+from outfall.cli.validate import validate_issues
+from outfall.contracts import RouterEvent
+from outfall.core.decision import canonical_envelope, parse_ask
+from outfall.core.knowledge import KnowledgeStore, signature_for
+from outfall.core.router import ChatMessagesOptions, Outfall, RouterDeps
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -156,7 +156,7 @@ async def test_worker_no_longer_auto_asks(tmp_path) -> None:
     """
     local = FakeLocal([ASK_LINE])
     remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
-    router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
     result = await router.chat("what's the weather in berlin?")
     await router.stop()
 
@@ -169,7 +169,7 @@ async def test_user_ask_round_trip_writes_knowledge(tmp_path) -> None:
     """The surviving teacher path: envelope, privacy, audit, knowledge note."""
     local = FakeLocal(["worker would answer this but must not"])
     remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
-    router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
     result = await router.chat_messages(
         [{"role": "user", "content": "find weather in berlin"}],
         ChatMessagesOptions(target={"mode": "ask"}),
@@ -194,7 +194,7 @@ async def test_user_ask_round_trip_writes_knowledge(tmp_path) -> None:
 async def test_second_user_ask_served_from_knowledge(tmp_path) -> None:
     local = FakeLocal(["never"])
     remote = FakeRemote("deepseek", result="some instruction")
-    router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
     first = await router.chat_messages(
         [{"role": "user", "content": "find weather in berlin"}],
         ChatMessagesOptions(target={"mode": "ask"}),
@@ -217,7 +217,7 @@ async def test_user_ask_without_teacher_is_rejected(tmp_path) -> None:
     """No teacher configured → the ask is rejected, not silently faked."""
     local = FakeLocal(["never"])
     remote = FakeRemote("deepseek", result="nope")
-    router = await AloneRouter.init(
+    router = await Outfall.init(
         _cfg(
             tmp_path,
             providers=[
@@ -250,7 +250,7 @@ async def test_user_ask_without_teacher_is_rejected(tmp_path) -> None:
 async def test_user_ask_goes_to_teacher(tmp_path) -> None:
     local = FakeLocal(["worker would answer this but must not"])
     remote = FakeRemote("deepseek", result="use TOOL web_search with the city name")
-    router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
     result = await router.chat_messages(
         [{"role": "user", "content": "how do i find weather?"}],
         ChatMessagesOptions(target={"mode": "ask"}),
@@ -265,7 +265,7 @@ async def test_user_ask_goes_to_teacher(tmp_path) -> None:
 async def test_user_ask_force_hits_teacher_despite_knowledge(tmp_path) -> None:
     local = FakeLocal(["never"])
     remote = FakeRemote("deepseek", result="instruction v2")
-    router = await AloneRouter.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
     await router.chat_messages(
         [{"role": "user", "content": "how do i find weather?"}],
         ChatMessagesOptions(target={"mode": "ask"}),
@@ -318,7 +318,7 @@ async def test_validate_issues_teacher(tmp_path) -> None:
             "maxAsksPerTask": 2,
         },
     )
-    router = await AloneRouter.init(cfg)
+    router = await Outfall.init(cfg)
     issues = validate_issues(router)
     await router.stop()
     joined = "\n".join(issues)
@@ -327,7 +327,7 @@ async def test_validate_issues_teacher(tmp_path) -> None:
 
 
 async def test_validate_issues_teacher_empty(tmp_path) -> None:
-    router = await AloneRouter.init(_cfg(tmp_path, teacher={"targets": [], "maxAsksPerTask": 2}))
+    router = await Outfall.init(_cfg(tmp_path, teacher={"targets": [], "maxAsksPerTask": 2}))
     issues = validate_issues(router)
     await router.stop()
     assert "teacher configured but has no targets" in "\n".join(issues)
@@ -347,7 +347,7 @@ async def test_ask_writes_audit_entry(tmp_path) -> None:
     )
     local = FakeLocal(["never"])
     remote = FakeRemote("deepseek", result="instruction")
-    router = await AloneRouter.init(cfg, RouterDeps(local=local, remotes=[remote]))
+    router = await Outfall.init(cfg, RouterDeps(local=local, remotes=[remote]))
     await router.chat_messages(
         [{"role": "user", "content": "task"}],
         ChatMessagesOptions(target={"mode": "ask"}),

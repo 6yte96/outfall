@@ -1,0 +1,54 @@
+{
+  "$schema": "./outfall.config.schema.json",
+  "local": {
+    "provider": "ollama",
+    "modelPath": "qwen2.5:3b",
+    "nCtx": 8192,
+    "nGpuLayers": -1,
+    "baseUrl": "http://localhost:11434"
+  },
+  "providers": [
+    {
+      "type": "openai-compat",
+      "name": "deepseek",
+      "apiKey": "sk-REPLACE_ME",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "models": ["deepseek-chat"],
+      "defaultModel": "deepseek-chat",
+      "pricing": { "inputPerMtok": 0.27, "outputPerMtok": 1.1 },
+      "enabled": true
+    },
+    {
+      "type": "anthropic",
+      "name": "claude",
+      "apiKey": "sk-ant-REPLACE_ME",
+      "models": ["claude-sonnet-4-20250514"],
+      "defaultModel": "claude-sonnet-4-20250514",
+      "pricing": { "inputPerMtok": 3.0, "outputPerMtok": 15.0 },
+      "enabled": false
+    }
+  ],
+  "delegation": {
+    "targets": [
+      {
+        "taskPattern": "refactor|architecture|design",
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "maxCost": 0.1,
+        "maxIterations": 3,
+        "fallback": [{ "provider": "claude", "model": "claude-sonnet-4-20250514" }]
+      }
+    ],
+    "fallback": [{ "provider": "deepseek", "model": "deepseek-chat" }],
+    "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }
+  },
+  "privacy": {
+    "enabled": true,
+    "mode": "redact",
+    "blockOnCritical": true,
+    "auditLogPath": "~/.outfall/audit.jsonl"
+  },
+  "legacyDelegation": false,
+  "style": { "worker": "none", "remote": "none" },
+  "requestLog": { "enabled": false, "path": "~/.outfall/requests.jsonl" }
+}

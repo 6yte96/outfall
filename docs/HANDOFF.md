@@ -1,4 +1,4 @@
-# Development Handoff — alone-router
+# Development Handoff — outfall
 
 Status as of **2026-10-03**. Written for an agent (or human) picking this up cold.
 Read this first, then `AGENTS.md` for the module map.
@@ -41,7 +41,7 @@ Surfaces: OpenAI-compatible `/v1/chat/completions`, Anthropic-compatible
 ## 2. Repository layout (post-cleanup)
 
 ```
-python/src/alone_router/     ← the ENTIRE implementation
+python/src/outfall/     ← the ENTIRE implementation
   core/router.py             ← worker-first routing, single-turn worker. Start here.
   core/decision.py           ← pure DELEGATE/ASK parsing, no I/O
   core/config.py             ← config discovery, merge, validation
@@ -111,7 +111,7 @@ Also fixed:
 
 ### 3.3 `5ca6250` — Phase A: fail loudly (three silent-failure classes)
 
-1. **The test suite was not hermetic.** `AloneRouter.init()` built a *real* local
+1. **The test suite was not hermetic.** `Outfall.init()` built a *real* local
    provider whenever `RouterDeps` was passed without one, so the whole suite
    depended on whether an Ollama daemon happened to be running.
    With a live daemon: **160s and 44 failures**. With it down: 10s, green.
@@ -164,7 +164,7 @@ harness it was measuring — see §7b. It A/B'd prompt wording while the real de
 was a missing chat template and an unbounded stop, so its matrix recorded transport
 noise, not prompt quality. The recorded results below are void.
 
-The surviving piece is `AloneRouter.worker_prompt_override` +
+The surviving piece is `Outfall.worker_prompt_override` +
 `default_worker_prompt()` — a runtime seam for swapping the worker prompt, worth
 keeping as a testing hook.
 
@@ -212,25 +212,25 @@ local NVIDIA card) rather than here. The harness is already endpoint-agnostic.
 
 ## 7. Current config on this machine
 
-`alone-router.config.json` is **gitignored** (contains real keys). Fixed during
+`outfall.config.json` is **gitignored** (contains real keys). Fixed during
 Phase A:
 
 ```json
 "local": { "provider": "ollama", "modelPath": "qwen2.5:3b",
            "nCtx": 8192, "nGpuLayers": -1 }
-"tools": { "allowList": [], "cwd": "/home/byte96/byte-base/alone-router" }
+"tools": { "allowList": [], "cwd": "/home/byte96/byte-base/outfall" }
 ```
 
 - `tools.allowList` is **empty** — the worker runs without tools today. Enabling
   `file.read`/`file.list` triggers §4.
 - `providers` is empty — no remote is configured, so any delegation ends with
   "Task was delegated but no remote provider is configured."
-- `cwd` points at a **stale path** (`/home/byte96/byte-base/alone-router`, pre-move).
+- `cwd` points at a **stale path** (`/home/byte96/byte-base/outfall`, pre-move).
   Fix to the repo root if tools are enabled.
 
 Verified working:
 ```
-$ alone-router chat "What is the capital of France?"
+$ outfall chat "What is the capital of France?"
 Paris                                  # single worker turn
 ```
 
@@ -256,7 +256,7 @@ this repo no longer parses tool calls out of model prose.
 
 **The tool surface is deleted entirely.** Not just the protocol — the whole thing:
 
-- `python/src/alone_router/tools/` — **removed** (965 lines): `registry.py`
+- `python/src/outfall/tools/` — **removed** (965 lines): `registry.py`
   (the allow-list), `file.py`, `search.py`, `git.py`, `shell.py`, `web.py`,
   `compress.py`, `util.py`, `types.py`.
 - `ToolsConfig`, `ShellConfig`, `WebConfig`, `CompressionConfig` deleted from
@@ -473,7 +473,7 @@ credential patterns.
 - `uv run <script>` failed silently until `uv sync --reinstall` — the venv was moved
   and every console-script shebang pointed at the old path. `uv sync` audits rather
   than revalidating shebangs, so it does **not** repair this. Symptom was a
-  misleading `ModuleNotFoundError: alone_router` during collection.
+  misleading `ModuleNotFoundError: outfall` during collection.
 - `/tmp` is periodically cleaned on this box — keep scratch outside it.
 - Any script embedding `<|im_end|>` **will have that token stripped** from tool
   output. To inspect such literals, base64-encode and decode, or build with

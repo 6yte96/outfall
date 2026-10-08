@@ -42,7 +42,7 @@ from .seeds import ALL, Seed
 # ---------------------------------------------------------------------------
 
 SYSTEM = (
-    "You are the local worker inside Alone Router, running on the user's own machine.\n"
+    "You are the local worker inside Outfall, running on the user's own machine.\n"
     "\n"
     "You work with their real files, their real paths, and their real project. When you\n"
     "answer something yourself, use those exact names — that is the point of you being\n"

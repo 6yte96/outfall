@@ -6,8 +6,8 @@ import json
 import time
 from datetime import UTC
 
-from alone_router.contracts import ProviderQuota
-from alone_router.core.quota import QuotaTracker
+from outfall.contracts import ProviderQuota
+from outfall.core.quota import QuotaTracker
 
 
 def _q(**kw) -> ProviderQuota:

@@ -136,7 +136,7 @@ Extend the existing audit log with `kind: "ask"` entries:
 
 ## 7. Knowledge directory
 
-Location: `~/.alone-router/knowledge/` (config-overridable). One JSON file per
+Location: `~/.outfall/knowledge/` (config-overridable). One JSON file per
 note, `{signature}.json`:
 
 ```jsonc

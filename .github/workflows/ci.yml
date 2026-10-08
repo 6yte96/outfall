@@ -48,5 +48,5 @@ jobs:
         run: uv build
       - name: Check the wheel installs and imports
         run: |
-          uv run --isolated --with dist/alone_router-*.whl -- python -c \
-            "import alone_router; print('import ok', alone_router.__version__)"
+          uv run --isolated --with dist/outfall-*.whl -- python -c \
+            "import outfall; print('import ok', outfall.__version__)"

@@ -2,7 +2,7 @@
 
 import pytest
 
-from alone_router.core.decision import (
+from outfall.core.decision import (
     extract_delegate_reason,
     has_delegate_signal,
     is_refusal_or_instruction,

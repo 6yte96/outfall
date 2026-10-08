@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pytest
 
-from alone_router.privacy.generalise import (
+from outfall.privacy.generalise import (
     generalise,
     generalise_text,
     needs_generalisation,

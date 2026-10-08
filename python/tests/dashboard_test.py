@@ -6,8 +6,8 @@ import json
 
 import httpx
 
-from alone_router.core.router import AloneRouter, RouterDeps
-from alone_router.gateway.gateway import LlmGateway
+from outfall.core.router import Outfall, RouterDeps
+from outfall.gateway.gateway import LlmGateway
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -25,7 +25,7 @@ def _cfg_path(tmp_path, extra: dict | None = None) -> str:
 
 async def _start(tmp_path, *, cfg=None, local=None, remotes=None, auth_token=None):
     path = cfg or _cfg_path(tmp_path)
-    router = await AloneRouter.init(path, RouterDeps(local=local, remotes=remotes or []))
+    router = await Outfall.init(path, RouterDeps(local=local, remotes=remotes or []))
     gw = LlmGateway(router, port=0, auth_token=auth_token)
     port = await gw.start()
     return gw, router, f"http://127.0.0.1:{port}"
@@ -39,7 +39,7 @@ async def test_serves_the_dashboard_page(tmp_path) -> None:
         assert res.status_code == 200
         assert "text/html" in res.headers.get("content-type", "")
         html = res.text
-        assert "alone-router" in html
+        assert "outfall" in html
         assert "command center" in html
         assert "app.js" in html
         assert "runner-cards" in html
@@ -194,7 +194,7 @@ async def test_passes_harmless_changes_without_confirmation(tmp_path) -> None:
 
 async def test_rejects_config_writes_in_read_only_mode(tmp_path) -> None:
     path = _cfg_path(tmp_path)
-    router = await AloneRouter.init(path, RouterDeps(local=FakeLocal(["x"])))
+    router = await Outfall.init(path, RouterDeps(local=FakeLocal(["x"])))
     gw = LlmGateway(router, port=0, read_only=True)
     port = await gw.start()
     base = f"http://127.0.0.1:{port}"

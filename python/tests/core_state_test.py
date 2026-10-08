@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-from alone_router.core.cost import CallRecord, CostTracker
-from alone_router.core.request_log import RequestLog, RequestLogEntry
+from outfall.core.cost import CallRecord, CostTracker
+from outfall.core.request_log import RequestLog, RequestLogEntry
 
 
 def test_cost_summary_breakdown() -> None:

@@ -14,9 +14,9 @@ import json
 
 import httpx
 
-from alone_router.core.runners.hardware import HardwareProbe, advise, estimate_cpu_tps
-from alone_router.providers.local.base import GenerateOptions
-from alone_router.providers.local.ollama import OllamaProvider
+from outfall.core.runners.hardware import HardwareProbe, advise, estimate_cpu_tps
+from outfall.providers.local.base import GenerateOptions
+from outfall.providers.local.ollama import OllamaProvider
 
 # ---------------------------------------------------------------------------
 # 5. num_ctx reaches the ollama runtime
@@ -140,7 +140,7 @@ def test_delegate_signal_is_case_insensitive():
     "Delegate: I need to contact someone…", the uppercase-only regexes missed it,
     and the control syntax leaked to the user as prose instead of routing.
     """
-    from alone_router.core.decision import (
+    from outfall.core.decision import (
         extract_delegate_reason,
         has_delegate_signal,
         strip_control_tokens,
@@ -164,7 +164,7 @@ def test_delegate_signal_is_case_insensitive():
 
 
 def test_bare_delegate_is_a_signal():
-    from alone_router.core.decision import has_delegate_signal
+    from outfall.core.decision import has_delegate_signal
 
     assert has_delegate_signal("DELEGATE")
     assert has_delegate_signal("DELEGATE:")
@@ -172,33 +172,33 @@ def test_bare_delegate_is_a_signal():
 
 
 def test_bare_delegate_is_stripped():
-    from alone_router.core.decision import strip_control_tokens
+    from outfall.core.decision import strip_control_tokens
 
     assert strip_control_tokens("DELEGATE") == ""
     assert strip_control_tokens("DELEGATE:") == ""
 
 
 def test_bare_delegate_gets_a_default_reason():
-    from alone_router.core.decision import extract_delegate_reason
+    from outfall.core.decision import extract_delegate_reason
 
     assert "without a reason" in extract_delegate_reason("DELEGATE")
 
 
 def test_json_wrapped_reason_is_unwrapped():
-    from alone_router.core.decision import extract_delegate_reason
+    from outfall.core.decision import extract_delegate_reason
 
     got = extract_delegate_reason('DELEGATE {"reason": "needs a schema review"}')
     assert got == "needs a schema review"
 
 
 def test_plain_reason_is_untouched():
-    from alone_router.core.decision import extract_delegate_reason
+    from outfall.core.decision import extract_delegate_reason
 
     assert extract_delegate_reason("DELEGATE too complex") == "too complex"
 
 
 def test_ordinary_answer_is_not_a_delegate_signal():
-    from alone_router.core.decision import has_delegate_signal
+    from outfall.core.decision import has_delegate_signal
 
     assert not has_delegate_signal("The answer is Paris.")
     assert not has_delegate_signal("Use DELEGATE when you are stuck.")
@@ -237,10 +237,10 @@ def test_explicit_deps_never_load_a_real_worker(tmp_path):
     """
     import asyncio
 
-    from alone_router.core.router import AloneRouter, RouterDeps
+    from outfall.core.router import Outfall, RouterDeps
 
     async def run() -> None:
-        router = await AloneRouter.init(_cfg(tmp_path), RouterDeps())
+        router = await Outfall.init(_cfg(tmp_path), RouterDeps())
         assert router.local is None
         await router.stop()
 
@@ -250,10 +250,10 @@ def test_explicit_deps_never_load_a_real_worker(tmp_path):
 def test_auto_load_local_false_skips_the_worker(tmp_path):
     import asyncio
 
-    from alone_router.core.router import AloneRouter
+    from outfall.core.router import Outfall
 
     async def run() -> None:
-        router = await AloneRouter.init(_cfg(tmp_path), auto_load_local=False)
+        router = await Outfall.init(_cfg(tmp_path), auto_load_local=False)
         assert router.local is None
         await router.stop()
 
@@ -263,8 +263,8 @@ def test_auto_load_local_false_skips_the_worker(tmp_path):
 def test_auto_load_local_defaults_true_without_deps(tmp_path, monkeypatch):
     import asyncio
 
-    from alone_router.core import router as router_mod
-    from alone_router.core.router import AloneRouter
+    from outfall.core import router as router_mod
+    from outfall.core.router import Outfall
     from tests.helpers import FakeLocal
 
     sentinel = FakeLocal(["built"])
@@ -272,10 +272,10 @@ def test_auto_load_local_defaults_true_without_deps(tmp_path, monkeypatch):
     async def fake_build(_cfg):
         return sentinel
 
-    monkeypatch.setattr(AloneRouter, "_build_local", staticmethod(fake_build))
+    monkeypatch.setattr(Outfall, "_build_local", staticmethod(fake_build))
 
     async def run() -> None:
-        router = await AloneRouter.init(_cfg(tmp_path))
+        router = await Outfall.init(_cfg(tmp_path))
         assert router.local is sentinel
         await router.stop()
 

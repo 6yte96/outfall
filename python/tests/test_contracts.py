@@ -7,14 +7,14 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from alone_router.contracts import (
+from outfall.contracts import (
     Delegation,
     DelegationConfig,
     DelegationResult,
     RouterConfig,
     RouterEvent,
 )
-from alone_router.protocol import create_event
+from outfall.protocol import create_event
 
 EXAMPLE_JSON = """{
   "local": {
@@ -54,11 +54,11 @@ EXAMPLE_JSON = """{
     "enabled": true,
     "mode": "rewrite",
     "blockOnCritical": true,
-    "auditLogPath": "/var/log/alone-router/audit.jsonl"
+    "auditLogPath": "/var/log/outfall/audit.jsonl"
   },
   "legacyDelegation": false,
   "style": { "worker": "none", "remote": "none" },
-  "requestLog": { "enabled": false, "path": "~/.alone-router/requests.jsonl" }
+  "requestLog": { "enabled": false, "path": "~/.outfall/requests.jsonl" }
 }
 """
 
@@ -95,7 +95,7 @@ def test_config_json_parses_byte_compatible() -> None:
     assert cfg.style is not None
     assert cfg.style.worker == "none"
     assert cfg.request_log is not None
-    assert cfg.request_log.path == "~/.alone-router/requests.jsonl"
+    assert cfg.request_log.path == "~/.outfall/requests.jsonl"
 
 
 def test_config_serializes_with_camel_case_keys() -> None:

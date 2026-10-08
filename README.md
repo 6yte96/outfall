@@ -1,4 +1,4 @@
-# alone-router
+# outfall
 
 > **Beta** — the core loop, gateway, CLI and dashboard are functional and tested; the delegation
 > contract and privacy gate are stabilizing. Expect minor breaking changes before 1.0.
@@ -67,7 +67,7 @@ uv sync                      # or: pip install -e ".[dev]"
 uv run pytest                # 345 tests, no network needed
 ```
 
-Copy `alone-router.config.example.json` to `alone-router.config.json` and fill in
+Copy `outfall.config.example.json` to `outfall.config.json` and fill in
 your providers, or point the router at any of the other config locations.
 
 ## License
@@ -83,25 +83,25 @@ uv run mypy src          # strict
 ```
 
 There is no build step and no bundler. The dashboard is a plain vanilla-JS/HTML/CSS
-SPA committed as static assets under `python/src/alone_router/gateway/site/` and
+SPA committed as static assets under `python/src/outfall/gateway/site/` and
 served directly by the gateway. Edit it in place and reload the browser.
 
 Dependencies are kept minimal: `fastapi` + `uvicorn` + `httpx` + `pydantic` +
 `typer` + `anyio`. Ollama needs no install at all; `llama.cpp` models are managed
-by the dashboard control plane or `alone-router setup`.
+by the dashboard control plane or `outfall setup`.
 
 ## Use
 
 ```python
 import asyncio
 
-from alone_router.core.config import ConfigManager
-from alone_router.core.router import AloneRouter
+from outfall.core.config import ConfigManager
+from outfall.core.router import Outfall
 
 
 async def main() -> None:
     config = await ConfigManager.load()
-    router = AloneRouter(config)
+    router = Outfall(config)
 
     res = await router.chat("what is the capital of france?")
     print(res.text)   # worker answers directly: "Paris."
@@ -116,7 +116,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-### Configuration (`alone-router.config.json`, `~/.alone-router/config.json`, `.alone-routerrc`)
+### Configuration (`outfall.config.json`, `~/.outfall/config.json`, `.outfallrc`)
 
 ```jsonc
 {
@@ -170,16 +170,16 @@ asyncio.run(main())
     "patterns": [                    // extra enterprise patterns
       { "label": "codename", "regex": "project-blackrock", "severity": "critical" }
     ],
-    "auditLogPath": "/var/log/alone-router/audit.jsonl"
+    "auditLogPath": "/var/log/outfall/audit.jsonl"
   },
   "legacyDelegation": false,         // true = old behavior: send raw conversation, no privacy gate
   "style": {                         // output-token savers (caveman / terse prompt directives)
     "worker": "none",                // "none" | "caveman" | "terse"
     "remote": "none"
   },
-  "requestLog": {                    // JSONL usage log → `alone-router usage`
+  "requestLog": {                    // JSONL usage log → `outfall usage`
     "enabled": false,
-    "path": "~/.alone-router/requests.jsonl"
+    "path": "~/.outfall/requests.jsonl"
   }
 }
 ```
@@ -206,12 +206,12 @@ real money).
   on error.
 - **Style modes** — `caveman` / `terse` prompt directives for the worker and/or remote
   (output-token savers).
-- **Usage analytics** — optional JSONL request log; `alone-router usage` prints totals,
+- **Usage analytics** — optional JSONL request log; `outfall usage` prints totals,
   per-provider spend, failures, and a 14-day trend.
 
 ## Gateway — OpenAI + Anthropic compatible endpoints
 
-`AloneRouter` can be exposed as a drop-in server for existing OpenAI and Anthropic SDKs/clients.
+`Outfall` can be exposed as a drop-in server for existing OpenAI and Anthropic SDKs/clients.
 The gateway is built on **FastAPI**; the SSE streaming handlers are async generators that write
 directly to the raw response, so live output is untouched by framework overhead.
 
@@ -223,13 +223,13 @@ directly to the raw response, so live output is untouched by framework overhead.
 | `GET /health` | — | liveness |
 
 ```bash
-uv run alone-router serve --port 8787 --api-key sk-local   # http://127.0.0.1:8787
+uv run outfall serve --port 8787 --api-key sk-local   # http://127.0.0.1:8787
 ```
 
 ```ts
-import { AloneRouter, LlmGateway } from "alone-router"
+import { Outfall, LlmGateway } from "outfall"
 
-const router = await AloneRouter.init()
+const router = await Outfall.init()
 const gateway = new LlmGateway(router, { port: 8787, authToken: process.env.API_KEY })
 const port = await gateway.start()
 ```
@@ -271,37 +271,37 @@ leaks to the client).
 ## Demo
 
 ```bash
-uv run alone-router chat "write a haiku about routers"
-uv run alone-router chat "build me a full blog platform"
-uv run alone-router serve --port 8787 --api-key sk-local   # then point OpenAI/Anthropic clients at it
+uv run outfall chat "write a haiku about routers"
+uv run outfall chat "build me a full blog platform"
+uv run outfall serve --port 8787 --api-key sk-local   # then point OpenAI/Anthropic clients at it
 ```
 
 ## CLI
 
-Installed as `alone-router` (or `uv run alone-router` from `python/` in this repo):
+Installed as `outfall` (or `uv run outfall` from `python/` in this repo):
 
 ```bash
-alone-router chat "write a haiku about routers"   # one-shot, or no arg for an interactive REPL
-alone-router status                                # worker / remotes / privacy / quotas / cost
-alone-router audit --limit 20 --outcome blocked    # tail the privacy audit log
-alone-router config --json                         # merged config, secrets redacted, validated
-alone-router usage                                 # usage analytics: per-provider spend + 14-day trend
-alone-router serve --port 8787 --api-key sk-local  # gateway + dashboard
-alone-router kill                                 # stop serve instances (TERM → KILL) from anywhere
+outfall chat "write a haiku about routers"   # one-shot, or no arg for an interactive REPL
+outfall status                                # worker / remotes / privacy / quotas / cost
+outfall audit --limit 20 --outcome blocked    # tail the privacy audit log
+outfall config --json                         # merged config, secrets redacted, validated
+outfall usage                                 # usage analytics: per-provider spend + 14-day trend
+outfall serve --port 8787 --api-key sk-local  # gateway + dashboard
+outfall kill                                 # stop serve instances (TERM → KILL) from anywhere
 ```
 
 Every command accepts `--config <path>` to point at a specific config file.
 
 `serve` shuts down gracefully on Ctrl+C or SIGTERM (closes the gateway, drops SSE
 streams) — so it can be stopped with `kill`, `systemctl`, or a supervisor without
-leaving a port or orphans behind. `alone-router kill` finds every running
-`serve` instance (any binary name starting with `alone-router`), sends SIGTERM,
+leaving a port or orphans behind. `outfall kill` finds every running
+`serve` instance (any binary name starting with `outfall`), sends SIGTERM,
 escalates to SIGKILL after 2s, and reports what it stopped; `kill --force`
 skips straight to SIGKILL.
 
 ## Dashboard
 
-`alone-router serve` also serves the dashboard — a light paper-and-ink control room
+`outfall serve` also serves the dashboard — a light paper-and-ink control room
 (vanilla JS + HTML + CSS, no framework, no build step) at `http://127.0.0.1:8787/dashboard`
 (reuses the gateway's auth; when `--api-key` is set, open it with `?token=YOUR_API_KEY`):
 
@@ -316,7 +316,7 @@ skips straight to SIGKILL.
 Widening changes (disabling the privacy gate, enabling legacy
 delegation) require explicit confirmation in the UI; `serve --read-only` locks every form.
 
-The SPA is plain static assets under `python/src/alone_router/gateway/site/`.
+The SPA is plain static assets under `python/src/outfall/gateway/site/`.
 There is no dev server and no bundler — edit `index.html` / `app.js` / `styles.css`
 in place and reload the browser.
 

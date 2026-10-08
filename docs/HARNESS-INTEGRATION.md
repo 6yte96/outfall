@@ -1,6 +1,6 @@
 # Integrating an external agent harness
 
-alone-router has **no agent loop and no tool surface**. It is a router: a local
+outfall has **no agent loop and no tool surface**. It is a router: a local
 worker answers what it can, and anything genuinely hard is delegated to a
 frontier model through a deterministic privacy gate. The agent loop — tool
 calling, retries, sessions — belongs to a harness you choose.
@@ -35,7 +35,7 @@ Authorization: Bearer <token>
 x-api-key: <token>
 ```
 
-Set with `alone-router serve --api-key <token>`.
+Set with `outfall serve --api-key <token>`.
 
 ---
 
@@ -182,7 +182,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 
 # 3. the audit log records WHAT was found (locally), not what was sent
 jq -r 'select(.kind=="privacy") | "\(.outcome) \(.hits[].label)"' \
-   ~/.alone-router/audit.jsonl
+   ~/.outfall/audit.jsonl
 ```
 
 **On the audit log:** it records the detector's *matches* — the raw value, as

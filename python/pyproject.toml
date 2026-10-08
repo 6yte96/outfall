@@ -1,7 +1,7 @@
 [project]
-name = "alone-router"
+name = "outfall"
 version = "0.2.0"
-description = "Local-first AI router: worker-first routing, privacy gate, delegation to frontier LLMs. Python port."
+description = "Local-first AI router: a local worker answers first, and anything that escalates is generalised on your machine before a frontier model sees it."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-alone-router = "alone_router.cli:main"
+outfall = "outfall.cli:main"
 
 [dependency-groups]
 dev = [
@@ -33,7 +33,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/alone_router"]
+packages = ["src/outfall"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

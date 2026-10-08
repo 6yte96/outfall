@@ -19,9 +19,9 @@ import json
 import httpx
 import pytest
 
-from alone_router.core.router import AloneRouter, RouterDeps
-from alone_router.gateway.gateway import LlmGateway
-from alone_router.gateway.openai import IGNORED_FIELD_NOTES, SUPPORTED_PARAMS, unsupported_params
+from outfall.core.router import Outfall, RouterDeps
+from outfall.gateway.gateway import LlmGateway
+from outfall.gateway.openai import IGNORED_FIELD_NOTES, SUPPORTED_PARAMS, unsupported_params
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -40,7 +40,7 @@ def _cfg_path(tmp_path, extra: dict | None = None) -> str:
 
 
 async def _start(tmp_path, *, local=None, remotes=None):
-    router = await AloneRouter.init(
+    router = await Outfall.init(
         _cfg_path(tmp_path), RouterDeps(local=local or FakeLocal(["ok"]), remotes=remotes or [])
     )
     gw = LlmGateway(router, port=0, auth_token="test-token")

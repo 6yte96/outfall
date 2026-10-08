@@ -130,7 +130,7 @@ that is a guarantee problem, not a judgement problem.
 
 Runtime
 -------
-  alone-router serve            # gateway + dashboard
+  outfall serve            # gateway + dashboard
   curl -H "Authorization: Bearer $T" localhost:8787/v1/capabilities
 
 The worker's DELEGATE line is trained to be generalised. The gate then runs

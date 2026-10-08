@@ -6,11 +6,11 @@ import httpx
 import pytest
 import respx
 
-from alone_router.contracts import ProviderConfig
-from alone_router.providers.registry import RemoteProviderRegistry
-from alone_router.providers.remote.anthropic import ANTHROPIC_BASE
-from alone_router.providers.remote.base import ProviderCallOptions
-from alone_router.providers.remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
+from outfall.contracts import ProviderConfig
+from outfall.providers.registry import RemoteProviderRegistry
+from outfall.providers.remote.anthropic import ANTHROPIC_BASE
+from outfall.providers.remote.base import ProviderCallOptions
+from outfall.providers.remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
 
 OPENAI_BASE = "https://api.openai.com/v1"
 
@@ -88,7 +88,7 @@ async def test_anthropic_non_stream() -> None:
             },
         )
     )
-    from alone_router.providers.remote.anthropic import AnthropicConfig, AnthropicProvider
+    from outfall.providers.remote.anthropic import AnthropicConfig, AnthropicProvider
 
     p = AnthropicProvider(AnthropicConfig(name="claude", api_key="k"))
     try:
@@ -126,7 +126,7 @@ ANTHROPIC_STREAM = "".join(
 @respx.mock
 async def test_anthropic_stream() -> None:
     route = respx.post(f"{ANTHROPIC_BASE}/messages").mock(return_value=httpx.Response(200, text=ANTHROPIC_STREAM))
-    from alone_router.providers.remote.anthropic import AnthropicConfig, AnthropicProvider
+    from outfall.providers.remote.anthropic import AnthropicConfig, AnthropicProvider
 
     tokens: list[str] = []
     p = AnthropicProvider(AnthropicConfig(name="claude", api_key="k"))

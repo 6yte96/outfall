@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from alone_router.core.config import ConfigManager
+from outfall.core.config import ConfigManager
 
 
 @pytest.mark.asyncio
@@ -32,7 +32,7 @@ async def test_loads_and_merges_partial_config_file(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_adds_and_removes_providers(tmp_path) -> None:
-    from alone_router.contracts import ProviderConfig
+    from outfall.contracts import ProviderConfig
 
     cfg = await ConfigManager.load(str(tmp_path / "nonexistent.json"))
     cfg.add_provider(
@@ -48,7 +48,7 @@ async def test_adds_and_removes_providers(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_saves_and_reloads_full_config(tmp_path) -> None:
-    from alone_router.contracts import DelegationTarget, ProviderConfig
+    from outfall.contracts import DelegationTarget, ProviderConfig
 
     path = tmp_path / "config.json"
     cfg = await ConfigManager.load(str(path))

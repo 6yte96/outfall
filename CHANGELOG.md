@@ -1,14 +1,57 @@
 # Changelog
 
-All notable changes to alone-router are tracked here. Format follows
+All notable changes to outfall are tracked here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed — the project is now **Outfall**
+
+Renamed from `alone-router`. "Alone" described nothing about what the software does; an outfall is
+the designated discharge point of a drainage system — a controlled, inspected outlet, which is
+exactly what the privacy gate is. The name is free on PyPI, npm, GitHub and `outfall.sh`.
+
+This is a **breaking change** for anyone on 0.2.0. Nothing was renamed for cosmetic reasons; every
+item below changes at runtime:
+
+| Before | After |
+|---|---|
+| `pip install alone-router` | `pip install outfall` |
+| `alone-router serve` | `outfall serve` |
+| `import alone_router` | `import outfall` |
+| `alone-router.config.json` | `outfall.config.json` |
+| `~/.alone-router/config.json` | `~/.outfall/config.json` |
+| `.alone-routerrc` | `.outfallrc` |
+| `ALONE_ROUTER_*` env vars | `OUTFALL_*` env vars |
+| `Outfall` class | `Outfall` (was `AloneRouter`) |
+
+To migrate a checkout: rename `alone-router.config.json` to `outfall.config.json` (or pass
+`--config`), and update any `ALONE_ROUTER_*` variables in your shell profile. The config file's
+*contents* are unchanged apart from the filename.
+
+No deprecated `alone-router` alias is kept. The project is pre-1.0 and has no external
+dependents, so a clean break is cheaper than a permanent shim.
+
+### Fixed — international phone numbers were leaking
+
+While building the marketing site we checked what the gate actually catches, and the phone pattern
+turned out to be North-American in shape (3-3-4). `+44 20 7946 0958`, `020 7946 0958` and
+`+33 1 42 68 53 00` passed through both stages untouched. In a product whose only promise is that
+this does not leave the machine, that was a PII leak rather than a gap in coverage. Added a
+country-code rule and a trunk-prefixed rule; verified against 16 numeric lookalikes that must not
+match (order numbers, timestamps, card hashes).
+
+Also: a leading `\b` could not match before a `+`, so `+1 415-555-0142` was emitted as
+`+[REDACTED:phone]` — a stranded plus in text the user reads. And overlapping patterns reported one
+value twice, so the audit log listed the same secret two times and overstated what was stripped.
+An audit that over-counts is worse than one that under-counts.
+
+Tests: 321 → 345.
+
 ## [0.2.0] — 2026-10-08
 
-The release where alone-router stopped pretending to be an agent framework and
+The release where outfall stopped pretending to be an agent framework and
 became what it claims to be: a **router with a privacy gate**.
 
 ### Fixed
@@ -115,7 +158,7 @@ became what it claims to be: a **router with a privacy gate**.
 
 ### Fixed
 
-- **The test suite is hermetic.** `AloneRouter.init()` built a *real* local
+- **The test suite is hermetic.** `Outfall.init()` built a *real* local
   provider whenever `RouterDeps` was passed without one, so every unit test
   silently depended on whether an Ollama daemon happened to be running. With a
   live daemon the suite went from 10s/green to 160s with 44 failures. Supplying
@@ -154,7 +197,7 @@ became what it claims to be: a **router with a privacy gate**.
   Preserved permanently at tag `legacy-ts-final`. The predecessor TypeScript project
   `6yte96/alone` is archived on GitHub.
 
-  **There is now exactly one implementation**, under `python/src/alone_router/`:
+  **There is now exactly one implementation**, under `python/src/outfall/`:
   one language, one test runner, one type checker, no bundler, no Node toolchain.
   There is no build step — the dashboard SPA is committed as plain
   `index.html` / `app.js` / `styles.css` under `gateway/site/` and edited in place.
@@ -165,14 +208,14 @@ became what it claims to be: a **router with a privacy gate**.
   `src/*.ts` are kept as provenance notes.
 
 - `gateway/api.py`: `_dashboard_root()` dropped its dead `dashboard/dist` fallback paths —
-  the vanilla `gateway/site/` SPA is the only dashboard. The `ALONE_ROUTER_DASHBOARD_DIR`
+  the vanilla `gateway/site/` SPA is the only dashboard. The `OUTFALL_DASHBOARD_DIR`
   override is kept. The "dashboard not built yet" placeholder now names the real location.
 
 ### Fixed
 
-- The `python/.venv` console scripts (`pytest`, `mypy`, `uvicorn`, `alone-router`, …) had
+- The `python/.venv` console scripts (`pytest`, `mypy`, `uvicorn`, `outfall`, …) had
   stale shebangs pointing at the repo's previous path, which broke every `uv run <script>`
-  invocation with a misleading `ModuleNotFoundError: alone_router` during test collection.
+  invocation with a misleading `ModuleNotFoundError: outfall` during test collection.
   `uv sync` did not repair it (it audits rather than revalidating shebangs);
   `uv sync --reinstall` does.
 

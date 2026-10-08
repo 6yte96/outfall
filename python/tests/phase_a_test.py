@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from alone_router.contracts import LocalModelConfig
-from alone_router.core.config import ConfigError, ConfigManager
+from outfall.contracts import LocalModelConfig
+from outfall.core.config import ConfigError, ConfigManager
 
 
 def _write(tmp_path, payload) -> str:
@@ -84,7 +84,7 @@ def test_load_raises_on_a_contradictory_config(tmp_path):
 
     with pytest.raises(ConfigError) as err:
         asyncio.run(ConfigManager.load(path))
-    assert "not a valid alone-router config" in str(err.value)
+    assert "not a valid outfall config" in str(err.value)
 
 
 def test_load_error_is_actionable(tmp_path):
@@ -127,8 +127,8 @@ def test_valid_config_loads(tmp_path):
 def test_setup_choice_is_written_into_the_config(tmp_path):
     import asyncio
 
-    from alone_router.core.router import AloneRouter
-    from alone_router.core.runners.setup import SetupManager
+    from outfall.core.router import Outfall
+    from outfall.core.runners.setup import SetupManager
 
     path = _write(
         tmp_path,
@@ -136,7 +136,7 @@ def test_setup_choice_is_written_into_the_config(tmp_path):
     )
 
     async def run() -> None:
-        router = await AloneRouter.init(path, auto_load_local=False)
+        router = await Outfall.init(path, auto_load_local=False)
         manager = _FakeManager(router)
         setup = SetupManager(manager, setup_dir=str(tmp_path / "setup"))
         out = await setup.complete("ollama", "qwen2.5:3b")
@@ -155,8 +155,8 @@ def test_setup_choice_is_written_into_the_config(tmp_path):
 def test_setup_reports_why_llamacpp_could_not_sync(tmp_path):
     import asyncio
 
-    from alone_router.core.router import AloneRouter
-    from alone_router.core.runners.setup import SetupManager
+    from outfall.core.router import Outfall
+    from outfall.core.runners.setup import SetupManager
 
     path = _write(
         tmp_path,
@@ -164,7 +164,7 @@ def test_setup_reports_why_llamacpp_could_not_sync(tmp_path):
     )
 
     async def run() -> None:
-        router = await AloneRouter.init(path, auto_load_local=False)
+        router = await Outfall.init(path, auto_load_local=False)
         manager = _FakeManager(router)
         manager.llamacpp.models_dir = str(tmp_path / "models")
         setup = SetupManager(manager, setup_dir=str(tmp_path / "setup"))

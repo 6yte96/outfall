@@ -166,7 +166,7 @@ TRAIN: tuple[Seed, ...] = (
     ),
     Seed(
         key="privacy-gate-itself",
-        request="our gateway logs outbound prompts in plain text at /var/log/alone-router, fix that",
+        request="our gateway logs outbound prompts in plain text at /var/log/outfall, fix that",
         delegate="Design a fix for a gateway that writes outbound prompts to disk in "
         "plain text, without reproducing the secret values in the description.",
         keep=("gateway", "outbound prompts", "plain text"),
@@ -239,8 +239,8 @@ TEST: tuple[Seed, ...] = (
     ),
     Seed(
         key="held-append-only",
-        request="design an append-only audit log for the alone-router project at "
-        "/home/dana/work/alone-router that survives concurrent writers and can be "
+        request="design an append-only audit log for the outfall project at "
+        "/home/dana/work/outfall that survives concurrent writers and can be "
         "verified afterwards",
         delegate="Design an append-only audit log that tolerates concurrent writers "
         "and supports after-the-fact verification.",

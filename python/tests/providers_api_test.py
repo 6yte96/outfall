@@ -8,14 +8,14 @@ import json
 
 from fastapi.testclient import TestClient
 
-from alone_router.gateway import providers_api as pa
-from alone_router.gateway.gateway import LlmGateway
-from alone_router.providers.catalog import CATALOG, PROVIDER_CATALOG, catalog_dicts, spec_for
-from alone_router.providers.remote.base import ProviderCallResult
+from outfall.gateway import providers_api as pa
+from outfall.gateway.gateway import LlmGateway
+from outfall.providers.catalog import CATALOG, PROVIDER_CATALOG, catalog_dicts, spec_for
+from outfall.providers.remote.base import ProviderCallResult
 
 
 async def _router(tmp_path):  # noqa: ANN001
-    from alone_router.core.router import AloneRouter
+    from outfall.core.router import Outfall
 
     cfg = {
         "knowledge": {"dir": str(tmp_path / "k"), "topK": 3, "maxNotes": 10, "stalenessDays": 30},
@@ -24,7 +24,7 @@ async def _router(tmp_path):  # noqa: ANN001
     p = str(tmp_path / "config.json")
     with open(p, "w") as f:
         json.dump(cfg, f)
-    return await AloneRouter.init(p)
+    return await Outfall.init(p)
 
 
 def _gw(tmp_path, **kw) -> LlmGateway:  # noqa: ANN001

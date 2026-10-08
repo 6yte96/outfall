@@ -1,4 +1,4 @@
-# Python Migration Plan — alone-router
+# Python Migration Plan — outfall
 
 Status: **Plan** (v1, 2026-08-14)
 Goal: full port of `src/` (TypeScript, ~5.5k LOC) to Python, optimized for **maximum
@@ -29,14 +29,14 @@ Dependencies are minimal on purpose: `fastapi`, `uvicorn`, `pydantic`, `httpx`, 
 
 ## 2. Migration strategy
 
-- New repo `alone-router-py` (or `python/` dir here until parity, then delete old).
+- New repo `outfall-py` (or `python/` dir here until parity, then delete old).
 - Port **bottom-up in dependency order** (M1 → M10). Each module ships with its ported
   tests; the suite must stay green at every step.
 - The 122 vitest tests (no network) map directly to pytest — they are the verification
   harness, not an afterthought.
 - The React dashboard is **reused as static assets, not rewritten** (M9).
 - Interface contracts stay **byte-compatible with the current JSON config file** so
-  existing `alone-router.config.json` files keep working unchanged.
+  existing `outfall.config.json` files keep working unchanged.
 
 ## 3. Module-by-module mapping
 
@@ -44,7 +44,7 @@ Dependency order = top of table to bottom. Each row: TS source → Python module
 changes, and the perf/scalability notes.
 
 ### M0 — Project scaffold
-- `pyproject.toml` (uv), `src/alone_router/` layout, ruff + mypy config, GitHub Actions
+- `pyproject.toml` (uv), `src/outfall/` layout, ruff + mypy config, GitHub Actions
   (uv sync + pytest + ruff + mypy).
 - Conventions that make this port durable:
   - Typed everything; pydantic models at every boundary; mypy strict.
@@ -53,8 +53,8 @@ changes, and the perf/scalability notes.
 ### M1 — Contracts & protocol (no I/O, ports 1:1)
 | TS | Python |
 |---|---|
-| `src/shared/types.ts` | `alone_router/contracts/` — pydantic models: `ContextItem`, `TaskConstraints`, `Delegation`, `Artifact`, `DelegationResult`, `ProviderAccount`, `ProviderQuota`, `ProviderConfig`, `DelegationTarget`, `DelegationConfig`, `LocalModelConfig`, `PrivacyPatternConfig`, `PrivacyConfig`, `ToolsConfig`, `StyleMode`, `ResponseStyleConfig`, `RequestLogConfig`, `RouterConfig`, `EventType`, `RouterEvent` |
-| `src/shared/protocol.ts` | `alone_router/protocol.py` — `create_event(type, data)` |
+| `src/shared/types.ts` | `outfall/contracts/` — pydantic models: `ContextItem`, `TaskConstraints`, `Delegation`, `Artifact`, `DelegationResult`, `ProviderAccount`, `ProviderQuota`, `ProviderConfig`, `DelegationTarget`, `DelegationConfig`, `LocalModelConfig`, `PrivacyPatternConfig`, `PrivacyConfig`, `ToolsConfig`, `StyleMode`, `ResponseStyleConfig`, `RequestLogConfig`, `RouterConfig`, `EventType`, `RouterEvent` |
+| `src/shared/protocol.ts` | `outfall/protocol.py` — `create_event(type, data)` |
 
 Notes:
 - `RouterEvent.data: unknown` stays a `dict` (orjson-serializable) to avoid model-coupling
@@ -64,7 +64,7 @@ Notes:
 ### M2 — Decision logic (pure functions, ports 1:1)
 | TS | Python |
 |---|---|
-| `src/core/decision.ts` | `alone_router/core/decision.py` |
+| `src/core/decision.ts` | `outfall/core/decision.py` |
 
 - `has_delegate_signal`, `extract_delegate_reason`, `is_refusal_or_instruction`,
   `should_delegate`, `strip_control_tokens`.
@@ -75,10 +75,10 @@ Notes:
 ### M3 — Remote providers
 | TS | Python |
 |---|---|
-| `src/providers/remote/types.ts` | `alone_router/providers/remote/base.py` — `IRemoteProvider` Protocol, `ProviderCallResult` dataclass |
-| `src/providers/remote/openai-compat.ts` | `alone_router/providers/remote/openai_compat.py` |
-| `src/providers/remote/anthropic.ts` | `alone_router/providers/remote/anthropic.py` |
-| `src/providers/registry.ts` | `alone_router/providers/registry.py` — `RemoteProviderRegistry` (account pools, round-robin cursor, failover) |
+| `src/providers/remote/types.ts` | `outfall/providers/remote/base.py` — `IRemoteProvider` Protocol, `ProviderCallResult` dataclass |
+| `src/providers/remote/openai-compat.ts` | `outfall/providers/remote/openai_compat.py` |
+| `src/providers/remote/anthropic.ts` | `outfall/providers/remote/anthropic.py` |
+| `src/providers/registry.ts` | `outfall/providers/registry.py` — `RemoteProviderRegistry` (account pools, round-robin cursor, failover) |
 
 Scalability notes:
 - One shared `httpx.AsyncClient` **per provider pool** (connection pooling + keep-alive
@@ -92,9 +92,9 @@ Scalability notes:
 ### M4 — Local providers
 | TS | Python |
 |---|---|
-| `src/providers/local/types.ts` | `alone_router/providers/local/base.py` — `ILocalProvider` Protocol, `GenerateResult`, `ModelStats` |
-| `src/providers/local/ollama.ts` | `alone_router/providers/local/ollama.py` — httpx, streaming |
-| `src/providers/local/remote-worker.ts` | `alone_router/providers/local/remote_worker.py` — wraps an `IRemoteProvider` as `ILocalProvider` |
+| `src/providers/local/types.ts` | `outfall/providers/local/base.py` — `ILocalProvider` Protocol, `GenerateResult`, `ModelStats` |
+| `src/providers/local/ollama.ts` | `outfall/providers/local/ollama.py` — httpx, streaming |
+| `src/providers/local/remote-worker.ts` | `outfall/providers/local/remote_worker.py` — wraps an `IRemoteProvider` as `ILocalProvider` |
 | `src/providers/local/node-llama-cpp.ts` | **Dropped.** Optional `llama-cpp-python` plugin if needed later; the load path is pluggable either way |
 
 - `LoadOptions`/`nCtx`/`nGpuLayers` semantics preserved; Ollama HTTP API is identical.
@@ -102,12 +102,12 @@ Scalability notes:
 ### M5 — Tool engine
 | TS | Python |
 |---|---|
-| `src/tools/types.ts` | `alone_router/tools/base.py` — `Tool`, `ToolContext`, `ToolResult` |
-| `src/tools/protocol.ts` | `alone_router/tools/protocol.py` — `TOOL <name> <json>` parsing |
-| `src/tools/file.ts`, `search.ts`, `git.ts`, `web.ts` | `alone_router/tools/{file,search,git,web}.py` |
-| `src/tools/shell.ts` | `alone_router/tools/shell.py` — allow-list + allow-all, via `asyncio.create_subprocess_shell` |
-| `src/tools/compress.ts` | `alone_router/tools/compress.py` — token-saver filters |
-| `src/tools/registry.ts` | `alone_router/tools/registry.py` — `StandardToolRegistry` (allow-list gate) |
+| `src/tools/types.ts` | `outfall/tools/base.py` — `Tool`, `ToolContext`, `ToolResult` |
+| `src/tools/protocol.ts` | `outfall/tools/protocol.py` — `TOOL <name> <json>` parsing |
+| `src/tools/file.ts`, `search.ts`, `git.ts`, `web.ts` | `outfall/tools/{file,search,git,web}.py` |
+| `src/tools/shell.ts` | `outfall/tools/shell.py` — allow-list + allow-all, via `asyncio.create_subprocess_shell` |
+| `src/tools/compress.ts` | `outfall/tools/compress.py` — token-saver filters |
+| `src/tools/registry.ts` | `outfall/tools/registry.py` — `StandardToolRegistry` (allow-list gate) |
 
 Scalability notes:
 - Shell tool already subprocess-based → no GIL impact; add per-tool timeouts.
@@ -119,10 +119,10 @@ Scalability notes:
 ### M6 — Privacy gate (the differentiator — port last-touch-first)
 | TS | Python |
 |---|---|
-| `src/privacy/types.ts` | `alone_router/privacy/types.py` — `DetectorHit`, `SanitizeResult`, `AuditEntry` |
-| `src/privacy/detector.ts` | `alone_router/privacy/detector.py` — 12 built-in patterns (AWS key, PEM, JWT, DSN, emails, SSN, cards, IPs…) |
-| `src/privacy/audit.ts` | `alone_router/privacy/audit.py` — JSONL append |
-| `src/privacy/sanitizer.ts` | `alone_router/privacy/sanitizer.py` — scan → rewrite-via-worker → redact → hard-block |
+| `src/privacy/types.ts` | `outfall/privacy/types.py` — `DetectorHit`, `SanitizeResult`, `AuditEntry` |
+| `src/privacy/detector.ts` | `outfall/privacy/detector.py` — 12 built-in patterns (AWS key, PEM, JWT, DSN, emails, SSN, cards, IPs…) |
+| `src/privacy/audit.ts` | `outfall/privacy/audit.py` — JSONL append |
+| `src/privacy/sanitizer.ts` | `outfall/privacy/sanitizer.py` — scan → rewrite-via-worker → redact → hard-block |
 
 Scalability notes:
 - Detection is O(patterns × message length) with short messages — fine. CPython 3.14
@@ -135,10 +135,10 @@ Scalability notes:
 ### M7 — Core state modules
 | TS | Python |
 |---|---|
-| `src/core/config.ts` | `alone_router/core/config.py` — `ConfigManager`: path search (`alone-router.config.json` → `~/.alone-router/config.json` → `.alone-routerrc`), deep-merge defaults, `update()` patch semantics, `save()`, apiKey keep/clear/null rules |
-| `src/core/quota.ts` | `alone_router/core/quota.py` — 5h/daily/monthly windows, persisted atomically |
-| `src/core/cost-tracker.ts` | `alone_router/core/cost.py` — per-tier breakdown |
-| `src/core/request-log.ts` | `alone_router/core/request_log.py` — JSONL |
+| `src/core/config.ts` | `outfall/core/config.py` — `ConfigManager`: path search (`outfall.config.json` → `~/.outfall/config.json` → `.outfallrc`), deep-merge defaults, `update()` patch semantics, `save()`, apiKey keep/clear/null rules |
+| `src/core/quota.ts` | `outfall/core/quota.py` — 5h/daily/monthly windows, persisted atomically |
+| `src/core/cost-tracker.ts` | `outfall/core/cost.py` — per-tier breakdown |
+| `src/core/request-log.ts` | `outfall/core/request_log.py` — JSONL |
 
 Notes:
 - `update()`'s subtle semantics (apiKey `undefined` = keep, `null` = clear) get explicit
@@ -150,7 +150,7 @@ Notes:
 ### M8 — The router loop (orchestration)
 | TS | Python |
 |---|---|
-| `src/core/router.ts` | `alone_router/core/router.py` — `AloneRouter` |
+| `src/core/router.ts` | `outfall/core/router.py` — `Outfall` |
 
 - `chat()` / `chat_messages()` as coroutines; `_run_worker` (tool loop, iteration cap,
   delegation detection), `_delegate` (chain building, quota skips, sanitizer pass,
@@ -167,11 +167,11 @@ Notes:
 ### M9 — Gateway (FastAPI)
 | TS | Python |
 |---|---|
-| `src/server/gateway.ts` | `alone_router/gateway/app.py` — FastAPI app factory: `/health`, `/healthz`, `/v1/models`, `/v1/chat/completions`, `/v1/messages`, `/dashboard`, `/dashboard/*`, `/api/*` |
-| `src/server/openai.ts`, `anthropic.ts` | `alone_router/gateway/{openai,anthropic}.py` — body parse (5MB cap), SSE streams |
-| `src/server/resolve.ts` | `alone_router/gateway/resolve.py` — `model` field → target resolution |
-| `src/server/api.ts` | `alone_router/gateway/api.py` — status/config/audit/events endpoints |
-| `src/server/util.ts` | `alone_router/gateway/util.py` — CORS, error shapes, JSON helpers |
+| `src/server/gateway.ts` | `outfall/gateway/app.py` — FastAPI app factory: `/health`, `/healthz`, `/v1/models`, `/v1/chat/completions`, `/v1/messages`, `/dashboard`, `/dashboard/*`, `/api/*` |
+| `src/server/openai.ts`, `anthropic.ts` | `outfall/gateway/{openai,anthropic}.py` — body parse (5MB cap), SSE streams |
+| `src/server/resolve.ts` | `outfall/gateway/resolve.py` — `model` field → target resolution |
+| `src/server/api.ts` | `outfall/gateway/api.py` — status/config/audit/events endpoints |
+| `src/server/util.ts` | `outfall/gateway/util.py` — CORS, error shapes, JSON helpers |
 | `src/server/static.ts` + `dashboard-assets.ts` | Serve `dashboard/dist` from disk (dev) / package data (release); the SPA is **unchanged** |
 
 Scalability notes:
@@ -186,7 +186,7 @@ Scalability notes:
 ### M10 — CLI (complete)
 | TS | Python |
 |---|---|
-| `src/cli/*.ts` (chat, status, audit, config, usage, serve, kill, validate, index, util) | `alone_router/cli/` — `chat`, `status`, `audit`, `config`, `usage`, `serve`, `kill`, `validate` + `validate_issues` shared with gateway; console script `alone-router` |
+| `src/cli/*.ts` (chat, status, audit, config, usage, serve, kill, validate, index, util) | `outfall/cli/` — `chat`, `status`, `audit`, `config`, `usage`, `serve`, `kill`, `validate` + `validate_issues` shared with gateway; console script `outfall` |
 
 - Dispatch mirrors `index.ts` (manual arg parsing, `--config` extracted globally, `help`
   subcommand); typer was available but not needed — the port is arg-for-arg faithful.
@@ -194,7 +194,7 @@ Scalability notes:
   (close gateway, drop SSE) — idempotent under double SIGTERM (e.g. `kill` + uv signal
   forwarding), exits via event set, no `sys.exit` inside tasks.
 - `kill` → walks `/proc` (process lifetime only — no extra dep), matches argv where the
-  bin is `alone-router` / `alone_router*` module invocation with `serve` next, TERM → KILL
+  bin is `outfall` / `outfall*` module invocation with `serve` next, TERM → KILL
   escalation with zombie check (`/proc/<pid>/stat` state).
 - Every command keeps `--config <path>`; `validate` exits 1 on issues (TS parity).
 
@@ -306,7 +306,7 @@ compatible, the router loop is verified, the gateway is next.
 
 | Kept 1:1 | Changed / dropped |
 |---|---|
-| JSON config schema — existing files work | Bun single binary → `uv run alone-router` / pip install |
+| JSON config schema — existing files work | Bun single binary → `uv run outfall` / pip install |
 | `Delegation`/`DelegationResult` contract | node-llama-cpp → Ollama + optional llama-cpp-python |
 | OpenAI + Anthropic gateway compatibility | Fastify → FastAPI/uvicorn |
 | Tool protocol (`TOOL <name> <json>`) | TS SDKs → thin httpx providers |
@@ -326,9 +326,9 @@ compatible, the router loop is verified, the gateway is next.
 
 ## 8. First tasks (when greenlit)
 
-1. Create `alone-router-py` repo; M0 scaffold (uv, ruff, mypy, pytest, CI).
+1. Create `outfall-py` repo; M0 scaffold (uv, ruff, mypy, pytest, CI).
 2. Port M1+M2 (contracts + decision) with tests — small, pure, zero I/O; sets the
    typing conventions for everything after.
-3. Port M7 config module and point its tests at the existing `alone-router.config.example.json`.
+3. Port M7 config module and point its tests at the existing `outfall.config.example.json`.
 4. Port M5 tools + M6 privacy (self-contained, high value).
 5. Port M8 router last of the core, wiring the above.

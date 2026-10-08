@@ -1,4 +1,4 @@
-# Train the alone-router worker identity — Colab notebook
+# Train the outfall worker identity — Colab notebook
 
 Shapes **who the worker is** rather than scrubbing its output. The worker runs on
 the user's machine and, when it escalates, hands an external model a description
@@ -12,8 +12,8 @@ needed.
 A LoRA adapter plus the merged model, ready to serve:
 
 ```bash
-ollama create alone-worker -f Modelfile          # see the last cell
-alone-router serve                              # point local.modelPath at it
+ollama create outfall-worker -f Modelfile          # see the last cell
+outfall serve                              # point local.modelPath at it
 ```
 
 ## Before you start
@@ -21,7 +21,7 @@ alone-router serve                              # point local.modelPath at it
 The notebook needs the dataset. Either push this repo to a fork and substitute
 your username below, or upload the files with the sidebar.
 
-<a target="_blank" href="https://colab.research.google.com/github/6yte96/alone-router/blob/master/python/tools/rewrite_dataset/colab_train.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open in Colab"/></a>
+<a target="_blank" href="https://colab.research.google.com/github/6yte96/outfall/blob/master/python/tools/rewrite_dataset/colab_train.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open in Colab"/></a>
 
 ---
 
@@ -42,12 +42,12 @@ one — the training code is identical either way, so the dataset stays the sing
 source of truth rather than being duplicated into the notebook.
 
 ```python
-OWNER, REPO, REF = "6yte96", "alone-router", "master"
+OWNER, REPO, REF = "6yte96", "outfall", "master"
 
 !pip -q install -q "transformers>=4.44" peft trl datasets accelerate bitsandbytes
 
 import subprocess, sys, pathlib
-DST = pathlib.Path("alone_src")
+DST = pathlib.Path("outfall_src")
 subprocess.run(["git", "clone", "--depth", "1", "--filter=blob:none",
                 "--sparse", f"https://github.com/{OWNER}/{REPO}.git", "repo"], check=True)
 subprocess.run(["git", "-C", "repo", "sparse-checkout", "set",
@@ -250,11 +250,11 @@ snapshot_download("unsloth/Qwen2.5-1.5B-Instruct-GGUF", local_dir="base-gguf")
     --outfile worker-identity-f16.gguf --outtype f16
 ```
 
-Download to your machine, build the model, and point alone-router at it:
+Download to your machine, build the model, and point outfall at it:
 
 ```bash
-ollama create alone-worker -f Modelfile
-alone-router config          # set local.modelPath to "alone-worker"
+ollama create outfall-worker -f Modelfile
+outfall config          # set local.modelPath to "outfall-worker"
 ```
 
 `Modelfile`:

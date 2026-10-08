@@ -1,4 +1,4 @@
-# AGENTS.md — alone-router codebase map
+# AGENTS.md — outfall codebase map
 
 Quick orientation for coding agents. **Read this before exploring.** Most questions are
 answered here; only dig into files when a task requires detail.
@@ -25,9 +25,9 @@ Node toolchain in the product.
 
 | Path | What it is |
 |---|---|
-| `python/src/alone_router/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
+| `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
 | `python/tests/` | 345 pytest tests. |
-| `python/src/alone_router/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
+| `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 | `landing-nextjs/` | **The one exception** — the marketing site, built with Next.js. A self-contained project with its own `package.json`, `tsconfig.json` and `node_modules/`. It is **not part of the Python distribution** and shares no code with it. |
 
@@ -61,7 +61,7 @@ port reached parity. It is preserved permanently at git tag **`legacy-ts-final`*
 predecessor TypeScript project `6yte96/alone` is archived on GitHub.
 
 `docs/PYTHON-MIGRATION.md` still cites `src/core/decision.ts` etc. — those are *historical
-mapping rows*, not live file paths. Map them to `python/src/alone_router/...`.
+mapping rows*, not live file paths. Map them to `python/src/outfall/...`.
 
 Do not reintroduce a second language into the product. `landing-nextjs/` is the sole carve-out; keep
 it that way. If you need a bundler for the dashboard, add one to the Python project deliberately.
@@ -101,14 +101,14 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 `delegation_sent`, `privacy_sanitized`, `fallback`, `error`, … These feed
 `/api/events` (SSE) and the dashboard event console.
 
-## Python module map (`python/src/alone_router/`)
+## Python module map (`python/src/outfall/`)
 
 | Path | Responsibility |
 |---|---|
 | `contracts/types.py` | All pydantic models: `RouterConfig`, `Delegation`, `DelegationResult`, `RouterEvent`, `DelegationTarget`, `PrivacyConfig`, `LocalModelConfig`, … |
 | `protocol.py` | Event creation helper. |
 | `core/decision.py` | **Pure** routing decisions — `DELEGATE`/`ASK` parsing. No I/O, trivially testable. |
-| `core/router.py` | `AloneRouter` — worker-first routing, single-turn worker, delegation chain, quota skips, fallbacks, cost/request accounting. The core. |
+| `core/router.py` | `Outfall` — worker-first routing, single-turn worker, delegation chain, quota skips, fallbacks, cost/request accounting. The core. |
 | `core/config.py` | `ConfigManager` — config file search, deep-merge, `update()`/`apply_config()` patch semantics, save. |
 | `core/quota.py` | Provider quota windows (5h/daily/monthly), atomic file persistence. |
 | `core/cost.py` | Cost tracker per provider tier (pricing `$ per M-token`). |
@@ -127,7 +127,7 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `gateway/runners_api.py` | Runner/model operations for the dashboard. |
 | `gateway/providers_api.py` | Provider key management: catalog, add/update key (masked responses), danger-confirmed removal, live test call. |
 | `gateway/resolve.py`, `util.py` | Model resolution, error shapes/SSE helpers. |
-| `cli/` | `serve`, `chat`, `status`, `audit`, `config`, `usage`, `kill`, `validate` — arg-parity with the old TS CLI. Entry: `python -m alone_router.cli`. |
+| `cli/` | `serve`, `chat`, `status`, `audit`, `config`, `usage`, `kill`, `validate` — arg-parity with the old TS CLI. Entry: `python -m outfall.cli`. |
 
 ## Gateway routes (all of them)
 
@@ -144,11 +144,11 @@ and config-zone edits need the `x-confirm-danger: true` header (409 otherwise).
 
 ## Config
 
-`alone-router.config.json` (see `alone-router.config.example.json`) — `local` (worker
+`outfall.config.json` (see `outfall.config.example.json`) — `local` (worker
 model), `providers[]` (remote accounts), `delegation` (targets: taskPattern→provider/model,
 fallbacks, maxCost/maxIterations/timeoutSec), `privacy` (enabled/mode/auditLogPath),
 `style`, `legacyDelegation`, `requestLog`.
-Config path search order: `--config` arg → `alone-router.config.json` → `~/.alone-router/config.json`.
+Config path search order: `--config` arg → `outfall.config.json` → `~/.outfall/config.json`.
 
 ## Wire protocol (worker ↔ router)
 
@@ -190,7 +190,7 @@ compatibility and behaves as `"redact"`.
 
 ```bash
 cd python
-uv run alone-router serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
+uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
 uv run pytest tests/ -q                      # 345 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
@@ -211,7 +211,7 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   pattern as a provenance note. Those files live at tag `legacy-ts-final`; the reference is
   historical, not a live path.
 - Never commit secrets/api keys — config files carry real-looking placeholder keys only.
-  `alone-router.config.json` is gitignored for exactly this reason.
+  `outfall.config.json` is gitignored for exactly this reason.
 - The TS original at tag `legacy-ts-final` is the parity reference; a behavioral change needs a
   Python test that pins it.
 
@@ -221,8 +221,8 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   Ollama daemon** and fail if the configured model (e.g. `qwen2.5:3b`) isn't pulled. Run
   `gateway_test.py`/`dashboard_test.py`/`router_test.py` etc. and check failure cause before
   assuming a regression.
-- Env vars: `ALONE_ROUTER_MODELS_DIR`, `ALONE_ROUTER_OLLAMA_URL`, `ALONE_ROUTER_LLAMACPP_BIN`,
-  `ALONE_ROUTER_UNSLOTH_PYTHON`, `ALONE_ROUTER_DASHBOARD_DIR`.
+- Env vars: `OUTFALL_MODELS_DIR`, `OUTFALL_OLLAMA_URL`, `OUTFALL_LLAMACPP_BIN`,
+  `OUTFALL_UNSLOTH_PYTHON`, `OUTFALL_DASHBOARD_DIR`.
 - `dashboard_file()` serves from `gateway/site/`. The old React `dashboard/dist` fallback is
   gone from the repo — `site/` is the only dashboard.
 - Dashboard SPA is vanilla JS (`site/app.js` + `styles.css`) — no build step; static updates

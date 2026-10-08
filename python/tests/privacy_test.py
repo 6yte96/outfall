@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from alone_router.contracts import PrivacyConfig
-from alone_router.privacy.detector import DetectOptions, detect_critical_info, redact_text
-from alone_router.privacy.sanitizer import PrivacySanitizer, SanitizeRequest
+from outfall.contracts import PrivacyConfig
+from outfall.privacy.detector import DetectOptions, detect_critical_info, redact_text
+from outfall.privacy.sanitizer import PrivacySanitizer, SanitizeRequest
 
 from .helpers import FakeLocal
 
@@ -51,7 +51,7 @@ def test_detects_private_keys_and_jwts() -> None:
 
 
 def test_honors_custom_enterprise_patterns() -> None:
-    from alone_router.contracts import PrivacyPatternConfig
+    from outfall.contracts import PrivacyPatternConfig
 
     hits = detect_critical_info(
         "project codename: blackrock",

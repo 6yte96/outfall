@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import re
 
-from alone_router.providers.local.base import (
+from outfall.providers.local.base import (
     GenerateOptions,
     GenerateResult,
     ILocalProvider,
     LoadOptions,
     ModelStats,
 )
-from alone_router.providers.remote.base import (
+from outfall.providers.remote.base import (
     IRemoteProvider,
     ProviderCallOptions,
     ProviderCallResult,
