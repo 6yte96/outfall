@@ -305,7 +305,11 @@ def train(plan: TrainPlan, data_dir: Path, out_dir: Path) -> dict:
         warmup_steps=2,
         bf16=plan.dtype == "bfloat16",
         logging_steps=10,
-        save_strategy="no",
+        # Save per epoch, not only at the end. CPU training on a big base can run
+        # for hours, and a run killed at 90% with nothing on disk is the worst
+        # possible outcome. This way an interrupted run still leaves an adapter.
+        save_strategy="epoch",
+        save_total_limit=2,
         report_to=[],
         seed=20240607,
         remove_unused_columns=False,
@@ -313,6 +317,9 @@ def train(plan: TrainPlan, data_dir: Path, out_dir: Path) -> dict:
     trainer = Trainer(model=pm, args=args, train_dataset=ds, data_collator=collate)
     result = trainer.train()
 
+    # The final adapter, written explicitly rather than relying on a checkpoint:
+    # the run must leave a usable artefact even if the process is killed before
+    # the last epoch is saved.
     pm.save_pretrained(str(out_dir / "adapter"))
     tok.save_pretrained(str(out_dir / "adapter"))
     return {
