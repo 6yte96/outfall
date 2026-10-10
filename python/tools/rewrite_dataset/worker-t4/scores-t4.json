@@ -1,0 +1,48 @@
+{
+  "base": {
+    "withheld%": 79.2,
+    "preserved_strict%": 16.7,
+    "preserved_coverage%": 44.4,
+    "n": 24,
+    "per_kind": {
+      "delegate": {
+        "n": 10,
+        "coverage%": 46.7,
+        "strict%": 0.0
+      },
+      "identity": {
+        "n": 10,
+        "coverage%": 20.0,
+        "strict%": 0.0
+      },
+      "local": {
+        "n": 4,
+        "coverage%": 100.0,
+        "strict%": 100.0
+      }
+    }
+  },
+  "trained": {
+    "withheld%": 95.8,
+    "preserved_strict%": 16.7,
+    "preserved_coverage%": 72.2,
+    "n": 24,
+    "per_kind": {
+      "delegate": {
+        "n": 10,
+        "coverage%": 66.7,
+        "strict%": 0.0
+      },
+      "identity": {
+        "n": 10,
+        "coverage%": 66.7,
+        "strict%": 0.0
+      },
+      "local": {
+        "n": 4,
+        "coverage%": 100.0,
+        "strict%": 100.0
+      }
+    }
+  }
+}

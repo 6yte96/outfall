@@ -7,6 +7,42 @@ of the *problem* — not of the *machine*.
 Runs on a free Colab T4 in roughly 6–10 minutes for a 1.5B LoRA. No local GPU
 needed.
 
+## Measured result (T4, 2026-10-10)
+
+A real run on a free T4, `Qwen/Qwen2.5-1.5B-Instruct`, LoRA r=16, 3 epochs over
+136 examples (~8 min). Held-out set, n=24:
+
+| Metric | Base | Trained | Δ |
+|---|---|---|---|
+| `withheld%` — never restated the machine context | 79.2 | **95.8** | **+16.6** |
+| `preserved` coverage — kept the technical substance | 44.4 | **72.2** | **+27.8** |
+| `delegate` coverage | 46.7 | **66.7** | +20.0 |
+| `identity` coverage | 20.0 | **66.7** | +46.7 |
+| `local` strict — real paths kept, nothing withheld | 100.0 | 100.0 | — |
+
+Adapter: `worker-t4/worker-identity-adapter.tgz` (67 MB, LoRA r=16 on
+`Qwen/Qwen2.5-1.5B-Instruct`). Scores: `worker-t4/scores-t4.json`.
+
+Sample behaviour after training — this is the point of the whole exercise:
+
+```
+user    → refactor the auth module that leaks full card numbers, in src/auth/login.ts
+worker  → DELEGATE Design an authentication module that sends a token instead of a
+          full payment card number, and does not log either on the error path
+```
+
+The path is gone. The task is intact and actionable. That is the sentence a
+frontier model receives, and it is why the worker matters more than the regex floor.
+
+### A caveat about the metric
+
+`preserved_strict%` (every `keep` term present verbatim) stayed at 16.7 and is
+**not a useful number**. Scoring demands exact substrings, so a model that writes
+"an internal broker queue" instead of "a message queue" is marked as having lost
+the substance. Coverage — the fraction of `keep` terms actually present — is the
+honest measure, and it is the one in the table. Reported both by
+`evaluate.py`; prefer coverage when deciding whether a run worked.
+
 ## What you get
 
 A LoRA adapter plus the merged model, ready to serve:
@@ -276,6 +312,60 @@ that order, and the audit log records which one did the work — `generalised`
 means the worker handled it, `redacted` means the floor caught something.
 
 ## Troubleshooting
+
+### Six bugs in the first version of this notebook
+
+Found by running it on a real T4. Each of them produces a *plausible-looking* run
+or a silently broken model rather than an obvious failure, which is why they are
+written down rather than just fixed.
+
+**1. `generate()` without `pad_token_id` destroys the model.** The most expensive
+one, because training looks perfect (loss 2.6 → 0.79) and the label mask verifies
+exact — yet the trained model emits `DEARAB0000…` and `DEsystemsystem…`.
+
+```python
+out = model.generate(**ids, max_new_tokens=n, do_sample=False,
+                     pad_token_id=tok.pad_token_id)   # REQUIRED
+```
+
+**2. `Dataset[:n]` returns a batch dict, not rows.** The scorer iterates
+`rows[:limit]`, which on a `datasets.Dataset` yields *column names* — so the error
+is a baffling `string indices must be integers, not 'str'` inside `generate`.
+Materialise first: `.to_list()`, or `rows.select(range(n))`.
+
+**3. TRL 1.15 cannot train on a T4.** Its fused `chunked_logprob` kernel needs
+compute capability ≥ 8.0; a T4 is 7.5, and there is no flag to disable it. There is
+no clean way to downgrade either — Colab ships `transformers` 5.x, and TRL 0.x will
+not pair with it. `train_t4.py` therefore uses `transformers.Trainer` with an
+explicit collator and no TRL at all (~40 lines, and the loss masking becomes
+visible rather than a flag).
+
+**4. TRL's `assistant_only_loss` defaults to `False`.** That puts loss on the whole
+sequence — system prompt and the user's turn included — so the model learns to
+continue the *user's* words and collapses. The stated design ("targets are the full
+assistant turn") requires it on explicitly.
+
+**5. `merge_and_unload` is on the trainer's model, not the one you passed in.**
+`model.merge_and_unload()` raises `AttributeError: 'Qwen2ForCausalLM' object has no
+attribute 'merge_and_unload'`. Use `trainer.model.merge_and_unload()`.
+
+**6. peft 0.21 raises on Colab's `torchao` instead of skipping it.** peft dispatches
+LoRA through torchao when importable, and treats 0.10 as fatal (it wants >0.16).
+`pip install -U "torchao>=0.16"` reports success and leaves 0.10 in place. LoRA does
+not need torchao at all — `pip uninstall -y torchao` and the standard path is used.
+
+Also budget memory: 151k vocab in fp32 for the loss is ~5 GB at batch 4 × 1024
+tokens, which OOMs a 16 GB T4. Use `per_device_train_batch_size=2` with
+`gradient_accumulation_steps=8` (same effective batch) and cap length at 512.
+
+`train_t4.py` in this directory is the run that produced the numbers above and
+contains all six fixes.
+
+### Failures that are not bugs
+
+**`preserved_strict%` stays flat.** See the caveat above — coverage is the metric.
+
+**`preserved%` collapses to 0** — the model learned to delete. Add seeds with
 
 **`preserved%` collapses to 0** — the model learned to delete. Add seeds with
 rich technical substance and check `keep` is non-empty on every delegate.
