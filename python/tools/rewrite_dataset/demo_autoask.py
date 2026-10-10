@@ -20,8 +20,6 @@ from pathlib import Path
 
 sys.path.insert(0, "tests")
 from helpers import FakeLocal, FakeRemote  # noqa: E402
-
-from outfall.core.config import ConfigManager  # noqa: E402
 from outfall.core.router import Outfall, RouterDeps  # noqa: E402
 
 ASK = (
