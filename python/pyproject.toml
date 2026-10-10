@@ -16,6 +16,17 @@ dependencies = [
     "uvicorn[standard]>=0.30",
 ]
 
+[project.optional-dependencies]
+# `outfall train` needs these. They are NOT gateway dependencies: a normal
+# install stays at four packages, and the wheel stays small. Installing the
+# extra is what makes fine-tuning possible without knowing what a LoRA is.
+train = [
+    "torch>=2.2",
+    "transformers>=4.44",
+    "peft>=0.11",
+    "datasets>=2.20",
+]
+
 [project.scripts]
 outfall = "outfall.cli:main"
 

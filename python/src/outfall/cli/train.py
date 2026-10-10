@@ -120,7 +120,13 @@ async def main(args: list[str], config: str | None = None) -> None:
             print("   no dataset yet — running the data stage", file=sys.stderr)
             results["data"] = worker_train.stage_dataset(data_dir)
         print(f"-> training ({plan.device}, {plan.dtype}) — this is the slow part")
-        info = worker_train.train(plan, data_dir, out_dir)
+        try:
+            info = worker_train.train(plan, data_dir, out_dir)
+        except RuntimeError as err:
+            # Missing training extras are a setup step, not a crash. Print the
+            # install line and exit non-zero so a script can tell.
+            print(f"\n{err}", file=sys.stderr)
+            raise SystemExit(3) from err
         results["fit"] = info
         print(f"   done in {time.time() - t0:.0f}s, loss {info['trainLoss']}")
         print(f"   adapter -> {out_dir / 'adapter'}\n")

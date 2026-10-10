@@ -203,6 +203,31 @@ def _dataset_module() -> tuple[Any, Any]:
     return build, validate
 
 
+def require_training_deps() -> None:
+    """Fail with the install command rather than a bare ImportError.
+
+    A normal install deliberately does not carry torch — the gateway must stay at
+    four dependencies — so the first thing a user hits when following the
+    instructions is `ModuleNotFoundError: No module named 'torch'`. That reads
+    like a broken product rather than a missing extra.
+    """
+    missing: list[str] = []
+    for mod, pkg in (("torch", "torch"), ("transformers", "transformers"),
+                     ("peft", "peft"), ("datasets", "datasets")):
+        try:
+            __import__(mod)
+        except ImportError:
+            missing.append(pkg)
+    if missing:
+        raise RuntimeError(
+            "training needs extra packages that a normal install does not carry "
+            f"(missing: {', '.join(missing)}).\n\n"
+            "  pip install 'outfall[train]'\n"
+            "  # or, from a checkout:\n"
+            "  uv pip install torch transformers peft datasets\n"
+        )
+
+
 def stage_dataset(out_dir: Path) -> dict:
     """Build and validate the dataset. Refuses to continue if it is not clean."""
     build, validate_mod = _dataset_module()
@@ -228,6 +253,7 @@ def stage_dataset(out_dir: Path) -> dict:
 
 def train(plan: TrainPlan, data_dir: Path, out_dir: Path) -> dict:
     """LoRA fine-tune. Assistant tokens only; no gradient checkpointing."""
+    require_training_deps()
     import torch
     from peft import LoraConfig, get_peft_model
     from torch.utils.data import Dataset as TorchDataset
@@ -338,6 +364,7 @@ def evaluate(plan: TrainPlan, data_dir: Path, out_dir: Path) -> dict:
     marked as having lost the substance. Coverage is the honest measure, and
     strict is reported beside it rather than instead of it.
     """
+    require_training_deps()
     import re
 
     import torch
