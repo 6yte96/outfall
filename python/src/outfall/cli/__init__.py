@@ -23,6 +23,7 @@ Commands:
   serve [--port N]    Run the OpenAI/Anthropic gateway + dashboard
   kill [--force]      Stop running serve instances (SIGTERM, then SIGKILL)
   validate            Print config validation issues (exit code 1 when found)
+  train [stages]      Fine-tune the worker (plan/data/fit/eval/gguf/register)
   help                Show this help
 
 Global options:
@@ -85,6 +86,10 @@ async def _run(cmd: str, args: list[str], config: str | None) -> None:
         from . import serve
 
         await serve.main(args, config)
+    elif cmd == "train":
+        from . import train as train_cmd
+
+        await train_cmd.main(args, config)
     elif cmd == "kill":
         from . import kill
 
@@ -115,7 +120,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     has_help = "--help" in rest or "-h" in rest
-    if has_help and rest[0] != "chat":
+    if has_help and rest[0] not in ("chat", "train"):
         print(HELP)
         return
 

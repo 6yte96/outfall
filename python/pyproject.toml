@@ -55,5 +55,15 @@ mypy_path = "src"
 warn_unused_ignores = true
 disable_error_code = ["type-arg"]
 
+# The training path pulls in torch/transformers/peft. Those are NOT runtime
+# dependencies of the gateway — they are only needed by `outfall train` — so
+# they are absent from a normal install and mypy cannot resolve them. They are
+# declared here as untyped modules rather than silenced per-import, so the rest
+# of the file stays strictly checked.
+[[tool.mypy.overrides]]
+module = ["torch", "torch.*", "transformers", "transformers.*", "peft", "peft.*", "datasets", "datasets.*", "rewrite_dataset", "rewrite_dataset.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
 [tool.pytest-asyncio]
 asyncio_mode = "auto"
