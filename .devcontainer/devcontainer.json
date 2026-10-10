@@ -1,0 +1,23 @@
+{
+  "name": "Outfall worker training",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "features": {
+    "ghcr.io/devcontainers/features/git:1": {}
+  },
+  "onCreateCommand": "cd python && uv sync --all-extras",
+  "postCreateCommand": "echo 'ready: cd python && uv run pytest -q'",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "ms-python.mypy-type-checker"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/workspaces/outfall/python/.venv/bin/python"
+      }
+    }
+  },
+  "remoteUser": "codespace",
+  "postStartCommand": "echo 'Outfall codespace ready. cd python && uv run pytest -q'"
+}

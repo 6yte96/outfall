@@ -28,6 +28,102 @@ def _all_seed_keys() -> set[str]:
     )
 
 
+def test_hyphenated_english_is_not_a_project_name() -> None:
+    """The floor must not rewrite ordinary phrases.
+
+    Found by the dataset validator: the coined-project rule accepted any
+    3+ character hyphen segment, so "after-the-fact" matched on the segment
+    "the" and "deleted-but-open" matched on "but". Briefs came out as
+    `supports [project] verification` and `for example [project] files`.
+
+    This corrupts nearly every brief, because hyphenated English is everywhere.
+    Real project names must still be caught — that direction is asserted too.
+    """
+    from outfall.privacy.generalise import generalise
+
+    ordinary = [
+        "supports after-the-fact verification",
+        "for example deleted-but-open files",
+        "a local-first design with a dead-letter queue",
+        "cache-aside read-through write-through",
+        "explain the trade-off between at-most-once and at-least-once delivery",
+    ]
+    for phrase in ordinary:
+        assert generalise(phrase).removed == {}, phrase
+
+    identifying = [
+        "the acme-portal repo is failing",
+        "the hotdog-stand-api service is down",
+        "work inside nova-platform",
+    ]
+    for phrase in identifying:
+        assert generalise(phrase).removed, phrase
+
+
+def test_three_segment_compounds_are_ambiguous_and_redact() -> None:
+    """A 3+ segment lowercase compound cannot be told from a project name.
+
+    `read-your-writes` and `hotdog-stand-api` are structurally identical. The
+    floor treats both as identity, which mangles the first. That is the
+    deliberate bias for a privacy gate — under-redacting one project name is
+    recoverable, leaking one is not.
+
+    Pinned so that changing it is a conscious decision rather than a drive-by
+    edit, and so the limitation stays written down.
+    """
+    from outfall.privacy.generalise import generalise
+
+    assert generalise("a read-your-writes consistency requirement").removed
+    assert generalise("the hotdog-stand-api service").removed
+
+
+def test_dataset_validates_clean() -> None:
+    """Every label must survive the runtime, not just look plausible.
+
+    A DELEGATE line the parser cannot read, an ASK envelope with a forbidden
+    field, or a target the generaliser still has work to do all teach the worker
+    to produce output the product cannot use — and nothing catches it until
+    inference. This is the gate before shipping a dataset.
+    """
+    from rewrite_dataset.validate import validate
+
+    reports = validate()
+    failures = [r for r in reports if not r.ok]
+    assert not failures, [
+        f"[{r.kind}] {r.seed_key}: {r.problems}" for r in failures[:10]
+    ]
+    assert len(reports) > 80
+
+
+def test_validator_would_catch_a_bare_delegate() -> None:
+    """A validator that cannot fail is not a validator.
+
+    `DELEGATE` with no brief parses fine and is exactly what an untrained worker
+    emits — the router falls back to forwarding the conversation. Shipping that as
+    a label would train the behaviour we are trying to remove.
+    """
+    from rewrite_dataset.build import Example
+    from rewrite_dataset.validate import check_delegate
+
+    bare = Example(messages=[], target="DELEGATE", kind="delegate")
+    problems = check_delegate(bare)
+    assert any("bare DELEGATE" in p for p in problems), problems
+
+
+def test_validator_would_catch_a_leaked_path() -> None:
+    from rewrite_dataset.build import Example
+    from rewrite_dataset.validate import check_leakage
+
+    leaky = Example(
+        messages=[],
+        target="DELEGATE update src/auth/login.ts to send a token",
+        kind="delegate",
+        required_absent=["src/auth/login.ts"],
+    )
+    problems, _warnings = check_leakage(leaky)
+    assert any("leaked" in p for p in problems), problems
+
+
 def _load() -> list[dict]:
     return [json.loads(json.dumps(e.__dict__, ensure_ascii=False)) for e in build.generate()]
 

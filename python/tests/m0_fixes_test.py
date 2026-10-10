@@ -152,7 +152,11 @@ def test_delegate_signal_is_case_insensitive():
 
     for bare in ("DELEGATE", "Delegate:", "delegate", "  DELEGATE  "):
         assert has_delegate_signal(bare), bare
-        assert "without a reason" in extract_delegate_reason(bare), bare
+        # The signal fires, but there is no brief: an empty reason makes the
+        # router fall back to forwarding the conversation. See the note on
+        # `extract_delegate_reason` — returning a placeholder string here made
+        # that string the outbound payload.
+        assert extract_delegate_reason(bare) == "", bare
 
     # And it must be stripped, never shown to the user as prose.
     assert strip_control_tokens("Delegate: needs help") == ""
@@ -178,10 +182,19 @@ def test_bare_delegate_is_stripped():
     assert strip_control_tokens("DELEGATE:") == ""
 
 
-def test_bare_delegate_gets_a_default_reason():
-    from outfall.core.decision import extract_delegate_reason
+def test_bare_delegate_yields_no_brief():
+    """A bare DELEGATE authors nothing, so it must not invent a reason.
 
-    assert "without a reason" in extract_delegate_reason("DELEGATE")
+    This used to return "worker requested delegation without a reason", and that
+    string became the outbound payload verbatim — the frontier model received it
+    as the entire task. An untrained worker emits a bare DELEGATE often (measured
+    on qwen2.5:1.5b), so this was easy to hit and hard to spot, because the
+    placeholder reads like a reasonable explanation in the logs.
+    """
+    from outfall.core.decision import extract_delegate_reason, has_delegate_signal
+
+    assert has_delegate_signal("DELEGATE"), "the signal itself must still fire"
+    assert extract_delegate_reason("DELEGATE") == ""
 
 
 def test_json_wrapped_reason_is_unwrapped():

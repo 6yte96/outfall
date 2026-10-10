@@ -139,7 +139,17 @@ _PRODUCTISH = (
     r"portal|platform|service|monorepo|microservice|api|backend|frontend|dashboard|"
     r"console|server|infra|infrastructure|pipeline|cluster|stack|system|suite"
 )
-_COINED = r"(?:[a-z]{3,}-){2,}[a-z]{3,}"
+# A coined prefix is a *word*, and English function words are short: "the",
+# "but", "for", "not", "you". Requiring 4+ characters per segment is what keeps
+# `after-the-fact` and `deleted-but-open` out. At 3+ they qualified, so the floor
+# rewrote ordinary English into `[project]` — `supports [project] verification`
+# and `for example [project] files`. That corrupts every brief that happens to
+# contain a hyphenated phrase, which is most of them.
+#
+# The cost is a real three-segment name with a 3-character middle segment
+# (`acme-io-kit`) no longer matches here. Under-redacting one project name is
+# recoverable; mangling every sentence is not.
+_COINED = r"(?:[a-z]{4,}-){2,}[a-z]{3,}"
 # The quoted-name alternative only fires when the quoted token stands alone as a
 # word — not when it is a key inside a dict/JSON payload. Matching `'goal':` would
 # corrupt every structured envelope the router sends, so `{`, `,`, `:` and `=`

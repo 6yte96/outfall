@@ -57,7 +57,14 @@ def extract_delegate_reason(text: str) -> str:
                     return inner.strip()
         return reason
     if DELEGATE_BARE_RE.search(stripped):
-        return "worker requested delegation without a reason"
+        # A worker that escalated without writing a task has authored nothing.
+        # Returning an empty brief makes the router fall back to forwarding the
+        # conversation, which at least carries the request. Returning this
+        # human-readable placeholder instead meant it became the outbound payload
+        # verbatim: the frontier model received "worker requested delegation
+        # without a reason" as the entire task. An untrained worker emits a bare
+        # DELEGATE often, so this was easy to hit.
+        return ""
     return "complex task"
 
 
