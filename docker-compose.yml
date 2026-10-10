@@ -1,0 +1,28 @@
+version: '3.8'
+
+services:
+  outfall-train:
+    # Use the same devcontainer image as the repo's .devcontainer.json
+    image: mcr.microsoft.com/devcontainers/python:3.12
+    # Share the workspace volume so changes are reflected
+    volumes:
+      - ./:/workspaces/outfall
+    working_dir: /workspaces/outfall/python
+    # Install extra packages needed for training (torch etc.)
+    # The devcontainer already has uv and Python 3.12
+    # We run uv sync --all-extras to install torch/transformers/peft/datasets
+    command: |
+      sh -c "
+      echo 'Setting up training environment...'
+      cd /workspaces/outfall/python
+      uv sync --all-extras
+      echo 'Training ready. Run: uv run outfall train all'
+      bash
+      "
+    # Interactive TTY so you can run commands directly
+    # Remove tty: true if you want non-interactive
+    tty: true
+    stdin_open: true
+    # Optional: expose ports if you want to inspect logs, etc.
+    # ports:
+    #   - "8787:8787"
