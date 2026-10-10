@@ -1,0 +1,228 @@
+# Worker Modes — the two ways a task gets done
+
+**Status:** Mode 1 shipped and verified · Mode 2 partially shipped, **blocked on a
+known bug** (§5) · Subagents not started
+
+This is the product picture. Everything else in `docs/` is detail under it.
+
+---
+
+## 0. The one idea
+
+**The local worker is the agent. Frontier models are capability it borrows.**
+
+Both modes obey the same rule, and it is the only invariant that matters:
+
+> **The worker authors every byte that leaves the machine.**
+
+Consequences that follow from that rule, and which we should refuse to trade away:
+
+- The external model receives a **description of the problem**, not the machine.
+- A weak or untrained worker produces a *blunter brief* — never a leak. Quality is
+  bought by better workers; safety is not bought by better workers.
+- The deterministic gate (`privacy/generalise.py` → `detector.py`) is the **floor
+  under** that authorship, not the authorship itself. It is a guarantee, not the
+  feature.
+
+The last point is the one most easily lost. A product whose story is "we regex your
+prompt" is a scrubber. The scrubber is worth having and worth keeping, but it is the
+part we could have bought off-the-shelf. The worker writing the brief is the part
+that is ours.
+
+---
+
+## 1. Mode 1 — Guide *(the worker does the work)*
+
+> **Only the worker touches the machine. It borrows *instruction*, not labour.**
+
+The worker is stuck on *how* to do something with its own tools. It asks a teacher
+for a **guide**, receives the whole answer as a `.md` document, and then applies
+that guide locally to completion.
+
+Worked example:
+
+```
+user  → "how do I fine-tune the kernel on Fedora?"
+worker → needs the procedure, not the answer
+guide  ← teacher returns: AID / # guide / 1. install kernel-devel …
+worker → executes each step against the local machine, locally
+result → kernel configured. Nothing about this machine was ever transmitted.
+```
+
+Properties:
+
+- **Nothing task-specific leaves.** The only outbound payload is a goal-shaped
+  envelope: `{goal, tools, attempt, errorClass}`. No conversation, no file
+  contents, no paths that survived the floor.
+- **Repeat cost → \$0, while the note is fresh.** A knowledge note keyed on a
+  normalised goal signature is served locally next time, so the same task never
+  leaves twice. After `stalenessDays` (default 30) a note is deliberately
+  **re-asked** rather than trusted — the guide may have gone stale. So the saving is
+  real but not permanent, which is the honest version of "it gets cheaper over time".
+- **The frontier model never sees the machine, even transiently.**
+- Latency is the price: a round trip before any work starts.
+
+Shipped as `ASK`/`AID` — see `docs/ASK-SPEC.md` for envelope format, knowledge
+directory and audit schema. 19 tests in `tests/ask_test.py`.
+
+**Verified** (teacher payload captured with a planted marker in the user's message):
+
+```
+[system] You are the teacher inside Outfall… You do NOT execute anything — you
+         return a concise instruction the worker follows locally.
+[user]   ASK envelope: {"attempt":null,"errorClass":null,
+                        "goal":"how do I tune the kernel? read [file] token ZEBRAFISH9",
+                        "tools":[]}
+
+  machine path leaked: False     ← generalised to [file] by the floor
+```
+
+### Known limitation
+
+The worker **no longer emits `ASK` automatically.** Automatic asking needed the
+hand-rolled tool loop that was deliberately deleted (§7b of `HANDOFF.md`), so today
+Mode 1 is reachable only when the user asks for it: `?ask …` on the CLI, or
+`target: {mode: "ask"}` from a harness.
+
+This is a real gap against the vision. In the full picture the worker discovers it
+is stuck and asks unprompted. Restoring that needs a turn boundary — which is M12
+(§4), not a prompt change.
+
+---
+
+## 2. Mode 2 — Delegated *(the frontier model does the work)*
+
+> **The worker writes the brief, then runs a frontier model against it.**
+
+The task genuinely needs stronger reasoning. The worker writes a **brief** — a
+complete, actionable description of the work, written for a model that cannot see
+this machine — and then drives a frontier model with it.
+
+Worked example:
+
+```
+user   → "refactor src/auth/login.ts in the acme-portal repo — it sends full
+          card numbers to our payments API and leaks them on the error path"
+worker → writes: "refactor an authentication module that logs full card numbers to
+          a payments API and leaks them on the error path. Return a diff."
+worker → spawns a subagent process, points it at the frontier model, streams back
+result → diff applied locally. The frontier model saw a task, not a repository.
+```
+
+Properties:
+
+- **The brief is the payload.** Not the conversation. The worker decides what the
+  remote model is told, and the remote model is told only that.
+- **Subagent.** The worker creates a child process/agent to run the frontier model,
+  so the frontier's output streams back into a local execution rather than replacing
+  it. The worker keeps ownership of the machine throughout.
+- **The floor still runs** on the brief — a guarantee, not the mechanism.
+
+Shipped in part: the worker prompt, the delegation chain, target matching, quotas,
+provider failover, cost accounting, the floor. **Not** working: see §5.
+
+---
+
+## 3. What makes the worker good
+
+The worker's craft is **authorship** — writing a prompt that a stranger can act on
+without learning anything about you. Concretely:
+
+- **Complete.** The remote model cannot ask a follow-up question. The brief must
+  carry the work itself: what to produce, technique, the failure to fix.
+- **De-identified.** Machine specifics describe the *setup*, not the *problem*:
+  not `src/auth/login.ts in acme-portal` but "an authentication module that sends
+  full card numbers to a payments API".
+- **Honest about difficulty.** Delegating is not failure; answering directly is
+  preferred, so the worker's judgement of when to escalate is part of its skill.
+
+**Any local model can be the worker.** Outfall's fine-tune is deliberately *light* —
+it shapes identity and authorship, not new capability — so a 3B and a 7B are both
+legitimate workers. That is not the current focus; it is the reason the worker
+interface is two protocol lines rather than a tool schema.
+
+Measured, and worth repeating because it is counter-intuitive: **a 3B and a 7B
+worker both leak nothing.** Safety is a function of the floor, not the hardware.
+Better hardware buys a better brief, not a safer one.
+
+---
+
+## 4. Roadmap mapping
+
+| Piece | Mode | State |
+|---|---|---|
+| Worker prompt + DELEGATE contract | 2 | shipped |
+| Delegation chain, quotas, failover, cost | 2 | shipped |
+| Deterministic floor (generalise → redact → block) | both | shipped |
+| `ASK`/`AID` teacher chain, knowledge directory | 1 | shipped, user-triggered only |
+| **Worker authors the payload** | 2 | **broken — §5** |
+| Worker auto-asks when stuck | 1 | not started (needs a turn boundary) |
+| Subagent process per delegation | 2 | not started (M12) |
+| Light fine-tune of the worker | both | spec + dataset + Colab notebook written; **no training run** |
+
+M12 (agent-to-agent layer, typed message bus, MCP) is where the subagent work
+lands. See `docs/PYTHON-MIGRATION.md`.
+
+---
+
+## 5. Blocking bug — Mode 2 forwards the wrong thing
+
+**Mode 2 does not currently do what this document describes.** The worker's brief
+is discarded before the request is made.
+
+`core/router.py:535` builds the outbound payload from the conversation:
+
+```python
+context_messages = [m for m in state.messages if m.get("role") != "system"]
+```
+
+`state.messages` holds the **original** conversation. The brief arrives as the
+`message` argument and is used for exactly one thing — `_build_chain(message, …)`,
+picking *which* provider to call. So the worker decides **whether** and **where** to
+delegate, and contributes **nothing** to *what* is delegated.
+
+Proven by planting a unique marker in the brief and capturing the provider call:
+
+```
+worker wrote a brief containing 'ZEBRAFISH9'
+  brief marker present in outbound payload: False   ← the brief is dropped
+  machine path 'src/auth/login.ts' present:  False   ← floor removed it
+  repo name 'acme-portal' present:         False   ← floor removed it
+  placeholder '[file]' present:             True   ← floor did all the work
+```
+
+The frontier model receives a system prompt and the **regex-reduced original user
+text**. The worker is a routing decision, not an author.
+
+A second instance at `core/router.py:622` sets `sanitized_task` from the brief and
+then overwrites it with the context's user message, so the **audit log also records
+the reduced original** rather than the brief.
+
+This contradicts the worker prompt's own words — *"That line is the only thing the
+external model sees"* — and it makes the fine-tune worthless, since it would be
+training output that is thrown away before the request leaves.
+
+**Fix** — forward the brief; the floor stays underneath it:
+
+```python
+context_messages: list[ChatMessage] = [{"role": "user", "content": message}]
+```
+
+**Required regression test:** plant a marker in the brief, assert it reaches the
+provider. That assertion is what was missing, and it is the check that would have
+caught this.
+
+---
+
+## 6. What we are not claiming
+
+Kept honest deliberately, because this document is the thing most likely to drift
+into a sales pitch:
+
+- The floor **removes recognised patterns, not meaning.** A person's name, a date of
+  birth, or prose describing the business will pass through. The PII scenario on the
+  marketing site shows exactly that, marked as kept.
+- The floor does **not rephrase.** It produces the user's sentence with holes, not a
+  brief written for a stranger. That gap is what the worker's authorship closes.
+- No cost-savings percentage. It depends entirely on the workload.
+- Mode 2 does not currently work as described (§5).

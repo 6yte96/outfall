@@ -5,6 +5,10 @@ Read this first, then `AGENTS.md` for the module map.
 
 Everything below was verified by running it. Commands and outputs are real.
 
+> **The product picture is `docs/WORKER-MODES.md`** — the two modes, the invariant
+> that makes them work, and a known bug that currently stops Mode 2 from working as
+> described. Read that before §1 here; this document is the build log underneath it.
+
 ---
 
 ## TL;DR
@@ -28,10 +32,21 @@ answers trivial ones itself, drives local tools for workspace work, and escalate
 genuinely hard reasoning to frontier LLMs — through a privacy gate that scans and
 rewrites every outbound conversation.
 
+**Full picture, with the two modes and the invariant that ties them together, is in
+`docs/WORKER-MODES.md`.** In short: *the worker authors every byte that leaves the
+machine*, and there are two ways a task gets done — the worker borrows a **guide**
+and does the work itself (Mode 1, shipped), or the worker writes a **brief** and
+runs a frontier model against it (Mode 2, currently blocked on a bug).
+
 The thesis is *not* cost arithmetic. It is: **the local model is the agent; frontier
 LLMs are a tool it calls on its own behalf.** Keep this framing. Cost *estimation*
 was explicitly ruled out of scope (it is a fabricated number — tokens × a
 hand-typed price table, and $0.00 when pricing is unset).
+
+⚠️ The privacy gate is the **floor under** worker authorship, not the mechanism.
+A story that leads with "we regex your prompt" describes a scrubber — the part we
+could have bought off the shelf. The worker's rewriting is the part that is ours.
+See `WORKER-MODES.md` §0 and §5.
 
 Surfaces: OpenAI-compatible `/v1/chat/completions`, Anthropic-compatible
 `/v1/messages`, a vanilla-JS dashboard SPA (no build step), and a 9-command CLI.
@@ -461,6 +476,21 @@ surface went with the rewriter. The rest:
   3. **OAuth** for Claude + Codex — turns "I have no API key" into "I already pay
      for Claude Pro". Highest product leverage, biggest chunk of work.
 - **Deferred:** combos, inbound API keys per client, multi-tenancy, cloud sync.
+
+### Ordered next steps, per `docs/WORKER-MODES.md`
+
+1. **Fix Mode 2 authorship** — one line at `core/router.py:535`; forward the worker's
+   brief instead of the raw conversation. Blocked-on bug, documented in `WORKER-MODES.md`
+   §5 with the marker test that proves it and the regression test that must accompany it.
+   Until this lands, the worker is a *routing decision* and not an *author*, and the
+   fine-tune would be training output that gets discarded.
+2. **Restore worker auto-ask** — Mode 1 is user-triggered only (`?ask`), because
+   automatic asking needed the deleted tool loop. Needs a turn boundary, so it lands
+   with M12.
+3. **Subagent process per delegation** — Mode 2's second half; also M12.
+4. **Train the worker** — dataset, eval harness and Colab notebook exist
+   (`python/tools/rewrite_dataset/`); no run has been performed. This is only worth
+   doing *after* step 1, since until then the brief is thrown away.
 
 Reference studied: `9router` (cloned to `/tmp/9router`, gone). 133 providers, 27
 OAuth flows, combos, SQLite with a 4-driver fallback chain. Its own `CLAUDE.md`

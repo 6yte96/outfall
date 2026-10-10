@@ -254,6 +254,12 @@ Built on M1 contracts, not bolted on:
 5. **Structured delegation results** — pydantic `DelegationResult` fields with JSON
    schema; remote agents return validated artifacts, not prose.
 
+M12 is where the two modes in `docs/WORKER-MODES.md` get finished: item 2 is Mode 2's
+**subagent** (the worker spawns a child agent to run the frontier model), and the
+turn boundary it needs is what lets the worker **auto-ask** in Mode 1. Note that M12 is
+blocked behind a prerequisite that is not on this list: Mode 2 currently discards the
+worker's brief before the request leaves — see `docs/WORKER-MODES.md` §5.
+
 ---
 
 ## 4. Port order & milestones

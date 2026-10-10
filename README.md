@@ -10,6 +10,30 @@ agent loop and tool calls come from the harness that drives this router, so the 
 the delegation contract stay under your control. Ships as a library, an
 OpenAI/Anthropic-compatible gateway, a CLI, and a paper-and-ink control-room dashboard.
 
+## The one invariant
+
+> **The worker authors every byte that leaves the machine.**
+
+The frontier model receives a description of the problem, never the machine. There are two ways a
+task gets done, and both obey that rule:
+
+| | **Mode 1 — Guide** | **Mode 2 — Delegated** |
+|---|---|---|
+| Who works | the **worker**, locally | a **frontier model** the worker runs |
+| What leaves | a goal-shaped envelope only | the worker's **brief** — a task, not a conversation |
+| Use it when | the worker is stuck on *how* | the work genuinely needs stronger reasoning |
+| Repeat cost | **\$0** while the knowledge note is fresh (default 30d) | normal provider cost |
+
+Mode 1 is shipped: the worker asks a teacher for *instruction*, gets the whole answer back as a
+`.md` guide, and applies it itself. Mode 2 delegates the work behind a brief the worker wrote.
+Full spec, roadmap and a known bug that currently stops Mode 2 working as described:
+**[`docs/WORKER-MODES.md`](docs/WORKER-MODES.md)**.
+
+The privacy gate below is the **floor under** that authorship, not the mechanism. It is the
+guarantee — it runs no matter what the worker writes, which is why a 3B and a 7B worker are
+equally safe. But a product whose story is "we regex your prompt" describes a scrubber. The
+worker writing the brief is the part that isn't commodity.
+
 ## Core Idea
 
 ```
@@ -24,11 +48,11 @@ user request
          │  a description of the PROBLEM, not the machine
          ▼
 ┌──────────────────────┐  generalise → redact   ┌──────────────────────┐
-│   PRIVACY GATE       │  → rescan → block if   │  paths, hosts, repos │
-│  nothing leaves the  │────▶  critical          │  and secrets replaced│
-│  perimeter unfiltered│                        │  (no model involved) │
+│   FLOOR (the gate)   │  → rescan → block if   │  paths, hosts, repos │
+│  runs whatever the   │────▶  critical          │  and secrets replaced│
+│  worker wrote        │                        │  (no model involved) │
 └────────┬─────────────┘                        └──────────────────────┘
-         │  sanitized, token-bounded task contract
+         │  the worker's brief, token-bounded
          ▼
 ┌──────────────────────┐                        ┌──────────────────────┐
 │  REMOTE specialist   │───────────────────────▶│ DelegationResult     │
@@ -38,6 +62,11 @@ user request
 
 - The worker **is** the agent: it answers what it can, and delegates only what
   genuinely needs frontier capability. One turn, two moves.
+
+> ⚠️ **Known bug:** Mode 2 currently forwards the *regex-reduced original conversation* instead
+> of the worker's brief, so the worker is presently a routing decision and not an author. Proven
+> and detailed in [`docs/WORKER-MODES.md` §5](docs/WORKER-MODES.md). The diagram above shows the
+> intended behaviour.
 - Anything it hands off is redacted first — detection is deterministic regex + Luhn,
   so untrusted content can't talk its way past the gate.
 - Think "outbound Cloudflare for AI requests": one control point in front of all remote AI
