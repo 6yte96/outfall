@@ -215,6 +215,35 @@ async def test_malformed_ask_falls_through_instead_of_looping(tmp_path) -> None:
     assert len(local.prompt_history) == 1  # no recovery turn for a bad envelope
 
 
+async def test_escalation_after_the_recovery_turn_is_not_lost(tmp_path) -> None:
+    """Ask, get the guide, then escalate — the escalation must survive.
+
+    The recovery turn can decide the work still needs a frontier model. That
+    brief lands on `state.delegate_brief`, but the outer turn was still holding
+    the original `ASK {...}` text, so it fell through the DELEGATE check and
+    returned the raw envelope to the user as if it were an answer. The
+    escalation vanished with no error anywhere.
+    """
+    local = FakeLocal([
+        ASK_LINE,
+        "DELEGATE Explain how to reduce swap thrashing on a Linux host",
+    ])
+    remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    result = await router.chat("what's the weather in berlin?")
+    await router.stop()
+
+    assert any(ev.type == "delegation_sent" for ev in result.events)
+    # Teacher first, then the frontier. They share a provider in this config, so
+    # the delegation is the *last* call.
+    assert len(remote.calls) == 2
+    frontier_payload = json.dumps(remote.calls[-1]["messages"])
+    assert "swap thrashing" in frontier_payload
+    # And the ASK envelope was never handed to the user as prose.
+    assert "ASK" not in result.text
+    assert "goal" not in result.text
+
+
 async def test_user_ask_round_trip_writes_knowledge(tmp_path) -> None:
     """The surviving teacher path: envelope, privacy, audit, knowledge note."""
     local = FakeLocal(["worker would answer this but must not"])

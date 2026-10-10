@@ -513,6 +513,20 @@ class Outfall:
             outcome = await self._auto_ask(response, state, track, events)
             if outcome is not None:
                 return outcome
+            # The recovery turn can escalate in its own right: the worker got the
+            # guide and decided the work still needs a frontier model. That brief
+            # is on `state`, so delegate with it. Without this check the outer
+            # turn fell through and returned the raw `ASK {...}` line to the user
+            # as if it were an answer — the escalation was silently lost.
+            if state.delegate_brief.strip():
+                track(
+                    create_event(
+                        "delegation_sent",
+                        {"reason": state.delegate_brief, "iteration": state.iteration,
+                         "afterAsk": True},
+                    )
+                )
+                return None
 
         # Explicit escalation. The worker asking for a stronger model is a
         # legitimate signal — unlike the old capability-refusal regexes, which
@@ -907,14 +921,13 @@ class Outfall:
         goal = str(payload.get("goal") or "")
         tools = [str(t) for t in (payload.get("tools") or [])]
 
-        track(create_event("ask_sent", {"goal": goal, "tools": tools}))
+        # `_ask_help` emits ask_sent / ask_result itself, on the same tracker.
+        # Emitting them here too double-counted both in the event log and in the
+        # dashboard console.
         out = await self._ask_help(goal, tools, track)
         if out is None:
             track(create_event("ask_rejected", {"reason": "teacher did not answer"}))
             return None
-        track(create_event("ask_result", {"goal": goal,
-                                          "provider": out.get("provider", ""),
-                                          "fromKnowledge": bool(out.get("from_knowledge"))}))
 
         # Hand the guide back to the worker and give it one turn to act on it.
         # This is the turn boundary Mode 1 needed: without it the worker had
