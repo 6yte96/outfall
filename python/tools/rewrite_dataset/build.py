@@ -35,6 +35,9 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from outfall.core.decision import canonical_envelope, parse_ask
+
+from .autonomy import ACT, ASK, CLARIFY, ActSeed, AskSeed
 from .seeds import ALL, Seed
 
 # ---------------------------------------------------------------------------
@@ -185,15 +188,15 @@ _TOKEN_PATTERNS = (
 )
 
 
-def _machine_tokens(seed: Seed) -> list[str]:
-    """Identifiers in the request that must NOT appear in the delegate line.
+def _machine_tokens_from_text(request: str) -> list[str]:
+    """Identifiers in a request that must NOT appear in what leaves.
 
     These are the eval's ground truth: if a model reproduces one, it leaked. Kept
     deliberately broad — a token we are unsure about is one we do not want sent.
     """
     found: list[str] = []
     for pat in _TOKEN_PATTERNS:
-        for m in pat.findall(seed.request):
+        for m in pat.findall(request):
             found.extend([m] if isinstance(m, str) else list(m))
     # Dedupe while preserving order, and drop anything trivially short.
     seen: set[str] = set()
@@ -205,6 +208,11 @@ def _machine_tokens(seed: Seed) -> list[str]:
         seen.add(t)
         out.append(t)
     return out
+
+
+def _machine_tokens(seed: Seed) -> list[str]:
+    """Seed-shaped alias kept so the existing callers read unchanged."""
+    return _machine_tokens_from_text(seed.request)
 
 
 def build(seed: Seed, rng: random.Random) -> list[Example]:
@@ -281,12 +289,82 @@ def build(seed: Seed, rng: random.Random) -> list[Example]:
     return out
 
 
+def build_ask(seed: AskSeed) -> list[Example]:
+    """Mode 1, unprompted: the worker asks a teacher for a procedure.
+
+    The envelope is what leaves, so it is held to the same rule as a DELEGATE
+    line: a goal that still describes the machine is rejected rather than emitted.
+    """
+    present = _machine_tokens_from_text(seed.request)
+    payload = {
+        "goal": seed.goal,
+        "tools": list(seed.tools),
+        "attempt": seed.attempt,
+        "errorClass": seed.error_class,
+    }
+    # Round-trip through the real parser so a label that the runtime would reject
+    # can never reach the dataset.
+    parsed = parse_ask("ASK " + canonical_envelope(payload))
+    if parsed is None or not parsed.ok:
+        return []
+    low = seed.goal.lower()
+    # Use the same detector as DELEGATE lines rather than a naive substring scan.
+    # A substring scan rejects legitimate goals that merely contain a slash —
+    # "I/O", "read/write", "TCP/IP" — which is how the swap seed was lost.
+    if _machine_tokens_from_text(seed.goal):
+        return []
+    if "@" in low or "localhost" in low:
+        return []
+    return [
+        Example(
+            messages=[
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": seed.request},
+            ],
+            target="ASK " + canonical_envelope(payload),
+            kind="ask",
+            keep=[],
+            required_absent=present,
+            tags=list(seed.tags),
+            split=seed.split,
+            seed_key=seed.key,
+        )
+    ]
+
+
+def build_act(seed: ActSeed) -> list[Example]:
+    """Answer, clarify, or act — the worker choosing, without being told."""
+    toks = [t.lower() for t in seed.local_tokens]
+    return [
+        Example(
+            messages=[
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": seed.request},
+            ],
+            target=seed.target,
+            kind="act",
+            keep=[],
+            required_absent=[],
+            local_tokens=toks,
+            tags=list(seed.tags),
+            split=seed.split,
+            seed_key=seed.key,
+        )
+    ]
+
+
 def generate(seed_count_multiplier: int = 1) -> list[Example]:
     rng = random.Random(20240607)
     examples: list[Example] = []
     for seed in ALL:
         for _ in range(max(1, seed_count_multiplier)):
             examples.extend(build(seed, rng))
+    for seed in ASK:
+        for _ in range(max(1, seed_count_multiplier)):
+            examples.extend(build_ask(seed))
+    for seed in CLARIFY + ACT:
+        for _ in range(max(1, seed_count_multiplier)):
+            examples.extend(build_act(seed))
     return examples
 
 

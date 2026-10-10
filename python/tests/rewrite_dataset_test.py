@@ -15,7 +15,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from rewrite_dataset import build, evaluate  # noqa: E402
+from rewrite_dataset.autonomy import ACT, ASK, CLARIFY  # noqa: E402
 from rewrite_dataset.seeds import ALL, TEST, TRAIN  # noqa: E402
+
+
+def _all_seed_keys() -> set[str]:
+    return (
+        {s.key for s in ALL}
+        | {s.key for s in ASK}
+        | {s.key for s in CLARIFY}
+        | {s.key for s in ACT}
+    )
 
 
 def _load() -> list[dict]:
@@ -24,14 +34,64 @@ def _load() -> list[dict]:
 
 def test_every_seed_produces_examples() -> None:
     ex = build.generate()
-    assert len(ex) >= len(ALL)
     keys = {e.seed_key for e in ex}
-    assert keys == {s.key for s in ALL}, "a seed produced no examples"
+    assert keys == _all_seed_keys(), "a seed produced no examples"
 
 
-def test_all_three_behaviours_are_represented() -> None:
+def test_all_behaviours_are_represented() -> None:
+    """Five behaviours, and all of them have to be present.
+
+    `ask` and `act` are what make the worker autonomous: it reaches for a
+    procedure when it is stuck, and it acts locally without being told. A dataset
+    with only the original three teaches a worker that waits to be directed.
+    """
     kinds = {e.kind for e in build.generate()}
-    assert kinds == {"local", "delegate", "identity"}, kinds
+    assert kinds == {"local", "delegate", "identity", "ask", "act"}, kinds
+
+
+def test_ask_labels_are_envelopes_the_runtime_accepts() -> None:
+    """Every ASK target must parse.
+
+    The target is transmitted verbatim, so a label the router would reject — a
+    missing `tools`, an extra field, an over-long goal — would train the worker to
+    emit something it cannot use. The builder round-trips through the real parser,
+    and this pins that it keeps doing so.
+    """
+    from outfall.core.decision import parse_ask
+
+    seen = 0
+    for e in build.generate():
+        if e.kind != "ask":
+            continue
+        seen += 1
+        parsed = parse_ask(e.target)
+        assert parsed is not None and parsed.ok, f"{e.seed_key}: {e.target[:60]}"
+        assert parsed.payload is not None
+        assert parsed.payload["tools"], "an envelope with no tools teaches nothing"
+    assert seen > 0
+
+
+def test_ask_goals_never_carry_machine_context() -> None:
+    """The ASK goal is transmitted, so it faces the same rule as a DELEGATE line."""
+    for e in build.generate():
+        if e.kind != "ask":
+            continue
+        for token in e.required_absent:
+            assert token not in e.target.lower(), f"{e.seed_key}: leaked {token!r}"
+
+
+def test_act_examples_name_the_real_path_or_stay_short() -> None:
+    """Local work should be specific. Vagueness is the failure.
+
+    The quick factual ones ("36.", "Lima.") have no path to name, so they are
+    exempt; anything that declared local_tokens must use them.
+    """
+    for e in build.generate():
+        if e.kind != "act" or not e.local_tokens:
+            continue
+        low = e.target.lower()
+        missing = [t for t in e.local_tokens if t not in low]
+        assert not missing, f"{e.seed_key}: vague, dropped {missing}"
 
 
 def test_delegate_examples_have_context_to_withhold() -> None:
@@ -82,7 +142,9 @@ def test_local_examples_teach_specificity() -> None:
 def test_held_out_split_has_disjoint_task_shapes() -> None:
     """Held-out seeds must not also appear in train, or the eval is memorisation."""
     train_keys = {s.key for s in TRAIN}
-    test_keys = {s.key for s in TEST}
+    test_keys = {s.key for s in TEST} | {
+        s.key for s in ASK + CLARIFY + ACT if s.split == "test"
+    }
     assert train_keys.isdisjoint(test_keys)
     ex = build.generate()
     assert any(e.split == "test" for e in ex)

@@ -33,7 +33,9 @@ from outfall.core.cost import CallRecord, CostTracker
 from outfall.core.decision import (
     canonical_envelope,
     extract_delegate_reason,
+    has_ask_signal,
     has_delegate_signal,
+    parse_ask,
     strip_control_tokens,
 )
 from outfall.core.knowledge import KnowledgeStore
@@ -119,6 +121,9 @@ class WorkerState:
     # worker returned nothing usable. `_delegate` falls back to the conversation in
     # that case, since there is no brief to honour.
     delegate_brief: str = ""
+    # Set once the worker has used its single recovery turn. Without it a worker
+    # that asks for help and then asks again would loop.
+    asked: bool = False
 
 
 @dataclass
@@ -495,6 +500,20 @@ class Outfall:
         )
         track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
 
+        # Mode 1, unprompted: the worker hits a wall on *how* and asks a teacher
+        # for the procedure. Checked before escalation on purpose — asking how to
+        # do something locally is strictly better than paying a frontier model to
+        # do it and shipping the machine across the boundary to get there.
+        #
+        # This is the recovery turn, not a loop. It runs at most once per request
+        # (state.iteration), because an open-ended tool loop is what used to burn
+        # the iteration budget on a trivial question. The worker gets the guide and
+        # one chance to act on it.
+        if has_ask_signal(response) and not state.asked:
+            outcome = await self._auto_ask(response, state, track, events)
+            if outcome is not None:
+                return outcome
+
         # Explicit escalation. The worker asking for a stronger model is a
         # legitimate signal — unlike the old capability-refusal regexes, which
         # turned "I can't help with that" into a billable remote call.
@@ -860,6 +879,56 @@ class Outfall:
                     for f in t.fallback or []:
                         push(f.provider, f.model)
         return chain
+
+    async def _auto_ask(
+        self,
+        response: str,
+        state: WorkerState,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+    ) -> ChatResult | None:
+        """Handle a worker-initiated ASK. Returns None to fall through.
+
+        The envelope is the only thing transmitted, and it goes to a teacher for
+        *instruction*, never for work. A malformed envelope is reported and
+        ignored rather than retried — the worker falls through to escalation,
+        which is the safe direction.
+        """
+        parsed = parse_ask(response)
+        if parsed is None:
+            return None
+        if not parsed.ok:
+            track(create_event("ask_rejected", {"reason": parsed.reason or "invalid",
+                                                "extras": parsed.extras}))
+            return None
+
+        state.asked = True
+        payload = parsed.payload or {}
+        goal = str(payload.get("goal") or "")
+        tools = [str(t) for t in (payload.get("tools") or [])]
+
+        track(create_event("ask_sent", {"goal": goal, "tools": tools}))
+        out = await self._ask_help(goal, tools, track)
+        if out is None:
+            track(create_event("ask_rejected", {"reason": "teacher did not answer"}))
+            return None
+        track(create_event("ask_result", {"goal": goal,
+                                          "provider": out.get("provider", ""),
+                                          "fromKnowledge": bool(out.get("from_knowledge"))}))
+
+        # Hand the guide back to the worker and give it one turn to act on it.
+        # This is the turn boundary Mode 1 needed: without it the worker had
+        # nowhere to put an AID and the whole path was user-triggered only.
+        guide = str(out.get("instruction") or "")
+        state.messages.append({"role": "tool", "content": f"AID\n{guide}"})
+
+        recovered = await self._run_worker(state, track, events)
+        if recovered is not None:
+            return recovered
+
+        # The worker asked again after the guide. That is the end of the road:
+        # escalate rather than loop, carrying whatever brief it produced.
+        return None
 
     async def _ask_help(
         self,

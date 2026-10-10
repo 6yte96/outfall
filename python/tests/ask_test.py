@@ -146,23 +146,73 @@ def test_knowledge_store_rotation(tmp_path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_worker_no_longer_auto_asks(tmp_path) -> None:
-    """Worker auto-ask is gone with the loop it depended on.
+async def test_worker_auto_asks_and_gets_one_recovery_turn(tmp_path) -> None:
+    """The worker reaches for a guide on its own, and gets one turn to use it.
 
-    The worker used to emit an `ASK {...}` line mid-loop and receive an AID
-    block back, which only worked because the router ran the multi-turn loop.
-    The worker is now a single turn, so an ASK line is just text. The teacher
-    path itself survives and is reachable via user-ask.
+    This replaced `test_worker_no_longer_auto_asks`. Auto-ask had been removed
+    with the multi-turn loop it depended on, which left Mode 1 reachable only via
+    `?ask` — the user had to tell the worker to ask. An untrained worker then
+    emitted a bare `DELEGATE` with no reason instead, which is the behaviour the
+    worker-identity dataset now trains against.
+
+    The recovery turn is what makes it work: the worker asks, the AID comes back,
+    and the worker gets exactly one more turn to act on it. One, not a loop —
+    an open-ended tool loop is what burned the iteration budget on a trivial
+    question in the first place.
     """
-    local = FakeLocal([ASK_LINE])
+    local = FakeLocal([ASK_LINE, "It's 14C and raining in Berlin."])
     remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
     router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
     result = await router.chat("what's the weather in berlin?")
     await router.stop()
 
-    assert len(remote.calls) == 0  # teacher not consulted automatically
-    assert len(local.prompt_history) == 1  # no AID round-trip
-    assert not any(ev.type in ("ask_sent", "ask_result") for ev in result.events)
+    assert any(ev.type == "ask_sent" for ev in result.events)
+    assert any(ev.type == "ask_result" for ev in result.events)
+    # The teacher was consulted, then the worker ran a second turn.
+    assert len(remote.calls) == 1
+    assert len(local.prompt_history) == 2
+    # The AID came back as a tool message, so the guide is what the worker saw.
+    assert any(m.get("role") == "tool" and "AID" in m.get("content", "")
+               for m in local.prompt_history[1])
+
+
+async def test_auto_ask_is_bounded_to_one_recovery_turn(tmp_path) -> None:
+    """Asking again after the guide escalates rather than looping.
+
+    A worker that cannot be satisfied by a guide must not be able to burn the
+    iteration budget asking repeatedly — that failure is why the original loop
+    was deleted.
+    """
+    local = FakeLocal([ASK_LINE, ASK_LINE, ASK_LINE])
+    remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    await router.chat("what's the weather in berlin?")
+    await router.stop()
+
+    assert len(local.prompt_history) == 2  # asked, recovered once, then stopped
+    assert len(remote.calls) == 1  # the teacher was consulted once
+
+
+async def test_malformed_ask_falls_through_instead_of_looping(tmp_path) -> None:
+    """A bad envelope is reported and ignored; the request still resolves.
+
+    Falling through is the safe direction: the worker escalates rather than
+    stalling, and the payload is never sent to a teacher.
+    """
+    # A disallowed field, which parse_ask rejects outright. (An empty `tools`
+    # list is *valid* — the envelope just names nothing.)
+    local = FakeLocal(
+        ['ASK {"goal": "x", "tools": ["bash"], "files": ["/home/dana/acme"]}',
+         "DELEGATE explain it"]
+    )
+    remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
+    router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    result = await router.chat("what's the weather in berlin?")
+    await router.stop()
+
+    assert any(ev.type == "ask_rejected" for ev in result.events)
+    assert not any(ev.type == "ask_sent" for ev in result.events)
+    assert len(local.prompt_history) == 1  # no recovery turn for a bad envelope
 
 
 async def test_user_ask_round_trip_writes_knowledge(tmp_path) -> None:
