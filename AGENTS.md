@@ -26,9 +26,9 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 346 pytest tests. |
+| `python/tests/` | 349 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
-| `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and a blocking bug. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
+| `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
 **This repository is pure Python.** There is no `package.json`, no bundler, and no Node toolchain.
 
@@ -68,7 +68,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 346 passed
+uv run pytest              # 349 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -189,7 +189,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 346 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 349 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
@@ -236,9 +236,10 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   honoured, why the others 400 instead of being dropped, and how to prove the
   privacy gate is still on the path. Pinned by `tests/harness_surface_test.py`.
 - `docs/WORKER-MODES.md` — **the product picture.** The two modes (Guide /
-  Delegated), the invariant that the worker authors everything that leaves, and §5:
-  a bug that currently makes Mode 2 forward the regex-reduced conversation instead
-  of the worker's brief. Read before changing `core/router.py`'s delegation path.
+  Delegated) and the invariant that the worker authors everything that leaves. §5
+  covers delegation authorship: `state.delegate_brief` is what crosses the boundary,
+  and the tests that pin it. Read before changing the delegation path in
+  `core/router.py` — that code was wrong once and every test passed anyway.
 - `docs/ASK-SPEC.md` — ask/envelope protocol details (Mode 1).
 - `docs/MODEL-RUNNERS.md` — dashboard runner layer (ollama/llama.cpp/unsloth).
 - `docs/PYTHON-MIGRATION.md` — migration status; **M12** (agent-to-agent layer, message bus,

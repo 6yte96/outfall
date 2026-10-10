@@ -16,7 +16,7 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **346 passing, ~18s**, hermetic (verified with a live Ollama running) |
+| Tests | **349 passing, ~18s**, hermetic (verified with a live Ollama running) |
 | Lint/type | `ruff` clean, `mypy --strict` clean (60 files) |
 | Architecture | **Pure router.** No agent loop, no tool surface. An external harness drives it over a documented contract. See §7b + §7c |
 | Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
@@ -65,7 +65,7 @@ python/src/outfall/     ← the ENTIRE implementation
   privacy/                   ← the differentiator: generalise/detector/sanitizer/audit
   providers/                 ← remote + local model adapters, per-account health
   gateway/                   ← FastAPI app, SSE, dashboard control plane
-python/tests/                ← 346 tests
+python/tests/                ← 349 tests
 python/tools/
   rewrite_dataset/           ← worker-identity dataset, eval, Colab training
 docs/                        ← design docs
@@ -479,18 +479,21 @@ surface went with the rewriter. The rest:
 
 ### Ordered next steps, per `docs/WORKER-MODES.md`
 
-1. **Fix Mode 2 authorship** — one line at `core/router.py:535`; forward the worker's
-   brief instead of the raw conversation. Blocked-on bug, documented in `WORKER-MODES.md`
-   §5 with the marker test that proves it and the regression test that must accompany it.
-   Until this lands, the worker is a *routing decision* and not an *author*, and the
-   fine-tune would be training output that gets discarded.
-2. **Restore worker auto-ask** — Mode 1 is user-triggered only (`?ask`), because
+1. ~~**Fix Mode 2 authorship**~~ — ✅ **Done.** The brief is carried on
+   `WorkerState.delegate_brief` and becomes the outbound payload. Three regression
+   tests pin it; the marker test fails against the old code. See `WORKER-MODES.md` §5.
+2. **Make the brief self-sufficient** — the residual risk from step 1: forwarding only
+   the brief means a worker that writes "summarise the document I gave you" sends an
+   unusable request. Needs a **worker-prompt** change, so validate against a real model
+   on *meaning*, not shape (`HANDOFF.md` §7b — a single-token edit once made a model emit
+   `NO` as every answer). Requires the worker running, so it needs a GPU or Colab.
+3. **Restore worker auto-ask** — Mode 1 is user-triggered only (`?ask`), because
    automatic asking needed the deleted tool loop. Needs a turn boundary, so it lands
    with M12.
-3. **Subagent process per delegation** — Mode 2's second half; also M12.
-4. **Train the worker** — dataset, eval harness and Colab notebook exist
-   (`python/tools/rewrite_dataset/`); no run has been performed. This is only worth
-   doing *after* step 1, since until then the brief is thrown away.
+4. **Subagent process per delegation** — Mode 2's second half; also M12.
+5. **Train the worker** — dataset, eval harness and Colab notebook exist
+   (`python/tools/rewrite_dataset/`); no run has been performed. Unblocked by step 1:
+   the brief is now what reaches the provider, so training it has something to act on.
 
 Reference studied: `9router` (cloned to `/tmp/9router`, gone). 133 providers, 27
 OAuth flows, combos, SQLite with a 4-driver fallback chain. Its own `CLAUDE.md`
@@ -515,7 +518,7 @@ credential patterns.
 - Verify with:
   ```bash
   cd python
-  uv run pytest -q                 # expect: 346 passed
+  uv run pytest -q                 # expect: 349 passed
   uv run ruff check src tests tools
   uv run mypy src
   ```

@@ -20,6 +20,74 @@ def _cfg_path(tmp_path) -> str:
     return str(tmp_path / "config.json")
 
 
+# ---------------------------------------------------------------------------
+# Delegation payload — who authors what leaves the machine
+#
+# The invariant these pin: the worker authors every byte that crosses the
+# boundary. Delegation forwards the brief the worker wrote, so a value can only
+# escape if the *worker* restates it — and the gate is there for that case.
+#
+# This group exists because the opposite behaviour shipped once. The brief was
+# extracted for the event payload and then dropped, and `_delegate` rebuilt the
+# outbound from `state.messages`, so the remote received the user's own
+# conversation with the floor applied. Every test in it passed while the worker
+# was not an author at all. See docs/WORKER-MODES.md §5.
+# ---------------------------------------------------------------------------
+
+
+async def test_the_workers_brief_is_what_reaches_the_remote(tmp_path) -> None:
+    """The brief must survive the `_run_worker` → `_delegate` boundary.
+
+    A marker planted in the brief has to appear in the provider call. This is
+    the single assertion that was missing while the brief was being discarded,
+    and it is what makes the product's central claim testable.
+    """
+    marker = "ZEBRAFISH9"
+    local = FakeLocal([f"DELEGATE write a haiku about a migrating {marker}"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    await router.chat("poem please")
+
+    assert len(remote.calls) == 1
+    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
+    assert marker in sent
+
+
+async def test_the_users_own_words_do_not_cross_on_delegation(tmp_path) -> None:
+    """Delegation sends the brief, not the conversation.
+
+    The user's message stays on the machine by default — that is the stronger
+    property, and it only became true when the brief replaced the transcript.
+    """
+    local = FakeLocal(["DELEGATE draft an apology email about a delayed shipment"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    await router.chat("write an apology email to Priya about the delayed shipment")
+
+    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
+    assert "Priya" not in sent
+    assert "apology email" in sent
+
+
+async def test_without_a_worker_the_conversation_is_still_forwarded(tmp_path) -> None:
+    """No worker means nobody authored anything, so there is no brief to honour.
+
+    The fallback keeps the remote-only path working. With no local model there is
+    no rewrite step at all, and silently sending an empty payload would be worse
+    than forwarding what the user actually said.
+    """
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=None, remotes=[remote]))
+
+    await router.chat("summarise the contract in src/secret-plan.docx")
+
+    assert len(remote.calls) == 1
+    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
+    assert "summarise the contract" in sent
+
+
 def _with_tools(tmp_path, tools: dict) -> str:
     """A config that still carries a legacy `tools` block.
 
@@ -97,7 +165,15 @@ async def test_answers_directly_without_a_tool_turn(tmp_path) -> None:
 
 
 async def test_sanitizes_outbound_delegation_content(tmp_path) -> None:
-    local = FakeLocal(["DELEGATE research needed"])
+    """The floor runs on the worker's brief.
+
+    The sensitive value is placed in the *brief*, not the user's message, because
+    that is the real threat model now. Delegation forwards what the worker wrote,
+    so the way a secret reaches a remote is a worker that restates the user's
+    context — which an untrained or small model does routinely. The worker prompt
+    asks it not to; the gate is what makes that ask enforceable.
+    """
+    local = FakeLocal(["DELEGATE research needed — the user wants to reach alice@corp.com"])
     remote = FakeRemote("claude")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
@@ -115,15 +191,17 @@ async def test_sanitizes_outbound_delegation_content(tmp_path) -> None:
 
 
 async def test_critical_info_never_reaches_the_remote_on_delegation(tmp_path) -> None:
-    """The core promise, pinned: a secret in the user's query must not go out.
+    """The core promise, pinned: a secret must not go out.
 
-    Redaction is deterministic now, so this cannot "fail to sanitize" — the
-    secret is replaced and the delegation completes. Previously a model refusal
-    blocked the whole task, which held the secret but also returned nothing to
-    the user. The invariant that matters is that the raw value never appears in
-    outbound text.
+    Redaction is deterministic, so this cannot "fail to sanitize" — the secret is
+    replaced and the delegation completes. Previously a model refusal blocked the
+    whole task, which held the secret but also returned nothing to the user. The
+    invariant that matters is that the raw value never appears in outbound text.
+
+    The worker restates the key in its brief, which is how a secret escapes in
+    practice. Delegation sends the brief, so that is the path worth guarding.
     """
-    local = FakeLocal(["DELEGATE check my key"])
+    local = FakeLocal(["DELEGATE check my key AKIAIOSFODNN7EXAMPLE"])
     remote = FakeRemote("claude")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
@@ -138,7 +216,13 @@ async def test_critical_info_never_reaches_the_remote_on_delegation(tmp_path) ->
 
 
 async def test_skips_privacy_gate_in_legacy_mode(tmp_path) -> None:
-    local = FakeLocal(["DELEGATE research needed"])
+    """`legacyDelegation` is the only way to turn the gate off, so prove it works.
+
+    The brief carries the email so that, with the gate skipped, a raw value is
+    demonstrably forwarded. Without it there would be nothing to observe and the
+    test could not tell "gate disabled" from "nothing to redact".
+    """
+    local = FakeLocal(["DELEGATE research needed — the user wants to reach alice@corp.com"])
     remote = FakeRemote("claude")
     config = _cfg_path(tmp_path)
     with open(config, "w") as f:

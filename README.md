@@ -63,10 +63,10 @@ user request
 - The worker **is** the agent: it answers what it can, and delegates only what
   genuinely needs frontier capability. One turn, two moves.
 
-> ⚠️ **Known bug:** Mode 2 currently forwards the *regex-reduced original conversation* instead
-> of the worker's brief, so the worker is presently a routing decision and not an author. Proven
-> and detailed in [`docs/WORKER-MODES.md` §5](docs/WORKER-MODES.md). The diagram above shows the
-> intended behaviour.
+> **Note:** the brief has to be self-sufficient. If a task depends on actual content — a
+> document to summarise, a diff to review — the worker must include it, because only the brief
+> crosses. An untrained worker tends to reference what you gave it instead of quoting it; that
+> gap is what the fine-tune closes. Detail in [`docs/WORKER-MODES.md` §5](docs/WORKER-MODES.md).
 - Anything it hands off is redacted first — detection is deterministic regex + Luhn,
   so untrusted content can't talk its way past the gate.
 - Think "outbound Cloudflare for AI requests": one control point in front of all remote AI
@@ -93,7 +93,7 @@ user request
 ```bash
 cd python
 uv sync                      # or: pip install -e ".[dev]"
-uv run pytest                # 346 tests, no network needed
+uv run pytest                # 349 tests, no network needed
 ```
 
 Copy `outfall.config.example.json` to `outfall.config.json` and fill in
@@ -106,7 +106,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 346 tests
+uv run pytest            # 349 tests
 uv run ruff check src tests
 uv run mypy src          # strict
 ```

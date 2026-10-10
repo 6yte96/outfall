@@ -221,8 +221,14 @@ async def test_anthropic_system_field_is_accepted(tmp_path) -> None:
 
 
 async def test_privacy_gate_applies_to_a_harness_driven_delegation(tmp_path) -> None:
-    """The whole point: an external harness must not be able to bypass the gate."""
-    local = FakeLocal(["DELEGATE need help"])
+    """The whole point: an external harness must not be able to bypass the gate.
+
+    The worker restates the email in its brief. Delegation forwards the brief, so
+    that is the only path a value can take to a remote — and the gate catches it
+    there. Putting the email in the harness's message instead would prove nothing:
+    it would never reach the outbound payload at all.
+    """
+    local = FakeLocal(["DELEGATE need help — mail alice@corp.com about it"])
     remote = FakeRemote("openai")
     gw, router, base = await _start(tmp_path, local=local, remotes=[remote])
     try:

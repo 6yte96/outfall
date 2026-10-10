@@ -256,9 +256,9 @@ Built on M1 contracts, not bolted on:
 
 M12 is where the two modes in `docs/WORKER-MODES.md` get finished: item 2 is Mode 2's
 **subagent** (the worker spawns a child agent to run the frontier model), and the
-turn boundary it needs is what lets the worker **auto-ask** in Mode 1. Note that M12 is
-blocked behind a prerequisite that is not on this list: Mode 2 currently discards the
-worker's brief before the request leaves — see `docs/WORKER-MODES.md` §5.
+turn boundary it needs is what lets the worker **auto-ask** in Mode 1. The prerequisite
+that was blocking this — delegation forwarding the conversation instead of the worker's
+brief — is fixed; see `docs/WORKER-MODES.md` §5.
 
 ---
 

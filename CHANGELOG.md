@@ -6,6 +6,54 @@ All notable changes to outfall are tracked here. Format follows
 
 ## [Unreleased]
 
+### Fixed — delegation now sends the worker's brief, not the user's conversation
+
+**The worker was a routing decision, not an author.** Delegation forwarded the original
+transcript with the generalisation floor applied, so the frontier model received the
+regex-reduced form of what *you* typed — and the task the worker had rewritten was
+discarded before the request was made.
+
+Two defects, not one:
+
+- `_run_worker` returned a bare `None` to mean "delegate", formatting the brief into the
+  event payload and then dropping it, so `_delegate` never received it.
+- `_delegate` built the outbound from `state.messages`, which holds the original
+  conversation. The brief argument was used only by `_build_chain` to pick *which*
+  provider to call.
+
+Caught by planting a marker in the brief and capturing the provider call: the marker was
+absent, and `src/auth/login.ts` and `acme-portal` had both been reduced to placeholders by
+regex. The gate was doing 100% of the work and the worker was contributing nothing.
+
+The brief is now carried on `WorkerState.delegate_brief` across the `_run_worker` →
+`_delegate` boundary and becomes the payload. The floor still runs underneath it. This
+contradicted the worker prompt's own contract — *"that line is the only thing the external
+model sees"* — and made the planned fine-tune worthless, since it would have trained
+output that was thrown away before the request left.
+
+Verified with a weak worker that restates machine context in its brief:
+
+```
+before → 618 chars of reduced conversation, 1 message
+after  →  79 chars, the brief: "refactor an authentication module in [file] that logs
+         full card numbers to a payments API …, email [email]"
+```
+
+**Behaviour change worth knowing:** your own words no longer reach the remote model by
+default. That is the stronger privacy property, but it means **the brief must be
+self-sufficient** — a task needing actual content (a document to summarise, a diff to
+review) requires the worker to include that content. An untrained worker tends to
+reference it instead. Closing that gap is a prompt change and needs validating against a
+real model; deferred rather than shipped blind. Detail in `docs/WORKER-MODES.md` §5.
+
+Fallback preserved: with no local worker there is no brief, so the conversation is
+forwarded as before — remote-only installs keep working.
+
+Tests: 346 → 349. Three added, and four privacy tests rewritten. Those four had put the
+secret in the *user message* and relied on the transcript being forwarded, which was an
+artifact of the bug; they now put it in the brief, which is the real threat and tests the
+floor on the path that actually carries values.
+
 ### Changed — the project is now **Outfall**
 
 Renamed from `alone-router`. "Alone" described nothing about what the software does; an outfall is

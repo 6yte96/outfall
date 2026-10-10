@@ -155,7 +155,7 @@ Better hardware buys a better brief, not a safer one.
 | Delegation chain, quotas, failover, cost | 2 | shipped |
 | Deterministic floor (generalise → redact → block) | both | shipped |
 | `ASK`/`AID` teacher chain, knowledge directory | 1 | shipped, user-triggered only |
-| **Worker authors the payload** | 2 | **broken — §5** |
+| **Worker authors the payload** | 2 | **shipped — §5** |
 | Worker auto-asks when stuck | 1 | not started (needs a turn boundary) |
 | Subagent process per delegation | 2 | not started (M12) |
 | Light fine-tune of the worker | both | spec + dataset + Colab notebook written; **no training run** |
@@ -165,52 +165,94 @@ lands. See `docs/PYTHON-MIGRATION.md`.
 
 ---
 
-## 5. Blocking bug — Mode 2 forwards the wrong thing
+## 5. Delegation authorship — was broken, now fixed
 
-**Mode 2 does not currently do what this document describes.** The worker's brief
-is discarded before the request is made.
+**Mode 2 did not do what this document described.** The worker's brief was
+discarded before the request was made, so the worker was a routing decision and not
+an author. Fixed on 2026-10-10; this section stays because the failure is
+instructive and the regression tests it produced are the point.
 
-`core/router.py:535` builds the outbound payload from the conversation:
+### What was wrong — two defects, not one
+
+`_run_worker` returned a bare `None` to mean "delegate", formatting the brief into
+the event payload and then dropping it. So `_delegate` never received it.
+
+`_delegate` then built the outbound from the conversation:
 
 ```python
 context_messages = [m for m in state.messages if m.get("role") != "system"]
 ```
 
-`state.messages` holds the **original** conversation. The brief arrives as the
-`message` argument and is used for exactly one thing — `_build_chain(message, …)`,
-picking *which* provider to call. So the worker decides **whether** and **where** to
-delegate, and contributes **nothing** to *what* is delegated.
+`state.messages` holds the original transcript. The brief was used for exactly one
+thing — `_build_chain(message, …)`, choosing *which* provider to call.
 
-Proven by planting a unique marker in the brief and capturing the provider call:
+Caught by planting a marker in the brief and capturing the provider call:
 
 ```
 worker wrote a brief containing 'ZEBRAFISH9'
-  brief marker present in outbound payload: False   ← the brief is dropped
-  machine path 'src/auth/login.ts' present:  False   ← floor removed it
-  repo name 'acme-portal' present:         False   ← floor removed it
+  brief marker present in outbound payload: False   ← the brief was dropped
+  machine path 'src/auth/login.ts' present:  False  ← floor removed it
   placeholder '[file]' present:             True   ← floor did all the work
 ```
 
-The frontier model receives a system prompt and the **regex-reduced original user
-text**. The worker is a routing decision, not an author.
+The remote received the **regex-reduced original user text**. This contradicted the
+worker prompt's own words — *"That line is the only thing the external model sees"* —
+and made the fine-tune worthless, since it would train output thrown away before the
+request left.
 
-A second instance at `core/router.py:622` sets `sanitized_task` from the brief and
-then overwrites it with the context's user message, so the **audit log also records
-the reduced original** rather than the brief.
+### The fix
 
-This contradicts the worker prompt's own words — *"That line is the only thing the
-external model sees"* — and it makes the fine-tune worthless, since it would be
-training output that is thrown away before the request leaves.
+The brief is carried on `WorkerState.delegate_brief` across the `_run_worker` →
+`_delegate` boundary, and becomes the payload. The floor stays underneath it.
 
-**Fix** — forward the brief; the floor stays underneath it:
+**Verified** — weak worker that restates machine context in its brief:
 
-```python
-context_messages: list[ChatMessage] = [{"role": "user", "content": message}]
+```
+brief: "refactor an authentication module in /home/dana/work/acme-portal that
+        logs full card numbers …, email alice@corp.com"
+
+provider received:
+  refactor an authentication module in [file] that logs full card numbers to a
+  payments API and leaks them on the error path, email [email]
+
+  raw home path survived: False      raw email survived: False
+  audit charsIn: 79 (the brief), messagesIn: 1
 ```
 
-**Required regression test:** plant a marker in the brief, assert it reaches the
-provider. That assertion is what was missing, and it is the check that would have
-caught this.
+Before the fix the same worker produced a 618-character conversation payload.
+
+### Regression tests that now exist
+
+Three, in `tests/router_tools_test.py`:
+
+- `test_the_workers_brief_is_what_reaches_the_remote` — a marker in the brief must
+  appear in the provider call. **This is the assertion whose absence let the bug
+  ship.** Confirmed to fail against the old code.
+- `test_the_users_own_words_do_not_cross_on_delegation` — the user's message stays
+  local by default.
+- `test_without_a_worker_the_conversation_is_still_forwarded` — the fallback, so
+  remote-only installs keep working. With no local model nobody authored a brief, so
+  forwarding what the user said beats sending an empty payload.
+
+Four existing privacy tests were rewritten. They had put the secret in the *user
+message* and relied on the transcript being forwarded — an artifact of the bug. The
+secret now lives in the **brief**, which is the real threat: an untrained worker
+restating context. That makes them test what actually matters, and it is why the
+floor is still demonstrably on the harness path.
+
+### Residual risk, stated plainly
+
+Forwarding only the brief means **the brief must be self-sufficient**. If a task
+needs the actual content — a document to summarise, a diff to review — and the
+worker writes a brief that references it without including it, the remote model
+cannot do the work.
+
+The prompt already requires the brief to "contain the work itself", and closing this
+gap properly means reinforcing that with content the task depends on. That is a
+prompt change, and per the lesson in `HANDOFF.md` §7b it needs validating against a
+real model on *meaning*, not shape — a single-token prompt edit once made a model
+emit the literal string `NO` as every answer. Deferred deliberately rather than
+shipped blind.
 
 ---
 
@@ -225,4 +267,6 @@ into a sales pitch:
 - The floor does **not rephrase.** It produces the user's sentence with holes, not a
   brief written for a stranger. That gap is what the worker's authorship closes.
 - No cost-savings percentage. It depends entirely on the workload.
-- Mode 2 does not currently work as described (§5).
+- Mode 2's brief must be self-sufficient. A worker that writes "summarise the
+  document I gave you" instead of including the document produces an unusable
+  request. See §5.

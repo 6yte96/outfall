@@ -277,10 +277,12 @@ async def test_audit_log_is_served(tmp_path) -> None:
         data = res.json()
         assert isinstance(data["entries"], list)
         assert len(data["entries"]) >= 1
-        # The audit records the gate stage that ran. The user's email is machine
-        # context, so the generalisation stage removes it before the credential
-        # detector sees anything — the call is audited as `generalised`.
-        assert data["entries"][0]["outcome"] == "generalised"
+        # The audit records the gate stage that ran over the payload. Only the
+        # worker's brief is forwarded, and that brief carries the AWS key, so the
+        # credential stage is what fires — `redacted`. It used to be audited as
+        # `generalised`, because the user's email was forwarded alongside and
+        # removed by the earlier stage.
+        assert data["entries"][0]["outcome"] == "redacted"
         assert data["entries"][0]["taskId"]
     finally:
         await gw.close()

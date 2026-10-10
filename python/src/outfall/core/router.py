@@ -108,6 +108,17 @@ class RouterDeps:
 class WorkerState:
     messages: list[ChatMessage]
     iteration: int = 0
+    # The task as the worker *wrote it*, when it chose to escalate.
+    #
+    # This is the product's central claim, so it is worth being precise about what
+    # it is: the worker authors every byte that leaves the machine. It used to be
+    # dropped — `_run_worker` returned a bare `None` to mean "delegate" and put the
+    # brief in the event only — so the remote received the original conversation
+    # with the floor applied, and the worker was a routing decision rather than an
+    # author. Empty when nothing authored a brief: no local worker loaded, or the
+    # worker returned nothing usable. `_delegate` falls back to the conversation in
+    # that case, since there is no brief to honour.
+    delegate_brief: str = ""
 
 
 @dataclass
@@ -488,10 +499,15 @@ class Outfall:
         # legitimate signal — unlike the old capability-refusal regexes, which
         # turned "I can't help with that" into a billable remote call.
         if has_delegate_signal(response):
+            # The brief is the product's payload, so it has to survive this call.
+            # It used to be formatted into the event and then dropped on the
+            # floor by `return None`, which meant the remote model was sent the
+            # user's own conversation and never saw the task the worker wrote.
+            state.delegate_brief = extract_delegate_reason(response)
             track(
                 create_event(
                     "delegation_sent",
-                    {"reason": extract_delegate_reason(response), "iteration": state.iteration},
+                    {"reason": state.delegate_brief, "iteration": state.iteration},
                 )
             )
             return None
@@ -532,7 +548,25 @@ class Outfall:
             return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
 
         task_id = str(uuid.uuid4())
-        context_messages = [m for m in state.messages if m.get("role") != "system"]
+        # What actually crosses the boundary.
+        #
+        # If the worker escalated, its brief IS the request. Forwarding
+        # `state.messages` here sent the remote model the user's own
+        # conversation with the generalisation floor applied — safe, but it made
+        # the regex the author and reduced the worker to a yes/no gate. The brief
+        # is the product's whole claim: a description of the problem, written for
+        # a model that cannot see this machine.
+        #
+        # Falling back to the conversation when no brief exists is deliberate: that
+        # means there was no local worker, or it returned nothing usable, so nobody
+        # authored anything and there is nothing to honour but the user's words.
+        # The floor still runs over either shape.
+        brief = state.delegate_brief.strip()
+        context_messages: list[ChatMessage] = (
+            [{"role": "user", "content": brief}]
+            if brief
+            else [m for m in state.messages if m.get("role") != "system"]
+        )
         sanitized_by_provider: dict[str, dict] = {}
         prev: ChainEntry | None = None
         result: DelegationResult | None = None
