@@ -1,0 +1,18 @@
+{
+  "id": "byte96/outfall-worker-lora-fine-tune",
+  "title": "Outfall worker - LoRA fine-tune",
+  "code_file": "worker_finetune.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "machine_shape": "gpu",
+  "dataset_sources": [
+    "byte96/outfall-source"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
