@@ -38,9 +38,17 @@ def _fail(msg: str) -> None:
     sys.exit(1)
 
 
-def _extract_global(args: list[str]) -> tuple[str | None, list[str]]:
+def _extract_global(args: list[str]) -> tuple[str | None, list[str], bool]:
+    """Pull out the global options; report whether help was asked for.
+
+    `--help` used to be dropped here without a trace, which made the
+    `has_help` check downstream dead code: `outfall status --help` ran status,
+    and `outfall chat --help` dropped you into an interactive session that then
+    died on EOF. The flag is now reported to the caller instead of swallowed.
+    """
     rest: list[str] = []
     config: str | None = None
+    help_requested = False
     i = 0
     while i < len(args):
         a = args[i]
@@ -53,12 +61,13 @@ def _extract_global(args: list[str]) -> tuple[str | None, list[str]]:
             config = a[len("--config=") :]
             i += 1
             continue
-        elif a not in ("--help", "-h"):
-            rest.append(a)
+        elif a in ("--help", "-h"):
+            help_requested = True
             i += 1
             continue
+        rest.append(a)
         i += 1
-    return config, rest
+    return config, rest, help_requested
 
 
 async def _run(cmd: str, args: list[str], config: str | None) -> None:
@@ -113,19 +122,21 @@ async def _run(cmd: str, args: list[str], config: str | None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
-    config, rest = _extract_global(args)
+    config, rest, has_help = _extract_global(args)
 
     if not rest or rest[0] == "help":
         print(HELP)
         return
 
-    has_help = "--help" in rest or "-h" in rest
-    if has_help and rest[0] not in ("chat", "train"):
-        print(HELP)
-        return
-
     cmd = rest[0]
     cmd_args = rest[1:]
+
+    # `chat` and `train` carry their own usage text, so their `--help` is passed
+    # through rather than replaced by the global one. Everything else is a thin
+    # wrapper over the gateway and has nothing to add.
+    if has_help and cmd not in ("chat", "train"):
+        print(HELP)
+        return
     try:
         asyncio.run(_run(cmd, cmd_args, config))
     except ConfigError as err:

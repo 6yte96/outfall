@@ -133,7 +133,34 @@ async def interactive(router: Outfall) -> None:
         await router.stop()
 
 
+def _usage() -> None:
+    print(
+        """outfall chat — talk to the worker, and watch what it decides
+
+Usage:
+  outfall chat                      interactive; Ctrl+D or `exit` to quit
+  outfall chat <message>            one-shot, then exit
+
+Options:
+  --config <path>   Config file (a global option)
+
+Routing:
+  The worker answers first. If it decides the question is hard it escalates,
+  and you see [delegate] then [remote]. Machine context is generalised before
+  anything leaves this machine; [privacy] reports what was replaced.
+"""
+    )
+
+
 async def main(args: list[str], config_path: str | None = None) -> None:
+    # `outfall chat --help` reached here with zero positional args, fell through
+    # to the interactive loop, and died on EOF from the pipe. Help is answered
+    # before the router is constructed -- loading a worker to print usage is a
+    # poor trade.
+    if not args or any(a in ("--help", "-h") for a in args):
+        _usage()
+        return
+
     positional: list[str] = []
     i = 0
     while i < len(args):
