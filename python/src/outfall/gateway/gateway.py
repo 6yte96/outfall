@@ -40,6 +40,7 @@ from .providers_api import (
 from .runners_api import (
     handle_api_setup,
     handle_models_convert,
+    handle_models_delete,
     handle_models_download,
     handle_models_download_url,
     handle_models_list,
@@ -47,7 +48,9 @@ from .runners_api import (
     handle_models_register,
     handle_models_upload,
     handle_runner_boot,
+    handle_runner_daemon,
     handle_runner_launch,
+    handle_runner_log,
     handle_runner_stop,
     handle_runners_snapshot,
     handle_setup_complete,
@@ -264,6 +267,18 @@ class LlmGateway:
         @app.post("/api/runner/stop")
         async def api_runner_stop(request: Request) -> Any:
             return await handle_runner_stop(self, request)
+
+        @app.post("/api/runners/daemon")
+        async def api_runners_daemon(request: Request) -> Any:
+            return await handle_runner_daemon(self, request)
+
+        @app.get("/api/runners/log")
+        async def api_runners_log(request: Request) -> Any:
+            return await handle_runner_log(self, request)
+
+        @app.post("/api/models/delete")
+        async def api_models_delete(request: Request) -> Any:
+            return await handle_models_delete(self, request)
 
         @app.post("/api/models/download-url")
         async def api_models_download_url(request: Request) -> Any:

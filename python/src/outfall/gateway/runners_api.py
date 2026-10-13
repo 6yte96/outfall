@@ -261,9 +261,75 @@ async def handle_runner_boot(gw: Any, request: Request) -> Any:
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
 
+async def handle_runner_daemon(gw: Any, request: Request) -> Any:
+    """boot / stop / restart a runner daemon.
+
+    `stop` kills a process other tools on this machine may be using, so it
+    follows the same confirmation rule as provider removal: the UI must send
+    `x-confirm-danger: true`, otherwise 409. Without that header a stray click
+    (or a script replaying a request log) cannot take the daemon down.
+    """
+    ro = _read_only(gw)
+    if ro:
+        return ro
+    body = await _body_json(request)
+    if body is None:
+        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
+    runner = body.get("runner")
+    action = body.get("action")
+    if not isinstance(runner, str) or not isinstance(action, str):
+        return JSONResponse(oai_error(400, "runner and action are required"), status_code=400)
+    if action in ("stop", "restart") and request.headers.get("x-confirm-danger") != "true":
+        return JSONResponse(
+            oai_error(409, f"'{action}' stops the {runner} daemon — resend with x-confirm-danger: true"),
+            status_code=409,
+        )
+    out = await _rm(gw).daemon(runner, action)
+    return JSONResponse(out, status_code=200 if out.get("ok") else 400)
+
+
+async def handle_models_delete(gw: Any, request: Request) -> Any:
+    """Delete a downloaded model. Irreversible, so it is danger-confirmed."""
+    ro = _read_only(gw)
+    if ro:
+        return ro
+    body = await _body_json(request)
+    if body is None:
+        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
+    model = body.get("model")
+    runner = body.get("runner") or "ollama"
+    if not isinstance(model, str) or not model.strip():
+        return JSONResponse(oai_error(400, "model is required"), status_code=400)
+    if request.headers.get("x-confirm-danger") != "true":
+        return JSONResponse(
+            oai_error(409, f"deleting '{model}' cannot be undone — resend with x-confirm-danger: true"),
+            status_code=409,
+        )
+    out = await _rm(gw).delete_model(model.strip(), str(runner))
+    return JSONResponse(out, status_code=200 if out.get("ok") else 400)
+
+
+async def handle_runner_log(gw: Any, request: Request) -> Any:
+    """Tail the daemon log the runner wrote at boot.
+
+    Read-only, so it works on a read-only gateway. Reading is also the
+    diagnostic step for the common case: the daemon says it is running and
+    requests hang, and the log is the only place the reason appears.
+    """
+    runner = request.query_params.get("runner") or "ollama"
+    try:
+        lines = int(request.query_params.get("lines") or 200)
+    except ValueError:
+        lines = 200
+    if runner != "ollama":
+        return JSONResponse({"runner": runner, "lines": [], "note": "no managed log for this runner"})
+    return JSONResponse({"runner": "ollama", "lines": _rm(gw).ollama.tail_log(max(1, min(lines, 2000)))})
+
+
 __all__ = [
     "handle_api_setup",
     "handle_models_convert",
+    "handle_models_delete",
     "handle_models_download",
     "handle_models_download_url",
     "handle_models_list",
@@ -271,7 +337,9 @@ __all__ = [
     "handle_models_register",
     "handle_models_upload",
     "handle_runner_boot",
+    "handle_runner_daemon",
     "handle_runner_launch",
+    "handle_runner_log",
     "handle_runner_stop",
     "handle_runners_snapshot",
     "handle_setup_complete",

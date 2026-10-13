@@ -106,6 +106,13 @@ class RunnerManager:
         gguf_models = self.llamacpp.list_models()
         unsloth_ok = self.unsloth.available()
 
+        # `running` alone is not enough to trust the worker. A daemon can answer
+        # /api/version in milliseconds and then take minutes on /api/chat, and
+        # the dashboard would show a healthy green dot the whole time. Probe
+        # latency is what distinguishes "up" from "up and actually usable".
+        ollama_probe = await self.ollama.probe() if ollama_up else {"up": False}
+        loaded = await self.ollama.ps() if ollama_up else []
+
         runners = [
             {
                 "id": "ollama",
@@ -116,6 +123,12 @@ class RunnerManager:
                 "endpoint": self.ollama.base_url,
                 "detected": ollama_up or self.ollama.binary is not None,
                 "modelCount": len(ollama_models),
+                "latencyMs": ollama_probe.get("latencyMs"),
+                "version": ollama_probe.get("version", ""),
+                # Set when the socket answers but something is wrong. Surfaced
+                # verbatim in the UI instead of being swallowed.
+                "probeError": ollama_probe.get("error"),
+                "loaded": loaded,
             },
             {
                 "id": "llama.cpp",
@@ -292,6 +305,42 @@ class RunnerManager:
             if self.llamacpp.binary is None:
                 return {"ok": False, "error": "llama-server binary not found"}
             return {"ok": True, "runner": "llama.cpp", "binary": self.llamacpp.binary}
+        return {"ok": False, "error": f"unknown runner '{runner}'"}
+
+    async def daemon(self, runner: str, action: str) -> dict:
+        """Full lifecycle control over a runner daemon: boot / stop / restart.
+
+        `stop` is deliberately a *daemon* kill rather than a model unload.
+        Ollama has no unload call, and a daemon that answers /api/version while
+        inference hangs — which is what loading a model larger than RAM looks
+        like — has no other recovery. So this is the reset button, and it is the
+        only operation here the UI must confirm.
+        """
+        if runner != "ollama":
+            return {"ok": False, "error": f"runner '{runner}' has no managed daemon"}
+        if action == "boot":
+            return await self.boot(runner)
+        if action == "stop":
+            return await self.ollama.stop_daemon()
+        if action == "restart":
+            return await self.ollama.restart_daemon()
+        return {"ok": False, "error": f"unknown action '{action}'"}
+
+    async def delete_model(self, model: str, runner: str) -> dict:
+        """Remove a downloaded model.
+
+        Disk is the scarce resource locally, and a 4.4 GB model the user has
+        finished with should not require finding a terminal.
+        """
+        if runner == "ollama":
+            if not await self.ollama.is_up():
+                return {"ok": False, "error": "ollama daemon is not running"}
+            ok = await self.ollama.delete(model)
+            if ok:
+                return {"ok": True, "model": model, "runner": "ollama"}
+            return {"ok": False, "error": f"ollama refused to delete '{model}'"}
+        if runner == "llama.cpp":
+            return {"ok": False, "error": "llama.cpp models are GGUF files — remove the file from the Models tab"}
         return {"ok": False, "error": f"unknown runner '{runner}'"}
 
     # ------------------------------------------------------------------

@@ -8,9 +8,11 @@ panel can go from zero to a working worker without shell commands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import time
 from collections.abc import Awaitable, Callable
@@ -21,6 +23,34 @@ import httpx
 DEFAULT_URL = "http://127.0.0.1:11434"
 
 ProgressFn = Callable[[int, str], Awaitable[None]]
+
+
+def _serve_pids() -> list[int]:
+    """PIDs of running `ollama serve` processes.
+
+    Matched on the full command line rather than the process name: ollama's
+    binary doubles as the CLI (`ollama run`, `ollama pull`), and killing a CLI
+    call because its name matched would be an unpleasant surprise. `serve` is
+    required as a whole word.
+    """
+    try:
+        out = subprocess.run(
+            ["pgrep", "-f", r"(^|/)ollama(\s|$).*\bserve\b"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode not in (0, 1):
+        return []
+    pids: list[int] = []
+    for line in out.stdout.split():
+        try:
+            pids.append(int(line))
+        except ValueError:
+            continue
+    return pids
 
 
 class OllamaRunner:
@@ -76,6 +106,113 @@ class OllamaRunner:
                 return True
             await asyncio.sleep(0.5)
         return False
+
+    async def stop_daemon(self, grace_secs: float = 6.0) -> dict[str, Any]:
+        """SIGTERM the daemon, then SIGKILL it if it ignores us.
+
+        Ollama is a *shared* daemon: the user may have other clients talking to
+        it, and a wedged one (loaded past RAM, thrashing) cannot be fixed any
+        other way — this is the only reset. So it escalates rather than hoping,
+        and reports what it actually did instead of claiming success.
+        """
+        binary = self.binary
+        if binary is None:
+            return {"ok": False, "error": "ollama binary not found"}
+        pids = _serve_pids()
+        if not pids:
+            # Nothing to kill. Not an error: the daemon is already down.
+            return {"ok": True, "stopped": 0, "note": "daemon was not running"}
+        for pid in pids:
+            # The process may exit between listing and signalling — that is the
+            # outcome we wanted, so losing the race is not an error.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + grace_secs
+        while time.monotonic() < deadline:
+            if not _serve_pids():
+                return {"ok": True, "stopped": len(pids), "signal": "SIGTERM"}
+            await asyncio.sleep(0.25)
+        left = _serve_pids()
+        for pid in left:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        await asyncio.sleep(0.5)
+        remaining = _serve_pids()
+        self._up, self._up_at = False, 0.0
+        if remaining:
+            return {"ok": False, "stopped": len(pids) - len(remaining), "error": "daemon survived SIGKILL"}
+        return {"ok": True, "stopped": len(pids), "signal": "SIGKILL"}
+
+    async def restart_daemon(self) -> dict[str, Any]:
+        """Stop then boot. The fix for a daemon that answers /api/version but
+        hangs on inference — the exact failure a memory-starved box produces."""
+        stopped = await self.stop_daemon()
+        started = await self.start_daemon()
+        return {
+            "ok": bool(started),
+            "stopped": stopped.get("stopped", 0),
+            "started": bool(started),
+            "error": stopped.get("error") if not started else None,
+        }
+
+    async def probe(self) -> dict[str, Any]:
+        """Version + round-trip latency.
+
+        `is_up` only proves the socket answers. A daemon can answer /api/version
+        in 2ms and then take minutes on /api/chat — which looks identical to
+        "up" from the dashboard while every request hangs. Latency is what makes
+        that visible.
+        """
+        started = time.monotonic()
+        try:
+            r = await self._http.get("/api/version", timeout=5)
+        except httpx.HTTPError as exc:
+            return {"up": False, "error": type(exc).__name__, "latencyMs": None}
+        ms = round((time.monotonic() - started) * 1000, 1)
+        if r.status_code != 200:
+            return {"up": False, "error": f"HTTP {r.status_code}", "latencyMs": ms}
+        return {"up": True, "latencyMs": ms, "version": (r.json() or {}).get("version", "")}
+
+    async def ps(self) -> list[dict[str, Any]]:
+        """Models currently resident in RAM, with VRAM and expiry.
+
+        This is the answer to "why is my 7GB box thrashing" — it shows what is
+        actually loaded, which /api/tags does not.
+        """
+        if not await self.is_up():
+            return []
+        try:
+            r = await self._http.get("/api/ps", timeout=5)
+        except httpx.HTTPError:
+            return []
+        if r.status_code != 200:
+            return []
+        out: list[dict[str, Any]] = []
+        for m in r.json().get("models") or []:
+            out.append(
+                {
+                    "id": m.get("name"),
+                    "size": m.get("size", 0),
+                    "sizeVram": m.get("size_vram", 0),
+                    "expiresAt": m.get("expires_at", ""),
+                }
+            )
+        return out
+
+    def tail_log(self, lines: int = 200) -> list[str]:
+        """Tail the daemon log we wrote at boot.
+
+        When the daemon is the problem, the log is the only evidence. Reading it
+        from the dashboard beats asking the user to run `tail` in a terminal.
+        """
+        log = os.path.join(os.path.expanduser("~/.outfall"), "ollama.log")
+        if not os.path.exists(log):
+            return []
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                return f.read().splitlines()[-max(1, lines) :]
+        except OSError:
+            return []
 
     # ------------------------------------------------------------------
     # models
