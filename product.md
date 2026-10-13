@@ -85,6 +85,25 @@ outfall train register      # Create Ollama model
 
 **All stages are runnable independently** for resumable training.
 
+### Running the worker on a Colab GPU (no local GPU needed)
+
+A CPU‑only machine can still *serve* a fast worker: put the weights on a free
+Colab GPU and point Outfall at it. The privacy gate does **not** move — it runs
+in the router on your machine, before anything is sent.
+
+```bash
+# 1. In Colab: paste kaggle/relay_worker.py into one cell and run it.
+#    It serves the worker OpenAI‑shaped and prints a https://…trycloudflare.com URL.
+# 2. In the dashboard (/dashboard → LOCAL WORKER), paste that URL + /v1
+#    into the connect box (or POST /api/worker/connect).
+# 3. Requests now stream: client → gateway → privacy gate → Colab → back.
+```
+
+The relay's wire format is pinned by `python/tools/rewrite_dataset/relay_contract.py`,
+which replays its exact SSE through the real provider client — both the
+streaming and non‑streaming paths are asserted, so a Colab session cannot
+silently disagree with the router.
+
 ## 🔒 Privacy Protection
 
 ### Three‑Stage Sanitization
