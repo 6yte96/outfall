@@ -125,3 +125,37 @@ def test_removed_counts_are_reported() -> None:
         "ip", "host", "phone", "org", "project", "commit", "ref", "home",
     }
     assert res.summary
+
+
+def test_local_hostname_is_generalised() -> None:
+    """A single-label hostname (`byt-net`) escaped every shape rule.
+
+    Found by kaggle/prove_gate.py: the dotted `_HOST_RE` needs a `label.tld`,
+    so the machine's own name crossed a real delegation verbatim. Matching the
+    literal hostname is what makes this safe — no shape rule can separate a
+    hostname from `local-first` or `rate-limiter`.
+    """
+    from outfall.privacy.generalise import _local_host_pattern
+
+    rule = _local_host_pattern({"byt-net"})
+    assert rule is not None
+    assert rule.sub("[host]", "build on byt-net exits 137") == "build on [host] exits 137"
+    # Case-insensitive: hostnames are not case-stable across lookups.
+    assert rule.sub("[host]", "on BYT-NET") == "on [host]"
+
+
+def test_local_hostname_heuristic_skips_prose_words() -> None:
+    """A bare dictionary-word hostname is far more likely to be prose.
+
+    Rewriting every sentence that mentions Ubuntu corrupts briefs; missing one
+    hostname is recoverable. Only the machine-generated shape (hyphen or digit)
+    qualifies.
+    """
+    from outfall.privacy.generalise import _local_host_pattern
+
+    assert _local_host_pattern({"ubuntu", "workspace", "localhost"}) is None
+    assert _local_host_pattern(set()) is None
+    assert _local_host_pattern({"ip-10-0-1-5"}) is not None
+    assert _local_host_pattern({"desktop-a1b2c3"}) is not None
+    # Too short to trust as a token boundary match.
+    assert _local_host_pattern({"by1"}) is None

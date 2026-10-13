@@ -50,6 +50,24 @@ def test_detects_private_keys_and_jwts() -> None:
     assert any(h.label == "jwt" for h in jwt_hits)
 
 
+def test_detects_github_and_gitlab_tokens() -> None:
+    # Found by kaggle/prove_gate.py: a `ghp_` token crossed a real delegation
+    # verbatim, because the `sk-` family never matched the GitHub shapes. Any
+    # token here reaching the assertion's `not in` branch is a leak.
+    samples = [
+        ("ghp_ABCDEFGHIJKLMNOPQRSTUVWX0123456789abcd", "github-token"),
+        ("github_pat_11ABCDEFG0123456789_0123456789abcdef", "github-token"),
+        ("gho_ABCDEFGHIJKLMNOPQRSTUVWX0123456789abcd", "github-token"),
+        ("glpat-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", "gitlab-token"),
+    ]
+    for raw, label in samples:
+        hits = detect_critical_info(f"token {raw} in env")
+        hit = next((h for h in hits if h.label == label), None)
+        assert hit is not None, f"{raw[:12]}… not detected as {label}"
+        assert hit.severity == "critical"
+        assert raw not in redact_text(f"token {raw} in env", hits)
+
+
 def test_honors_custom_enterprise_patterns() -> None:
     from outfall.contracts import PrivacyPatternConfig
 

@@ -170,6 +170,47 @@ _ORG_NAME_RE = re.compile(
     r"Systems|Labs|Technologies|Holdings|Partners)\b"
 )
 
+# The machine's own hostname. `_HOST_RE` above only catches dotted names, so a
+# single-label hostname (`byt-net`) left the machine identifiable — also caught
+# by kaggle/prove_gate.py. Matching the literal hostname rather than a shape
+# rule is what keeps this safe: `local-first`, `rate-limiter` and `end-to-end`
+# are task content, and no shape rule can tell them apart from a hostname. The
+# heuristic is deliberate — a hyphenated or digit-bearing name is the
+# machine-generated shape (`byt-net`, `ip-10-0-1-5`, `desktop-a1b2c3`), while a
+# bare dictionary word (`ubuntu`, `workspace`) is far more likely to be prose,
+# and under-redacting one hostname is recoverable; rewriting every sentence
+# that mentions Ubuntu is not.
+def _local_host_pattern(names: set[str] | None = None) -> re.Pattern[str] | None:
+    """Build the rule for this machine's own hostname, or from `names`.
+
+    `names` exists so the test can pin the heuristic without depending on
+    whatever hostname the suite happens to run under.
+    """
+    if names is None:
+        import platform
+        import socket
+
+        names = set()
+        for raw in (socket.gethostname(), platform.node()):
+            raw = raw.strip().strip(".").lower()
+            if raw:
+                names.add(raw)
+                names.add(raw.split(".")[0])
+    usable = {
+        n
+        for n in names
+        if len(n) >= 4
+        and n != "localhost"
+        and ("-" in n or any(c.isdigit() for c in n))
+    }
+    if not usable:
+        return None
+    alt = "|".join(re.escape(n) for n in sorted(usable, key=len, reverse=True))
+    return re.compile(rf"\b(?:{alt})\b", re.IGNORECASE)
+
+
+_LOCAL_HOST_RE = _local_host_pattern()
+
 _PLACEHOLDER_RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("path", _PATH_RE, "[file]"),
     ("dir", _DIR_RE, "[path]"),
@@ -183,6 +224,10 @@ _PLACEHOLDER_RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("org", _ORG_NAME_RE, "[org]"),
     ("project", _PROJECT_NAME_RE, "[project]"),
 ]
+if _LOCAL_HOST_RE is not None:
+    # After `host` so a dotted FQDN is consumed whole first; the bare label
+    # that remains is what this rule is for.
+    _PLACEHOLDER_RULES.append(("host", _LOCAL_HOST_RE, "[host]"))
 
 
 def _dedupe_spacing(text: str) -> str:

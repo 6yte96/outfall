@@ -36,6 +36,17 @@ BUILTIN_PATTERNS: list[_Builtin] = [
         "critical",
     ),
     _Builtin("api-key", re.compile(r"\b(?:sk|pk|rk|gk)-[A-Za-z0-9_\-]{16,}\b"), "critical"),
+    # GitHub / GitLab tokens. The `sk-` family above never matched them, so a
+    # `ghp_…` pasted into a conversation left the machine verbatim — caught by
+    # kaggle/prove_gate.py, which sends one through a real delegation and asserts
+    # on what the frontier provider was handed. `github_pat_` is the fine-grained
+    # shape; `glpat-` is GitLab's.
+    _Builtin(
+        "github-token",
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+        "critical",
+    ),
+    _Builtin("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b"), "critical"),
     _Builtin(
         "jwt",
         re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b"),
