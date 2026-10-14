@@ -16,8 +16,8 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **349 passing, ~18s**, hermetic (verified with a live Ollama running) |
-| Lint/type | `ruff` clean, `mypy --strict` clean (60 files) |
+| Tests | **374 passing, ~18s**, hermetic (verified with a live Ollama running) |
+| Lint/type | `ruff` clean, `mypy --strict` clean (62 files) |
 | Architecture | **Pure router.** No agent loop, no tool surface. An external harness drives it over a documented contract. See §7b + §7c |
 | Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
 | Previous blocker | **§4 timeout: RESOLVED** (was a missing stop mechanism, not a prompt bug) |
@@ -449,6 +449,79 @@ surface went with the rewriter. The rest:
    deterministic floor, which is safe but less fluent than a fine-tuned worker.
 6. **No CI on the repo until this release** — `.github/workflows/ci.yml` is added
    in `0.2.0` but has never run on the remote.
+
+---
+
+## 7f. No remote model ⇒ no delegation (`8353f6b`)
+
+**Observed, un-fine-tuned.** With `providers: []`, asking the worker *"What model
+are you?"* returned
+
+```json
+{"error":{"message":"Task was delegated but no remote provider is configured.","type":"server_error"}}
+```
+
+— **5 times out of 5**, HTTP 500, on a base `qwen2.5:1.5b`. Two independent causes:
+
+1. `default_worker_prompt` told the worker to escalate whenever a task "genuinely
+   needs a stronger model" — while never saying which model it *was*, so identity
+   questions looked like escalation candidates.
+2. The router treated a hand-off with nowhere to go as a **server failure**. Running
+   local-only is a supported configuration, not an error.
+
+**Fixed in three layers** (`python/src/outfall/core/router.py`):
+
+- the prompt is now **remote-aware** — with no provider the `DELEGATE` paragraph is
+  absent, not softened, and the worker is named (`running as phi4-mini on the
+  user's own machine`);
+- a `DELEGATE` line with no remote is **not an escalation** — the worker is told in
+  its own conversation that nothing is configured and gets one corrective turn
+  (`WorkerState.solo`, bounded like the ask recovery);
+- every remaining dead end (handed off twice, empty reply, `ASK` with no teacher)
+  is a **normal completion + `fallback` event**, never an `error` event, so the
+  gateway answers **200** where it used to answer 500.
+
+`?ask` too: the knowledge cache is local, so it is now consulted *before* the
+teacher check and serves with no provider configured.
+
+**A protocol leak fell out of the new tests.** `strip_control_tokens` strips only
+`DELEGATE`, so an `ASK {...}` line the router could not route was returned to the
+client **as the answer** — a line of JSON to the user. Worse,
+`test_auto_ask_is_bounded_to_one_recovery_turn` was *green against the leak*: it
+asserted one provider call, which is exactly what you also get when the escalation
+quietly never happens. Its own docstring said "asking again after the guide
+escalates". It now escalates, and asserts the line never reaches the client.
+Lesson: a test that passes while the feature is broken is worse than no test — the
+§4 lesson again, one layer up.
+
+Also removed stray duplicated code inside `_build_chain` (a second `seen`/`push`
+plus a second target-matching loop, with the first `except re.error` reduced to
+resetting the dedupe set). It was **committed** and `mypy --strict` was rejecting
+it; every functional test still passed.
+
+### Verified live on this box
+
+Worker swapped to **`phi4-mini`** (2.49 GB, pulled to the user-level Ollama on
+:11435), **no fine-tuning**, `providers: []`, gateway on :8787:
+
+| Request | Result |
+|---|---|
+| *"What model are you?"* ×5 | answered directly, **5/5**, 200 — was 5/5 × 500 |
+| *"What is 17 × 23?"* | `391`, 200 |
+| *"What is 42/7?"* | `6`, 200 |
+| greeting, one-sentence rewrite | correct, 200 |
+| *"Write a detailed essay on the history of Roman aqueducts"* | answered **locally**, 200, 78 s |
+
+Speed: **4.8 tok/s** on this CPU (phi4-mini, first load). The hard essay request is
+the one that would have delegated before; it now costs one long local generation.
+
+**Delegation still works when a remote exists** — proven on a throwaway config/port
+against a minimal OpenAI-compatible stand-in (live config untouched):
+`phi4-mini` wrote a complete brief, the stand-in received it as the payload, and the
+privacy floor held on that path — `/home/dana`, `acme-portal` and `login.ts` all
+generalised to `[file]`, audit `outcome=generalised`, 425 chars, 1 message.
+
+**374 tests**, `ruff` clean, `mypy --strict` clean (62 files).
 
 ---
 
