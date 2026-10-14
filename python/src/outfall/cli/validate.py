@@ -60,6 +60,9 @@ def validate_issues(router: Any) -> list[str]:
         issues.append("legacyDelegation enabled — raw conversations are sent to remotes")
 
     if not any(p.enabled for p in providers) and len(cfg.delegation.targets) == 0:
-        issues.append("no remote providers configured — delegated tasks will fail")
+        issues.append(
+            "no remote providers configured — the local worker handles every request itself "
+            "(no delegation is possible)"
+        )
 
     return issues

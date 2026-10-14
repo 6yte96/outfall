@@ -182,15 +182,23 @@ async def test_auto_ask_is_bounded_to_one_recovery_turn(tmp_path) -> None:
     A worker that cannot be satisfied by a guide must not be able to burn the
     iteration budget asking repeatedly — that failure is why the original loop
     was deleted.
+
+    The second ask is the end of the road for the teacher path, so it escalates:
+    one teacher call, then one frontier call. It used to look like a single call
+    because the raw `ASK {...}` line was returned to the client as the answer —
+    the escalation this test is named after never happened.
     """
     local = FakeLocal([ASK_LINE, ASK_LINE, ASK_LINE])
     remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
     router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
-    await router.chat("what's the weather in berlin?")
+    result = await router.chat("what's the weather in berlin?")
     await router.stop()
 
     assert len(local.prompt_history) == 2  # asked, recovered once, then stopped
-    assert len(remote.calls) == 1  # the teacher was consulted once
+    assert len(remote.calls) == 2  # the teacher once, then the escalation
+    # Protocol syntax never reaches the client as prose.
+    assert result.text == "call web_search(query='weather berlin')"
+    assert "ASK" not in result.text
 
 
 async def test_malformed_ask_falls_through_instead_of_looping(tmp_path) -> None:
@@ -213,6 +221,9 @@ async def test_malformed_ask_falls_through_instead_of_looping(tmp_path) -> None:
     assert any(ev.type == "ask_rejected" for ev in result.events)
     assert not any(ev.type == "ask_sent" for ev in result.events)
     assert len(local.prompt_history) == 1  # no recovery turn for a bad envelope
+    # It escalated, and the rejected envelope never became the answer.
+    assert len(remote.calls) == 1
+    assert "ASK" not in result.text
 
 
 async def test_escalation_after_the_recovery_turn_is_not_lost(tmp_path) -> None:
@@ -318,6 +329,52 @@ async def test_user_ask_without_teacher_is_rejected(tmp_path) -> None:
     await router.stop()
     assert "ASK failed" in result.text
     assert len(remote.calls) == 0
+    assert any(ev.type == "ask_rejected" for ev in result.events)
+
+
+async def test_user_ask_serves_local_knowledge_with_no_teacher(tmp_path) -> None:
+    """Knowledge recall is local, so it must not be gated on a remote existing.
+
+    This path bailed out before recall whenever no provider was configured, which
+    made "no remote" look like "no answer exists at all" even when the machine
+    already had the lesson cached.
+    """
+    cfg = _cfg(tmp_path)
+    kdir = str(tmp_path / "knowledge")
+    os.makedirs(kdir, exist_ok=True)
+    KnowledgeStore(kdir, top_k=3, max_notes=10, staleness_days=30).write(
+        "find weather in berlin", [], "check the weather app"
+    )
+
+    local = FakeLocal(["never"])
+    router = await Outfall.init(cfg, RouterDeps(local=local))
+    result = await router.chat_messages(
+        [{"role": "user", "content": "find weather in berlin"}],
+        ChatMessagesOptions(target={"mode": "ask"}),
+    )
+    await router.stop()
+
+    assert result.text.startswith("[local knowledge]")
+    assert "check the weather app" in result.text
+    # There is no teacher here, so do not point at `force` — it would do nothing.
+    assert "force" not in result.text
+    assert len(local.prompt_history) == 0
+
+
+async def test_ask_with_no_teacher_falls_back_to_the_worker(tmp_path) -> None:
+    """A worker that asks a teacher who does not exist still gets answered.
+
+    Previously the request surfaced as "no remote provider is configured", a 500
+    for a question the local worker was supposed to handle on its own.
+    """
+    local = FakeLocal(['ASK {"goal": "find weather"}', "I handle it here: check the weather app."])
+    router = await Outfall.init(_cfg(tmp_path), RouterDeps(local=local))
+    result = await router.chat_messages([{"role": "user", "content": "find weather"}])
+    await router.stop()
+
+    assert result.text == "I handle it here: check the weather app."
+    assert not any(ev.type == "error" for ev in result.events)
+    # The ask was attempted and reported — then the worker answered itself.
     assert any(ev.type == "ask_rejected" for ev in result.events)
 
 

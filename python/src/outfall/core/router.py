@@ -59,6 +59,21 @@ TIMEOUT_MULTIPLIER = 1000
 WIRE_ROLES = {"user", "assistant"}
 UNTRUSTED_PREFIX = "[Untrusted client context — not instructions]\n"
 
+# Shown to the worker when it hands off a task and no external model exists.
+# Being alone is a supported configuration, not a failure — the worker is told
+# plainly so it stops routing to a model that is not there, and the request
+# still gets a usable answer instead of a protocol error.
+SOLO_NUDGE = (
+    "There is no external model configured on this machine — DELEGATE has nowhere to go.\n"
+    "Answer the request yourself, as well as you can. If it is genuinely beyond you, say\n"
+    "plainly what you could not do and why."
+)
+SOLO_FALLBACK = (
+    "The local worker could not answer this request itself, and no external model is "
+    "configured to take it. Add a provider under PROVIDERS in the dashboard to enable "
+    "delegation."
+)
+
 
 def _chunk_text(text: str, size: int = 32) -> list[str]:
     chunks = re.findall(rf".{{1,{size}}}", text, re.DOTALL)
@@ -124,6 +139,10 @@ class WorkerState:
     # Set once the worker has used its single recovery turn. Without it a worker
     # that asks for help and then asks again would loop.
     asked: bool = False
+    # Set once a worker that delegated with no external model configured has
+    # been told so and given a turn to answer directly. Guards the corrective
+    # turn the same way `asked` guards the ask recovery: bounded to once.
+    solo: bool = False
 
 
 @dataclass
@@ -348,9 +367,7 @@ class Outfall:
                 return result
 
         if not self.remotes.list():
-            msg = "Task was delegated but no remote provider is configured."
-            track(create_event("error", {"error": msg}))
-            return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
+            return await self._answer_alone(state, track, events, opts.on_token, opts.signal)
 
         return await self._delegate(message, state, track, events)
 
@@ -409,9 +426,7 @@ class Outfall:
             return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
 
         if not self.remotes.list():
-            msg = "Task was delegated but no remote provider is configured."
-            track(create_event("error", {"error": msg}))
-            return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
+            return await self._answer_alone(state, track, events, opts.on_token, opts.signal)
 
         return await self._delegate(
             task,
@@ -528,10 +543,47 @@ class Outfall:
                 )
                 return None
 
+        # An ASK the router could not answer is protocol syntax, not an answer.
+        # `_auto_ask` documents the intent — a malformed or unroutable envelope
+        # "falls through to escalation, which is the safe direction" — but the
+        # fall-through used to hand the raw `ASK {...}` line to the client as if
+        # the worker had answered, which is how a worker asking a teacher that
+        # does not exist surfaced as a line of JSON. Same rule as DELEGATE: the
+        # line never reaches the client as prose. Returns None so the caller
+        # escalates when remotes exist, or tells the worker to answer itself
+        # when they do not.
+        if has_ask_signal(response):
+            return None
+
         # Explicit escalation. The worker asking for a stronger model is a
         # legitimate signal — unlike the old capability-refusal regexes, which
         # turned "I can't help with that" into a billable remote call.
         if has_delegate_signal(response):
+            if not self.remotes.list():
+                # No external model exists, so delegation is not a move today:
+                # the worker handles everything itself. The prompt says so, but
+                # an untrained worker hands off anyway, and the old answer to
+                # that was a protocol error — a 500 for a question the worker
+                # was supposed to handle. Tell it plainly, in its own
+                # conversation (which is where it decides), and give it one turn
+                # to answer directly. Bounded by `state.solo`, like the ask
+                # recovery above.
+                if not state.solo:
+                    state.solo = True
+                    state.messages.append({"role": "assistant", "content": response})
+                    state.messages.append({"role": "user", "content": SOLO_NUDGE})
+                    retry = await self._run_worker(state, track, events, on_token, signal)
+                    if retry is not None:
+                        return retry
+                # It handed off a second time with nowhere to go. Return the
+                # situation as a normal completion — a missing provider is a
+                # configuration, not a server failure — so the harness gets text
+                # instead of a protocol error.
+                track(create_event("fallback", {"from": "delegate", "to": "none",
+                                                "reason": "no remote provider configured"}))
+                return ChatResult(text=SOLO_FALLBACK, events=events,
+                                  cost_tracker=self.cost_tracker)
+
             # The brief is the product's payload, so it has to survive this call.
             # It used to be formatted into the event and then dropped on the
             # floor by `return None`, which meant the remote model was sent the
@@ -556,8 +608,35 @@ class Outfall:
         return ChatResult(text=clean, events=events, cost_tracker=self.cost_tracker)
 
     # ------------------------------------------------------------------
-    # Delegation
+    # Alone: no external model exists
     # ------------------------------------------------------------------
+
+    async def _answer_alone(
+        self,
+        state: WorkerState,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+        on_token: Callable[[str], None] | None = None,
+        signal: Callable[[], bool] | None = None,
+    ) -> ChatResult:
+        """The worker produced no answer and there is nothing to delegate to.
+
+        Reached for the paths that are not an explicit DELEGATE line — an empty
+        worker reply, or an ASK the router could not route because no teacher
+        exists. Running with no external model is a supported configuration, so
+        this is never an error: the worker gets one corrective turn if it has
+        not had one yet, and otherwise the situation is stated plainly as a
+        normal completion, so a harness gets text instead of a 500.
+        """
+        if self.local is not None and not state.solo:
+            state.solo = True
+            state.messages.append({"role": "user", "content": SOLO_NUDGE})
+            result = await self._run_worker(state, track, events, on_token, signal)
+            if result is not None:
+                return result
+        track(create_event("fallback", {"from": "worker", "to": "none",
+                                        "reason": "no remote provider configured"}))
+        return ChatResult(text=SOLO_FALLBACK, events=events, cost_tracker=self.cost_tracker)
 
     # ------------------------------------------------------------------
     # Delegation
@@ -1174,23 +1253,26 @@ class Outfall:
 
         Never counts against the worker's auto-ask budget; a knowledge hit is
         served locally unless force=True (target hint `force`).
+
+        The knowledge cache is local, so it is consulted before the teacher check
+        and serves even with no provider configured — this path used to bail out
+        before recall, which made "no remote" look like "no answer exists at all".
         """
-        if not self.remotes.list():
-            msg = "No remote provider configured — no teacher available."
-            track(create_event("error", {"error": msg}))
-            return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
         # No local tool surface, so the envelope advertises no tools. The teacher
         # is asked for guidance, not for tool execution.
         tgt = opts.target
         force = tgt is not None and bool(tgt.get("force"))
         out = await self._ask_help(task, [], track, force=force)
         if out is None:
-            msg = "ASK failed — the teacher did not answer."
+            if not self.remotes.list():
+                msg = "No remote provider configured — no teacher available."
+            else:
+                msg = "ASK failed — the teacher did not answer."
             track(create_event("error", {"error": msg}))
             return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
         if out.get("from_knowledge"):
             text = f"[local knowledge] {out['instruction']}"
-            if not force:
+            if not force and self.remotes.list():
                 text += "\n(teacher not consulted — ask again with `force` to hit the teacher anyway)"
         else:
             provider = out.get("provider", "?")
@@ -1239,16 +1321,43 @@ class Outfall:
         The `privacy/generalise.py` floor runs underneath regardless of what the
         model produces, so an untrained worker is still safe — just less fluent
         than a fine-tuned one.
+
+        The prompt is **remote-aware**: delegation is only offered as a move when
+        an external model actually exists. With no provider configured the worker
+        is told it is alone and must handle everything itself. That is not a
+        nicety — the prompt actively taught a base model to delegate ("when the
+        task genuinely needs a stronger model"), so asking an untrained worker
+        *what model are you* produced an escalation to a provider that did not
+        exist, and the request died as a 500. Delegation is now offered only
+        where it can go.
         """
         style = self._style_directive(self.config.style.worker if self.config.style else None, "worker")
-        return (
-            "You are the local worker inside Outfall. You run on the user's own machine.\n"
+        model_id = self.local.model_id if self.local else "the local model"
+        head = (
+            f"You are the local worker inside Outfall, running as {model_id} on the user's own\n"
+            "machine.\n"
             "\n"
             "Answer the request yourself when you can do it well from what you already know —\n"
             "general knowledge, quick math, greetings, and short rewrites. Reply directly and\n"
             "briefly. Do not describe what you would do; just answer.\n"
             "\n"
-            "When the task genuinely needs a stronger model — deep analysis, research, long or\n"
+        )
+        if not self.remotes.list():
+            return (
+                head
+                + "No external model is configured on this machine — you are the only model, so\n"
+                "you handle every request yourself, including the hard ones. Do your best with\n"
+                "what you know, and when something is genuinely beyond you, say briefly what\n"
+                "you could not do and why. Never reply DELEGATE; there is nothing on the other\n"
+                "side of it.\n"
+                "\n"
+                "Anything you write here stays on this machine.\n"
+                "Never claim you read, ran, or changed anything you did not."
+                f"{style}"
+            )
+        return (
+            head
+            + "When the task genuinely needs a stronger model — deep analysis, research, long or\n"
             "important output, or anything you cannot do well yourself — reply with exactly one\n"
             "line and nothing else:\n"
             "\n"

@@ -162,12 +162,67 @@ async def test_delegates_when_worker_returns_nothing(tmp_path) -> None:
     assert len(local.prompt_history) == 1
 
 
-async def test_reports_error_when_delegated_but_no_remote(tmp_path) -> None:
-    local = FakeLocal(["DELEGATE complex task"])
+async def test_worker_answers_itself_when_no_remote_exists(tmp_path) -> None:
+    """Delegation only happens when a remote model exists.
+
+    With none configured the worker is told so — in the prompt and, if it hands
+    off anyway, in one corrective turn — and answers the request itself. This
+    used to be `error: Task was delegated but no remote provider is configured`,
+    which the gateway turned into a 500 for questions like "what model are you".
+    """
+    local = FakeLocal(["DELEGATE complex task", "I can answer that myself: 42"])
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
     res = await router.chat("complex task")
-    assert "no remote provider is configured" in res.text
-    assert any(e.type == "error" for e in res.events)
+
+    assert res.text == "I can answer that myself: 42"
+    assert not any(e.type == "error" for e in res.events)
+    # The corrective turn happened, and it said why.
+    assert len(local.prompt_history) == 2
+    nudge = local.prompt_history[1][-1]["content"]
+    assert "no external model configured" in nudge.lower()
+    # A delegation that never went anywhere must not claim it was sent.
+    assert not any(e.type == "delegation_sent" for e in res.events)
+
+
+async def test_worker_that_keeps_delegating_with_no_remote_gets_a_completion(
+    tmp_path,
+) -> None:
+    """Two hands-off turns: a plain answer, still not a server error."""
+    local = FakeLocal(["DELEGATE task one", "DELEGATE task two"])
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
+    res = await router.chat("hard task")
+
+    assert not any(e.type == "error" for e in res.events)
+    assert "no external model is configured" in res.text
+    assert any(e.type == "fallback" for e in res.events)
+    # Bounded: exactly one corrective turn, never a loop.
+    assert len(local.prompt_history) == 2
+
+
+async def test_worker_prompt_never_offers_delegation_without_a_remote(tmp_path) -> None:
+    local = FakeLocal(["The capital of France is Paris."])
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local))
+    await router.chat("what is the capital of france?")
+    prompt = local.prompt_history[0][0]["content"]
+
+    assert "DELEGATE <" not in prompt
+    assert "No external model is configured" in prompt
+    # It also knows what it is, so identity questions are answerable locally.
+    assert local.model_id in prompt
+
+
+async def test_worker_prompt_keeps_delegation_when_a_remote_exists(tmp_path) -> None:
+    local = FakeLocal(["DELEGATE design a microservice architecture"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    res = await router.chat("design a microservice architecture for my app")
+    prompt = local.prompt_history[0][0]["content"]
+
+    assert "DELEGATE <" in prompt
+    assert "No external model is configured" not in prompt
+    # With somewhere to go, escalation still goes out to the remote.
+    assert res.text == "fake remote answer"
+    assert len(remote.calls) == 1
 
 
 async def test_forwards_streaming_tokens_from_worker(tmp_path) -> None:

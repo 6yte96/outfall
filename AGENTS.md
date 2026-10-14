@@ -174,6 +174,14 @@ automatically — that needed the deleted loop.
 DELEGATE lines are stripped from worker text, so protocol syntax never reaches
 the client as prose.
 
+**Delegation only exists when a remote exists.** With `providers: []` the worker
+prompt drops the DELEGATE paragraph entirely ("no external model is configured —
+you handle everything yourself"), a DELEGATE line gets one corrective turn
+instead of escalating (`WorkerState.solo`), and every remaining dead end returns
+a normal completion plus a `fallback` event — never an `error` event, so the
+gateway answers 200 instead of 500. Same for `?ask`: the local knowledge cache is
+consulted before the teacher check, so it serves with no provider configured.
+
 **The privacy gate is deterministic, in two stages:** generalise machine context
 (paths, hosts, repo/org names, internal addresses, ticket ids) → redact
 credential-shaped values → rescan → block if still critical. No model is

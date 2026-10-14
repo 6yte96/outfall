@@ -256,7 +256,45 @@ shipped blind.
 
 ---
 
-## 6. What we are not claiming
+## 6. No remote model, no delegation — the worker handles everything
+
+**Delegation is only offered where it can go.** With no external provider
+configured the router is a local-first router, not a broken one, and it says so
+in three places:
+
+- **The prompt is remote-aware.** `default_worker_prompt` builds a different
+  instruction set when `remotes` is empty: "No external model is configured on
+  this machine — you are the only model, so you handle every request yourself,
+  including the hard ones. Never reply DELEGATE." The escalation paragraph is not
+  merely softened; it is absent, so a small model is never told it has a way out.
+- **The router enforces it structurally.** A `DELEGATE` line with nothing to
+  delegate to is not an escalation: the worker is told, in its own conversation,
+  that no external model exists, and gets exactly one corrective turn
+  (`WorkerState.solo`, bounded the same way the ask recovery is). It usually
+  answers the question on that turn.
+- **No provider is not an error.** Every remaining path — a worker that hands off
+  twice, an empty reply, an `ASK` with no teacher — returns a normal completion
+  plus a `fallback` event, not an `error` event. A harness sees text and a 200,
+  where it used to see
+  `{"error":{"message":"Task was delegated but no remote provider is configured."}}`
+  and a 500 for questions as ordinary as "what model are you".
+
+The same rule reaches `?ask`: the knowledge cache is local, so it is consulted
+before the teacher check and serves even with no provider configured. Previously
+that path returned an error before recall, which made "no remote" indistinguishable
+from "no answer exists at all".
+
+**Protocol syntax never reaches the client as prose.** `strip_control_tokens`
+only strips `DELEGATE`, so an `ASK` line the router could not route was returned
+as if the worker had answered it — a line of JSON to the user. An unanswerable
+`ASK` now falls through to escalation (when remotes exist) or to the solo path
+(when they do not). `test_auto_ask_is_bounded_to_one_recovery_turn` was green
+against the leak: it asserted one provider call, which is also what you get when
+the escalation quietly never happens.
+
+---
+
+## 7. What we are not claiming
 
 Kept honest deliberately, because this document is the thing most likely to drift
 into a sales pitch:
