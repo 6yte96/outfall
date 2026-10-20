@@ -1220,3 +1220,110 @@ td .btn { padding: 4px 10px; font-size: 11px; }
   .tab, .panel-view.on, .ev, .toast { animation: none; }
   .btn:active { transform: none; }
 }
+
+/* ------------------------------------------------------------ live wiring additions */
+
+/* audit outcomes that replaced the dead "rewritten" mode */
+.outcome-redacted { color: var(--warn); background: #faf4e8; }
+.outcome-generalised { color: var(--cyan); background: #e8f4f7; }
+.outcome-ask { color: var(--accent-ink); background: #fff0e9; }
+
+/* header gate chip when the gate is bypassed */
+.hchip.bad b { color: var(--bad); }
+.kv b.bad, .rc-body .bad { color: var(--bad); }
+
+/* active worker row in the model library */
+tr.row-active { background: #fff8f3; }
+tr.row-active .model-id { font-weight: 500; }
+.on-badge { color: var(--accent-ink); border-color: rgba(255, 92, 31, 0.35); background: #fff3ec; }
+.model-acts { display: flex; gap: 6px; justify-content: flex-end; }
+.model-acts .del { color: var(--bad); border-color: #eec4c0; }
+
+/* per-answer route chips in chat */
+.msg-route { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.rchip {
+  font-family: var(--mono);
+  font-size: 10px;
+  border-radius: 999px;
+  padding: 2px 9px;
+  border: 1px solid var(--line-2);
+  background: #f7f5f0;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.rchip.worker { color: var(--ok); border-color: #c8e6d7; background: #effaf4; }
+.rchip.remote { color: var(--cyan); border-color: #cbe3ea; background: #eef7fa; }
+.rchip.fallback { color: var(--warn); border-color: #ecdcb8; background: #fbf6e9; }
+.rchip.error, .rchip.gate-blocked { color: var(--bad); border-color: #eec4c0; background: #fdf1f0; }
+.rchip.gate-generalised { color: var(--cyan); border-color: #cbe3ea; background: #eef7fa; }
+.rchip.gate-redacted { color: var(--warn); border-color: #ecdcb8; background: #fbf6e9; }
+.rchip.gate-pass { color: var(--muted); }
+.rchip.gate-off { color: var(--warn); border-style: dashed; }
+.rchip.cost { color: var(--accent-ink); border-color: rgba(255, 92, 31, 0.35); background: #fff3ec; }
+
+/* cross-tab task indicator */
+.task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent-ink);
+  background: #fff3ec;
+  border: 1px solid rgba(255, 92, 31, 0.35);
+  border-radius: 999px;
+  padding: 4px 11px;
+  cursor: pointer;
+}
+.task-pill:hover { background: #ffe9dd; }
+.tp-spin {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 92, 31, 0.3);
+  border-top-color: var(--accent);
+  animation: tspin 0.9s linear infinite;
+}
+@keyframes tspin { to { transform: rotate(360deg); } }
+
+/* daemon log drawer */
+.log-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(25, 27, 29, 0.35);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 28px;
+}
+.ld-card {
+  width: min(980px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(25, 27, 29, 0.25);
+  overflow: hidden;
+}
+.ld-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.ld-head h3 { font-size: 12px; font-weight: 600; font-family: var(--mono); }
+.ld-body {
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #2c3034;
+  background: #fbfaf7;
+}

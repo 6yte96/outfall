@@ -13,18 +13,24 @@ gone: roles now travel as roles.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import time
 from typing import Any, Literal
 
 import httpx
+
+from outfall.contracts.tool_calls import normalize_tool_calls, to_ollama_tool_calls
 
 from .base import GenerateOptions, GenerateResult, ILocalProvider, LoadOptions, ModelStats
 
 DEFAULT_OLLAMA_BASE = "http://localhost:11434"
 
 # Roles Ollama accepts. Anything else is coerced to `user` rather than dropped,
-# so a malformed history degrades instead of vanishing.
-_CHAT_ROLES = {"system", "user", "assistant"}
+# so a malformed history degrades instead of vanishing. `tool` carries tool
+# results back to the model; `developer` is OpenAI's system-like role and maps
+# to `system`.
+_CHAT_ROLES = {"system", "user", "assistant", "tool"}
 
 
 class OllamaProvider(ILocalProvider):
@@ -92,9 +98,22 @@ class OllamaProvider(ILocalProvider):
         chat: list[dict[str, Any]] = []
         for m in messages:
             role = str(m.get("role", "user"))
+            if role == "developer":
+                role = "system"
             if role not in _CHAT_ROLES:
                 role = "user"
-            chat.append({"role": role, "content": str(m.get("content", ""))})
+            entry: dict[str, Any] = {"role": role, "content": str(m.get("content", "") or "")}
+            calls = m.get("tool_calls")
+            if role == "assistant" and isinstance(calls, list) and calls:
+                # Ollama's template renders these back into its `<|tool_call|>`
+                # block; without them the model sees a tool result with no call
+                # it could belong to.
+                entry["tool_calls"] = to_ollama_tool_calls(calls)
+            if role == "tool":
+                name = m.get("name") or m.get("tool_name")
+                if isinstance(name, str) and name:
+                    entry["tool_name"] = name
+            chat.append(entry)
 
         start = time.perf_counter()
 
@@ -106,8 +125,13 @@ class OllamaProvider(ILocalProvider):
                 "temperature": opts.temperature if opts.temperature is not None else 0.1,
                 "top_p": opts.top_p if opts.top_p is not None else 0.9,
             },
-            "stream": False,
+            "stream": opts.on_token is not None,
         }
+        if opts.tools:
+            # The runtime applies the model's tool template; the router only
+            # relays. Ollama ignores tool schemas for models without the
+            # `tools` capability rather than failing the call.
+            body["tools"] = opts.tools
         if opts.stop:
             # Ollama treats an empty-string stop as "stop immediately" and returns
             # an empty completion — drop empties rather than truncating generation.
@@ -120,21 +144,75 @@ class OllamaProvider(ILocalProvider):
             # get truncated mid-history.
             body["options"]["num_ctx"] = self._context_max
 
-        res = await client.post("/api/chat", json=body)
-        if res.status_code >= 400:
-            raise RuntimeError(f"Ollama error ({res.status_code}): {res.text[:200]}")
+        tokens_in = 0
+        tokens_out = 0
+        tool_calls: list[dict[str, Any]] = []
+        finish_reason: str | None = None
 
-        data = res.json()
-        if not isinstance(data, dict):
-            raise RuntimeError(f"Ollama returned unexpected response: {str(data)[:200]}")
-        message = data.get("message")
-        text = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(text, str):
-            raise RuntimeError(f"Ollama returned unexpected response: {str(data)[:200]}")
+        if opts.on_token is not None:
+            # Streaming keeps a slow turn alive: a harness watching the stream
+            # sees tokens instead of multi-minute silence, and CPU inference is
+            # exactly the case where a buffered turn trips idle timeouts. Tool
+            # calls arrive whole, in their own chunks, and are collected.
+            text_parts: list[str] = []
+            seen_calls: set[tuple[str, str, str]] = set()
+            async with client.stream("POST", "/api/chat", json=body) as res:
+                if res.status_code >= 400:
+                    detail = (await res.aread())[:200]
+                    raise RuntimeError(f"Ollama error ({res.status_code}): {detail!r}")
+                async for line in res.aiter_lines():
+                    if not line.strip():
+                        continue
+                    with contextlib.suppress(json.JSONDecodeError):
+                        chunk = json.loads(line)
+                        if not isinstance(chunk, dict):
+                            continue
+                        piece = ""
+                        message = chunk.get("message")
+                        if isinstance(message, dict):
+                            content = message.get("content")
+                            if isinstance(content, str):
+                                piece = content
+                            for call in normalize_tool_calls(message.get("tool_calls")):
+                                key = (
+                                    str(call.get("id")),
+                                    str(call["function"]["name"]),
+                                    str(call["function"]["arguments"]),
+                                )
+                                if key not in seen_calls:
+                                    seen_calls.add(key)
+                                    tool_calls.append(call)
+                        if piece:
+                            text_parts.append(piece)
+                            pending = opts.on_token(piece)
+                            if pending is not None:
+                                await pending
+                        if chunk.get("done"):
+                            tokens_in = int(chunk.get("prompt_eval_count") or 0)
+                            tokens_out = int(chunk.get("eval_count") or 0)
+                            reason = chunk.get("done_reason")
+                            finish_reason = reason if isinstance(reason, str) and reason else None
+            text = "".join(text_parts)
+        else:
+            res = await client.post("/api/chat", json=body)
+            if res.status_code >= 400:
+                raise RuntimeError(f"Ollama error ({res.status_code}): {res.text[:200]}")
+
+            data = res.json()
+            if not isinstance(data, dict):
+                raise RuntimeError(f"Ollama returned unexpected response: {str(data)[:200]}")
+            message = data.get("message")
+            raw = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(raw, str):
+                raise RuntimeError(f"Ollama returned unexpected response: {str(data)[:200]}")
+            text = raw
+            tool_calls = normalize_tool_calls(message.get("tool_calls") if isinstance(message, dict) else None)
+            tokens_in = int(data.get("prompt_eval_count") or 0)
+            tokens_out = int(data.get("eval_count") or 0)
+            reason = data.get("done_reason")
+            finish_reason = reason if isinstance(reason, str) and reason else None
 
         latency_ms = max(0, round((time.perf_counter() - start) * 1000))
-        tokens_in = int(data.get("prompt_eval_count") or 0)
-        tokens_out = int(data.get("eval_count") or 0)
 
         self._total_tokens += tokens_out
         self._total_latency += latency_ms
@@ -146,6 +224,8 @@ class OllamaProvider(ILocalProvider):
             tokens_out=tokens_out,
             latency_ms=latency_ms,
             model_id=self.model_id,
+            tool_calls=tool_calls,
+            finish_reason=finish_reason,
         )
 
     def stats(self) -> ModelStats:

@@ -9,6 +9,7 @@ import httpx
 
 from outfall.core.router import Outfall, RouterDeps
 from outfall.gateway.gateway import LlmGateway
+from outfall.providers.local.base import GenerateResult
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -154,6 +155,42 @@ async def test_answers_v1_messages_in_anthropic_shape(tmp_path) -> None:
         assert data["content"][0]["text"] == "The answer is 42."
         assert data["stop_reason"] == "end_turn"
         assert isinstance(data["usage"]["input_tokens"], int)
+    finally:
+        await gw.close()
+
+
+async def test_a_capped_answer_is_reported_as_length_not_stop(tmp_path) -> None:
+    """The router relays the runtime's reason.
+
+    A harness that is told `stop` when the model actually ran out of room will
+    trust a half-finished answer; `length` is the word that makes it continue.
+    """
+    local = FakeLocal(
+        [
+            GenerateResult(text="The answer is 4", finish_reason="length"),
+            GenerateResult(text="The answer is 4", finish_reason="length"),
+        ]
+    )
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        async with httpx.AsyncClient() as client:
+            oai = await _post(
+                client,
+                base,
+                "/v1/chat/completions",
+                {"model": "router", "messages": [{"role": "user", "content": "what is 6*7?"}]},
+            )
+            anthropic = await _post(
+                client,
+                base,
+                "/v1/messages",
+                {"model": "router", "max_tokens": 4, "messages": [{"role": "user", "content": "what is 6*7?"}]},
+                {"x-api-key": "test", "anthropic-version": "2023-06-01"},
+            )
+        assert oai.status_code == 200
+        assert oai.json()["choices"][0]["finish_reason"] == "length"
+        assert anthropic.status_code == 200
+        assert anthropic.json()["stop_reason"] == "max_tokens"
     finally:
         await gw.close()
 

@@ -8,16 +8,19 @@ hardware probe decides the flags (GPU → full offload, CPU → conservative ctx
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
 import httpx
 
 from outfall.core.router import Outfall
+from outfall.core.runners.codespace import DEFAULT_N_CTX, CodespaceRunner, strip_markers
 from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe
 from outfall.core.runners.llamacpp import LlamaCppRunner
 from outfall.core.runners.ollama import DEFAULT_URL, OllamaRunner
 from outfall.core.runners.unsloth import UnslothRunner
+from outfall.core.secure_io import write_private
 
 DEFAULT_MODELS_DIR = "~/.outfall/models"
 
@@ -33,6 +36,7 @@ class RunnerManager:
         ollama_url: str | None = None,
         models_dir: str | None = None,
         llamacpp_bin: str | None = None,
+        state_path: str | None = None,
     ) -> None:
         self.router = router
         self.ollama = OllamaRunner(ollama_url or os.environ.get("OUTFALL_OLLAMA_URL") or DEFAULT_URL)
@@ -41,8 +45,59 @@ class RunnerManager:
             llamacpp_bin or os.environ.get("OUTFALL_LLAMACPP_BIN"),
         )
         self.unsloth = UnslothRunner(models_dir or os.environ.get("OUTFALL_MODELS_DIR") or DEFAULT_MODELS_DIR)
+        # The fourth runner is not local: a GitHub Codespace reached through the
+        # `gh` CLI. It is a *host* for the same llama.cpp server, so it plugs in
+        # at `config.local` like the others. Environment: OUTFALL_GH_BIN,
+        # OUTFALL_CODESPACE_NAME (display name), OUTFALL_CODESPACE_HOME (remote
+        # work dir). No env → the real `gh` on PATH and `$HOME` in the codespace.
+        self.codespace = CodespaceRunner()
+        # Task-ledger persistence is opt-in: the gateway passes the state path
+        # in production (a restart must not silently vaporise a multi-GB
+        # download), while test constructions stay entirely in-memory.
+        self._tasks_path = os.path.expanduser(state_path) if state_path else None
         self.tasks: dict[str, dict] = {}
+        self._load_tasks()
         self._probe_client: httpx.AsyncClient | None = None
+
+    def _load_tasks(self) -> None:
+        """Restore the ledger; mark anything still open as interrupted.
+
+        Only in-flight tasks are ever persisted — those are the ones a restart
+        can strand. Anything open at boot becomes `interrupted` instead of
+        silently vanishing, so the dashboard can say what happened.
+        """
+        if not self._tasks_path:
+            return
+        try:
+            with open(self._tasks_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        for key, task in data.items():
+            if isinstance(task, dict):
+                self.tasks[str(key)] = {**task, "key": str(key)}
+        changed = False
+        for task in self.tasks.values():
+            if not task.get("done"):
+                task["status"] = "interrupted"
+                task["done"] = True
+                note = "gateway restarted mid-task"
+                detail = str(task.get("detail") or "")
+                task["detail"] = f"{detail} — {note}" if detail else note
+                changed = True
+        if changed:
+            self._save_tasks()
+
+    def _save_tasks(self) -> None:
+        if not self._tasks_path:
+            return
+        try:
+            active = {k: t for k, t in self.tasks.items() if not t.get("done")}
+            write_private(self._tasks_path, json.dumps(active))
+        except OSError:
+            pass  # ledger persistence must never break the operation itself
 
     def _probe(self) -> httpx.AsyncClient:
         if self._probe_client is None:
@@ -62,11 +117,13 @@ class RunnerManager:
         done: bool = False,
     ) -> None:
         self.tasks[key] = {"key": key, "pct": pct, "status": status, "detail": detail, "done": done}
+        self._save_tasks()
 
     def _prune_tasks(self) -> None:
         done_keys = [k for k, t in self.tasks.items() if t.get("done")]
         for k in done_keys[:-10]:
             del self.tasks[k]
+        self._save_tasks()
 
     # ------------------------------------------------------------------
     # live worker status
@@ -190,6 +247,7 @@ class RunnerManager:
             "models": models,
             "tasks": self.tasks,
             "worker": worker,
+            "codespace": self.codespace.presence(),
             "modelsDir": os.path.expanduser(self.llamacpp.models_dir),
         }
 
@@ -288,12 +346,134 @@ class RunnerManager:
     async def stop(self) -> dict:
         was = self.llamacpp.running()
         await self.llamacpp.stop()
+        # A codespace worker is stopped by the same button: its tunnel is the
+        # only local state, and leaving an ssh forward to a server nobody is
+        # using is how "it says loaded but every turn times out" starts.
+        tunnel = self.codespace.forward_running()
+        if tunnel:
+            await self.codespace.stop_forward()
         return {
             "ok": True,
-            "runnerStopped": was,
+            "runnerStopped": was or tunnel,
+            "codespaceTunnelStopped": tunnel,
             "worker": self.router.local.model_id if self.router.local else None,
             "note": "the worker stays pointed at the stopped endpoint until the next launch",
         }
+
+    # ------------------------------------------------------------------
+    # codespace worker host (gh-authenticated, anywhere)
+    # ------------------------------------------------------------------
+
+    async def codespace_status(self, *, fresh: bool = False) -> dict:
+        return await self.codespace.status(fresh=fresh)
+
+    async def codespace_up(self, params: dict | None = None) -> dict:
+        """Bring a codespace worker host up, then point the worker at it.
+
+        Minutes, not seconds (a cold codespace is provisioned, then measured in
+        GB of model), so the caller runs this as a task and watches the ledger.
+        The config patch is deliberately last: a half-built host must never
+        become the live worker.
+        """
+        p = params or {}
+
+        def text(key: str, default: str | None = None) -> str | None:
+            value = p.get(key)
+            return value.strip() if isinstance(value, str) and value.strip() else default
+
+        def number(key: str) -> int | None:
+            value = p.get(key)
+            return value if isinstance(value, int) and value > 0 else None
+
+        self._task("codespace", 1, "starting", "checking gh")
+
+        def on_step(pct: int, detail: str) -> None:
+            self._task("codespace", pct, "starting", detail)
+
+        n_ctx = number("nCtx")
+        request: dict[str, Any] = {"create": bool(p.get("create", True)), "on_step": on_step}
+        for key, value in (
+            ("codespace", text("codespace")),
+            ("repo", text("repo")),
+            ("machine", text("machine")),
+            ("idle_timeout", text("idleTimeout")),
+            ("model_url", text("modelUrl")),
+            ("model_id", text("modelId")),
+            ("llama_build", text("llamaBuild")),
+            ("llama_tarball", text("llamaTarball")),
+            ("remote_port", number("remotePort")),
+            ("local_port", number("localPort")),
+        ):
+            if value is not None:
+                request[key] = value
+        if n_ctx is not None:
+            request["n_ctx"] = n_ctx
+
+        try:
+            out = await self.codespace.up(**request)
+        except Exception as err:  # noqa: BLE001 — this runs as a task; a crash must land in the ledger
+            detail = f"{type(err).__name__}: {err}"
+            self._task("codespace", 0, "error", detail, done=True)
+            return {"ok": False, "error": detail}
+        if not out.get("ok"):
+            detail = str(out.get("error") or "the codespace worker host did not come up")
+            tail = [row for row in strip_markers(str(out.get("output") or "")).splitlines() if row.strip()][-12:]
+            if tail:
+                detail = f"{detail} — " + "\n".join(tail)
+            self._task("codespace", 0, "error", detail, done=True)
+            return {"ok": False, "error": detail}
+
+        ctx = out.get("nCtx")
+        if not isinstance(ctx, int) or ctx <= 0:  # `up` always reports one; this keeps the patch valid anyway
+            ctx = DEFAULT_N_CTX
+        patch = {
+            "local": {
+                "provider": "completions",
+                "modelPath": out.get("model"),
+                "nCtx": ctx,
+                "nGpuLayers": 0,
+                "baseUrl": out.get("endpoint"),
+                "apiKey": None,
+            }
+        }
+        await self.router.apply_config(patch)
+        detail = str(out.get("endpoint") or "")
+        warning = out.get("warning")
+        if isinstance(warning, str) and warning:
+            detail = f"{detail} — {warning}"
+        self._task("codespace", 100, "up", detail, done=True)
+        return {
+            "ok": True,
+            "runner": "codespace",
+            "endpoint": out.get("endpoint"),
+            "codespace": out.get("codespace"),
+            "worker": self.router.local.model_id if self.router.local else None,
+            "error": None if self.router.local else "worker failed to load — see server logs",
+        }
+
+    async def codespace_down(self, params: dict | None = None) -> dict:
+        """Drop the tunnel and, by default, stop the codespace (that is what
+        costs money). Deleting is the only irreversible option and is confirmed
+        by the caller before it gets here."""
+        p = params or {}
+        out = await self.codespace.down(
+            stop_codespace=bool(p.get("stop", True)),
+            delete=bool(p.get("delete", False)),
+        )
+        return {
+            **out,
+            "worker": self.router.local.model_id if self.router.local else None,
+            "note": "the worker config still points at the codespace endpoint — `up` again, or launch another runner",
+        }
+
+    async def codespace_logs(self, lines: int = 120) -> dict:
+        """The remote llama-server log, plus the runner's own local trace.
+
+        The runner trace is where `gh` failures land: it is the only place that
+        shows *which* command was run when the remote side went quiet.
+        """
+        remote = await self.codespace.logs(lines)
+        return {"lines": remote, "runnerLog": self.codespace.log_lines[-lines:]}
 
     async def boot(self, runner: str) -> dict:
         if runner == "ollama":
@@ -340,7 +520,26 @@ class RunnerManager:
                 return {"ok": True, "model": model, "runner": "ollama"}
             return {"ok": False, "error": f"ollama refused to delete '{model}'"}
         if runner == "llama.cpp":
-            return {"ok": False, "error": "llama.cpp models are GGUF files — remove the file from the Models tab"}
+            m = self.llamacpp.find_model(model)
+            if m is None:
+                return {"ok": False, "error": f"model '{model}' not found in {self.llamacpp.models_dir}"}
+            path = os.path.abspath(str(m.get("path", "")))
+            models_dir = os.path.abspath(os.path.expanduser(self.llamacpp.models_dir))
+            # Only ever remove the entry inside the managed models dir. A
+            # registered model is a symlink *into* that dir, so this removes the
+            # link, never the file it points at — a web UI must not delete the
+            # user's weights elsewhere on disk as a side effect.
+            if os.path.dirname(path) != models_dir:
+                return {
+                    "ok": False,
+                    "error": "refusing to delete a file outside the managed models directory",
+                }
+            freed = 0 if os.path.islink(path) else (os.path.getsize(path) if os.path.exists(path) else 0)
+            try:
+                os.remove(path)
+            except OSError as err:
+                return {"ok": False, "error": f"could not delete: {err}"}
+            return {"ok": True, "model": model, "runner": "llama.cpp", "freedBytes": freed}
         return {"ok": False, "error": f"unknown runner '{runner}'"}
 
     # ------------------------------------------------------------------
@@ -487,6 +686,7 @@ class RunnerManager:
             self._probe_client = None
         await self.ollama.aclose()
         await self.llamacpp.aclose()
+        await self.codespace.aclose()
 
 
 __all__ = ["DEFAULT_MODELS_DIR", "RunnerManager"]

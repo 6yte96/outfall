@@ -13,14 +13,43 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.responses import Response
 
+from outfall.core.policy import gate_warnings
+
 from .util import SSE_HEADERS, oai_error
 
 SEVERITIES = ["critical", "high", "low"]
 
 
+def _gate_block(router: Any) -> dict[str, Any]:
+    """The gate's real state, not what a legacy config key implies.
+
+    `legacyDelegation` used to mean "gate bypassed"; it does not any more
+    (see core/policy.py). The dashboard reads this block instead of inventing
+    the state from the raw flag, and `warnings` carries the config truths that
+    deserve a line in the UI.
+    """
+    legacy = bool(router.config.legacy_delegation)
+    active = router.sanitizer is not None
+    return {
+        "active": active,
+        "bypass": not active,
+        "legacyDelegation": legacy,
+        "legacyIgnored": legacy and active,
+        "warnings": gate_warnings(router.config),
+    }
+
+
 def _dump(v: Any) -> Any:
     if hasattr(v, "model_dump"):
         return json.loads(v.model_dump_json(by_alias=True))
+    # Lists of models are the normal shape for config surfaces
+    # (`delegationTargets`), and passing the list through untouched made
+    # json.dumps fail on the items — /api/status and the events SSE both died
+    # on any install with a delegation target configured.
+    if isinstance(v, (list, tuple)):
+        return [_dump(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _dump(x) for k, x in v.items()}
     return v
 
 
@@ -51,6 +80,7 @@ def sanitized_config(router: Any) -> dict[str, Any]:
         "delegation": _dump(router.config.delegation),
         "privacy": _dump(router.config.privacy),
         "legacyDelegation": bool(router.config.legacy_delegation),
+        "gate": _gate_block(router),
         "teacher": _dump(router.config.teacher),
         "knowledge": _dump(router.config.knowledge),
     }
@@ -85,6 +115,7 @@ def status_snapshot(router: Any) -> dict[str, Any]:
         "delegationTargets": _dump(router.config.delegation.targets),
         "privacy": _dump(router.config.privacy),
         "legacyDelegation": bool(router.config.legacy_delegation),
+        "gate": _gate_block(router),
         "cost": router.cost_tracker.summary().to_dict(),
         "quotas": [q.to_dict() for q in router.quota_states()],
         # Per-account credential health: which keys are live, which are dead, and
@@ -152,7 +183,10 @@ def dangerous_changes(patch: dict, current: dict) -> list[str]:
                 out.append(f"lowers severity of patterns: {', '.join(w.get('label', '') for w in weakened)}")
 
     if patch.get("legacyDelegation") is True and not current["legacyDelegation"]:
-        out.append("enables legacyDelegation — raw conversations are sent to remotes with no privacy gate")
+        out.append(
+            "sets legacyDelegation — accepted for compatibility; it no longer bypasses the "
+            "privacy gate (the gate turns off only with privacy.enabled=false)"
+        )
 
     return out
 
@@ -223,8 +257,13 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
         if not isinstance(lc, dict):
             return False, "local must be an object"
         l_out: dict[str, Any] = {}
-        if not isinstance(lc.get("provider"), str) or lc["provider"] not in ("node-llama-cpp", "ollama", "openai"):
-            return False, "local.provider must be node-llama-cpp, ollama, or openai"
+        if not isinstance(lc.get("provider"), str) or lc["provider"] not in (
+            "node-llama-cpp",
+            "ollama",
+            "openai",
+            "completions",
+        ):
+            return False, "local.provider must be node-llama-cpp, ollama, openai, or completions"
         l_out["provider"] = lc["provider"]
         if not isinstance(lc.get("modelPath"), str) or not lc["modelPath"]:
             return False, "local.modelPath must be a non-empty string"
@@ -245,6 +284,8 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             if lc["apiKey"] is not None and not isinstance(lc["apiKey"], str):
                 return False, "local.apiKey must be a string or null"
             l_out["apiKey"] = "" if lc["apiKey"] is None else lc["apiKey"]
+        if l_out["provider"] == "completions" and not l_out.get("baseUrl"):
+            return False, "local.baseUrl is required when local.provider is completions"
         patch["local"] = l_out
 
     if "providers" in b:
@@ -543,24 +584,48 @@ async def handle_api_audit(gw: Any, request: Request) -> Any:
     return JSONResponse({"entries": entries, "total": len(entries)})
 
 
+def sse_event_frame(seq: int, payload: dict[str, Any]) -> str:
+    """One SSE frame with a sequence id, so `Last-Event-ID` can resume."""
+    return f"id: {seq}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
+
+
 def handle_api_events(gw: Any, request: Request) -> Any:
     import asyncio
-    import json as _json
 
     queue: asyncio.Queue[str] = asyncio.Queue()
 
-    def send(ev: Any) -> None:
-        queue.put_nowait(f"data: {_json.dumps(ev, separators=(',', ':'))}\n\n")
+    def frame(seq: int, ev: Any) -> str:
+        return sse_event_frame(seq, {"kind": "event", "event": json.loads(ev.model_dump_json(by_alias=True))})
 
     def on_event(ev: Any) -> None:
-        send({"kind": "event", "event": json.loads(ev.model_dump_json(by_alias=True))})
+        # `event_seq` is read synchronously inside the same emission that just
+        # handed us `ev`, so the id labels exactly this event.
+        queue.put_nowait(frame(gw.router.event_seq, ev))
 
     unsubscribe = gw.router.on_event(on_event)
+
+    # Resume support: a browser EventSource reconnects automatically and sends
+    # `Last-Event-ID` with the last id it saw. Without replay the dashboard
+    # showed a silent hole after any drop-out. An explicit `?since=0` means
+    # "everything you still have" — presence of the parameter is the signal.
+    raw_last = request.headers.get("last-event-id") or request.query_params.get("since")
+    has_last = False
+    last_seq = 0
+    if raw_last:
+        has_last = True
+        try:
+            last_seq = int(raw_last)
+        except ValueError:
+            has_last = False
+            last_seq = 0
 
     async def gen() -> Any:
         try:
             yield "retry: 2000\n\n"
-            yield f"data: {_json.dumps({'kind': 'snapshot', 'status': status_snapshot(gw.router)}, separators=(',', ':'))}\n\n"  # noqa: E501
+            yield f"data: {json.dumps({'kind': 'snapshot', 'status': status_snapshot(gw.router)}, separators=(',', ':'))}\n\n"  # noqa: E501
+            if has_last:
+                for seq, ev in gw.router.events_since(last_seq):
+                    yield frame(seq, ev)
             while True:
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=15)

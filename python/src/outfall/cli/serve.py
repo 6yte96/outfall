@@ -8,7 +8,7 @@ import signal
 import sys
 
 from outfall.core.router import Outfall
-from outfall.gateway.gateway import LlmGateway
+from outfall.gateway.gateway import SCOPE_LLM, ApiKey, LlmGateway
 
 from .util import opt_num, opt_str
 
@@ -18,6 +18,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     host = "127.0.0.1"
     auth_token: str | None = None
     read_only = False
+    llm_keys: list[str] = []
     i = 0
     while i < len(args):
         a = args[i]
@@ -39,6 +40,16 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         elif a.startswith("--api-key="):
             auth_token = opt_str(a[len("--api-key=") :])
             i += 1
+        elif a == "--llm-key" and i + 1 < len(args):
+            key = opt_str(args[i + 1])
+            if key:
+                llm_keys.append(key)
+            i += 2
+        elif a.startswith("--llm-key="):
+            key = opt_str(a[len("--llm-key=") :])
+            if key:
+                llm_keys.append(key)
+            i += 1
         elif a == "--read-only":
             read_only = True
             i += 1
@@ -56,8 +67,19 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         auth_token = secrets.token_urlsafe(24)
         generated_key = True
 
+    # `--llm-key` is the one to hand a third-party client: it can chat and list
+    # models, and cannot touch config, provider keys, runners, or quit.
+    api_keys = [ApiKey(token=k, scopes=frozenset({SCOPE_LLM})) for k in llm_keys]
+
     router = await Outfall.init(config_path)
-    gateway = LlmGateway(router, port=port, host=host, auth_token=auth_token, read_only=read_only)
+    gateway = LlmGateway(
+        router,
+        port=port,
+        host=host,
+        auth_token=auth_token,
+        read_only=read_only,
+        api_keys=api_keys,
+    )
 
     try:
         actual = await gateway.start()
@@ -80,6 +102,8 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         print(f"[outfall] api key:   {auth_token}  (generated — pass --api-key to set your own)", file=sys.stderr)
     else:
         print("[outfall] api key:   (from --api-key) — paste it in the dashboard, do not put it in the URL")
+    if api_keys:
+        print("[outfall] llm key:   (from --llm-key) — scoped to /v1/* (chat + models) only")
     worker = router.local.model_id if router.local else "none — configure at /dashboard → CONFIG → LOCAL WORKER"
     remotes = ", ".join(router.remotes.list()) or "none"
     print(f"[outfall] workers:   {worker} | remotes: {remotes}")

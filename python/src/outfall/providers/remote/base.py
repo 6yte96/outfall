@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from typing import Literal, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
 
 # on_token may be sync or async; the provider awaits result if awaitable.
 TokenCallback = Callable[[str], Awaitable[None] | None]
@@ -17,6 +17,10 @@ class ProviderCallOptions:
     temperature: float | None = None
     stream: bool = False
     on_token: TokenCallback | None = None
+    # Tool definitions forwarded verbatim on the wire (OpenAI `tools` schema).
+    # The provider relays them; it never interprets or executes them.
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: Any = None
     # Reserved: cancellation is handled by the caller's async task/cancel scope,
     # which propagates into httpx automatically.
 
@@ -29,6 +33,8 @@ class ProviderCallResult:
     tokens_out: int = 0
     cost: float = 0.0
     latency_ms: int = 0
+    # Canonical OpenAI-shaped calls — see contracts/tool_calls.py.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
 
 class IRemoteProvider(Protocol):

@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime
 
 from outfall.core.secure_io import SECRET_FILE_MODE
 
 from .types import AuditEntry
 
+# Rotate by archiving, never by rewriting: the audit trail is evidence, so an
+# append-only log that silently trims old lines would defeat its own purpose.
+# Past this size the active file is renamed to `<path>.<timestamp>` and a fresh
+# one starts; nothing is lost, the active file stays bounded.
+AUDIT_ROTATE_BYTES = 8 * 1024 * 1024
+
 
 class AuditLogger:
-    def __init__(self, path: str | None = None) -> None:
+    def __init__(self, path: str | None = None, rotate_bytes: int = AUDIT_ROTATE_BYTES) -> None:
         self._path = path
+        self._rotate_bytes = rotate_bytes
 
     @property
     def enabled(self) -> bool:
@@ -49,8 +57,26 @@ class AuditLogger:
                 }
                 )
                 f.write(line + "\n")
+            self._rotate_if_needed()
         except Exception:
             pass  # audit logging must never break the request path
+
+    def _rotate_if_needed(self) -> None:
+        """Archive the active file once it passes `rotate_bytes`.
+
+        Called synchronously right after a write — single event loop, no await
+        between the size check and the rename, so no entry can land in the
+        archived file's name by accident.
+        """
+        if not self._path:
+            return
+        try:
+            if os.path.getsize(self._path) <= self._rotate_bytes:
+                return
+            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+            os.replace(self._path, f"{self._path}.{stamp}")
+        except OSError:
+            pass  # rotation is housekeeping; never break the request path for it
 
 
 __all__ = ["AuditLogger"]

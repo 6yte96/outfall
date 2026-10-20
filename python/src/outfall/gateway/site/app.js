@@ -10,9 +10,14 @@ const state = {
   token: null,
   snap: null,
   status: null,
+  providers: null,
+  models: null, // routable ids from /v1/models — the same catalog a harness sees
   cfg: null,
   audit: [],
+  auditAt: 0,
+  auditBadge: 0,
   evFilter: "all",
+  evPaused: false,
   auditOutcome: "",
   auditQ: "",
   events: [],
@@ -20,8 +25,8 @@ const state = {
   evBadge: 0,
   tab: "overview",
   quitted: false,
-  chatSeeded: false,
   cfgPending: null,
+  lastEvent: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -65,6 +70,26 @@ function fmtTime(ts) {
   const t = new Date(ts);
   return t.toLocaleTimeString([], { hour12: false }) + ":" +
     String(t.getMilliseconds()).padStart(3, "0");
+}
+
+function fmtAgo(ts) {
+  const t = new Date(ts).getTime();
+  if (!t) return "—";
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.round(s / 60) + "m ago";
+  return Math.round(s / 3600) + "h ago";
+}
+
+// Same duplicate-message suppression the loaders need: event-driven refreshes
+// can fire in quick succession while the gateway is down, and a toast per
+// attempt would bury the console.
+const lastToasts = new Map();
+function toastOnce(key, msg) {
+  const now = Date.now();
+  if (now - (lastToasts.get(key) || 0) < 8000) return;
+  lastToasts.set(key, now);
+  toast(msg);
 }
 
 /* ------------------------------------------------------------- auth */
@@ -128,9 +153,11 @@ $("token-input").addEventListener("keydown", (e) => {
 
 const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "config"];
 
-function switchTab(tab) {
+function switchTab(tab, silent) {
+  if (!PANELS.includes(tab)) tab = "overview";
   if (tab === state.tab) return;
   state.tab = tab;
+  if (!silent) history.replaceState({}, "", "#" + tab);
   for (const b of document.querySelectorAll("#tabs .tab")) {
     b.classList.toggle("on", b.dataset.tab === tab);
   }
@@ -142,25 +169,82 @@ function switchTab(tab) {
     renderEventsTabBadge();
     renderConsole();
   }
-  if (tab === "audit") loadAudit();
+  if (tab === "audit") {
+    state.auditBadge = 0;
+    renderAuditTabBadge();
+    loadAudit();
+  }
   if (tab === "config") loadConfig();
   if (tab === "providers") loadProviders();
-  if (tab === "chat") seedChatModel();
-  if (tab === "overview") renderStatus();
+  if (tab === "chat") renderChatModels();
+  if (tab === "overview") renderAllStatus();
 }
 
 for (const b of document.querySelectorAll("#tabs .tab")) {
   b.addEventListener("click", () => switchTab(b.dataset.tab));
 }
 
-const evTabBtn = document.querySelector('#tabs .tab[data-tab="events"]');
-const evBadgeEl = document.createElement("i");
-evBadgeEl.className = "ev-badge hidden";
-evTabBtn.appendChild(evBadgeEl);
+window.addEventListener("hashchange", () => {
+  const t = location.hash.slice(1);
+  if (PANELS.includes(t)) switchTab(t, true);
+});
+
+function tabBadge(tab, cls) {
+  const btn = document.querySelector(`#tabs .tab[data-tab="${tab}"]`);
+  const el = document.createElement("i");
+  el.className = cls + " hidden";
+  btn.appendChild(el);
+  return el;
+}
+
+const evBadgeEl = tabBadge("events", "ev-badge");
+const auditBadgeEl = tabBadge("audit", "ev-badge");
 
 function renderEventsTabBadge() {
   evBadgeEl.textContent = state.evBadge;
   evBadgeEl.classList.toggle("hidden", state.tab === "events" || !state.evBadge);
+}
+
+function renderAuditTabBadge() {
+  auditBadgeEl.textContent = state.auditBadge;
+  auditBadgeEl.classList.toggle("hidden", state.tab === "audit" || !state.auditBadge);
+}
+
+/* ------------------------------------------------------------- refresh layer */
+
+// One place decides what needs refetching. Every mutation marks the scopes it
+// invalidated; a short debounce coalesces bursts so a save that changes
+// providers, models and the worker is one refresh instead of three races.
+const DIRTY = new Set();
+let dirtyTimer = null;
+let refreshChain = Promise.resolve();
+
+function markDirty(...scopes) {
+  for (const s of scopes) DIRTY.add(s);
+  if (dirtyTimer) clearTimeout(dirtyTimer);
+  dirtyTimer = setTimeout(() => {
+    dirtyTimer = null;
+    refreshChain = refreshChain.then(flushDirty).catch(() => {});
+  }, 150);
+}
+
+// The honest name for "changed something that could show up anywhere".
+function refreshAll(...extra) {
+  markDirty("snapshot", "status", "models", ...extra);
+}
+
+async function flushDirty() {
+  const want = new Set(DIRTY);
+  DIRTY.clear();
+  if (!want.size || state.quitted || !state.token) return;
+  const jobs = [];
+  if (want.has("snapshot")) jobs.push(loadSnapshot(true));
+  if (want.has("status")) jobs.push(loadStatus(true));
+  if (want.has("providers")) jobs.push(loadProviders());
+  if (want.has("config")) jobs.push(loadConfig());
+  if (want.has("audit")) jobs.push(loadAudit());
+  if (want.has("models")) jobs.push(loadModelsCatalog());
+  await Promise.all(jobs);
 }
 
 /* ------------------------------------------------------------- providers */
@@ -279,7 +363,7 @@ $("providers-grid").addEventListener("click", async (e) => {
       msg.textContent = out.ok ? "saved — live now" : "save failed";
       if (out.ok) {
         msg.className = "prov-msg ok";
-        await loadProviders();
+        refreshAll("providers");
       } else {
         msg.className = "prov-msg bad";
       }
@@ -317,7 +401,7 @@ $("providers-grid").addEventListener("click", async (e) => {
         });
         if (!out) return;
         provDel.id = null;
-        await loadProviders();
+        refreshAll("providers");
         toast(cid + " removed");
       } catch (err) {
         toast(String(err.message || err));
@@ -353,9 +437,9 @@ $("prov-filters").addEventListener("click", (e) => {
   renderProviders();
 });
 
-/* ------------------------------------------------------------- polling */
+/* ------------------------------------------------------------- polling + events */
 
-async function loadSnapshot() {
+async function loadSnapshot(quiet) {
   if (state.quitted || document.hidden) return;
   try {
     const snap = await api("/api/runners");
@@ -363,11 +447,11 @@ async function loadSnapshot() {
     state.snap = snap;
     renderAll();
   } catch (err) {
-    toast(String(err.message || err));
+    if (!quiet) toastOnce("snapshot", "runners: " + String(err.message || err));
   }
 }
 
-async function loadStatus() {
+async function loadStatus(quiet) {
   if (state.quitted || document.hidden) return;
   try {
     const s = await api("/api/status");
@@ -375,7 +459,65 @@ async function loadStatus() {
     state.status = s;
     renderAllStatus();
   } catch (err) {
-    toast(String(err.message || err));
+    if (!quiet) toastOnce("status", "status: " + String(err.message || err));
+  }
+}
+
+// The chat model select is built from the same catalog /v1/models serves to
+// clients — the dashboard can only offer ids the gateway would actually route.
+async function loadModelsCatalog() {
+  try {
+    const out = await api("/v1/models");
+    if (!out) return;
+    state.models = out.data || [];
+    renderChatModels();
+  } catch (_) {
+    // /v1/models failing leaves the select with "router" only; not worth a toast.
+  }
+}
+
+// Every SSE frame goes through here. Events are not just console decoration:
+// cost summaries patch the KPIs immediately, privacy events mark the audit log
+// dirty, and delegation traffic refreshes status without waiting for the poll.
+function handleEvent(ev) {
+  state.lastEvent = ev;
+  if (chat.evWindow) chat.evWindow.push(ev);
+  pushEvent(ev);
+  const d = ev.data || {};
+  switch (ev.type) {
+    case "cost_update":
+      if (state.status && d.total) {
+        state.status.cost = d;
+        renderKpis();
+        renderBudget();
+      }
+      break;
+    case "delegation_sent":
+    case "delegation_result":
+    case "fallback":
+    case "quota_skip":
+    case "error":
+      markDirty("status");
+      break;
+    case "privacy_sanitized":
+      markDirty("status");
+      if (state.tab !== "audit") {
+        state.auditBadge += 1;
+        renderAuditTabBadge();
+      }
+      if (state.tab === "audit") markDirty("audit");
+      break;
+    case "ask_sent":
+    case "ask_result":
+    case "ask_rejected":
+    case "knowledge_hit":
+      markDirty("status");
+      if (state.tab !== "audit") {
+        state.auditBadge += 1;
+        renderAuditTabBadge();
+      }
+      if (state.tab === "audit") markDirty("audit");
+      break;
   }
 }
 
@@ -518,15 +660,36 @@ function renderDelegation() {
     wrap.innerHTML = "";
     return;
   }
+  // The gate's state belongs on the routing picture: "none — all local" with a
+  // bypassed gate is a very different install from one that blocks criticals.
+  // `gate` comes from the backend's computed state (legacyDelegation no longer
+  // bypasses anything), not from re-interpreting the raw legacy flag here.
+  const rows = [];
+  const p = st.privacy || {};
+  const g = st.gate || {};
+  const gateActive = g.active != null ? g.active : p.enabled !== false;
+  const gate =
+    !gateActive
+      ? "off"
+      : esc(p.mode || "redact") + (p.blockOnCritical ? " · blocks critical" : "");
+  const gateNote = g.legacyIgnored ? " · legacyDelegation ignored" : !gateActive ? " · BYPASSED" : "";
+  const gateTip =
+    g.warnings && g.warnings.length
+      ? ` title="${esc(g.warnings.join(" · "))}"`
+      : "";
+  rows.push(
+    `<div class="kv"><span>privacy gate</span><b${gateActive ? "" : ' class="bad"'}${gateTip}>${gate}${gateNote}</b></div>`
+  );
   const targets = st.delegationTargets || [];
   if (!targets.length) {
-    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>targets</span><b>none — all local</b></div></div>`;
-    return;
+    rows.push(`<div class="kv"><span>targets</span><b>none — all local</b></div>`);
+  } else {
+    for (const t of targets) {
+      rows.push(
+        `<div class="kv"><span>${esc(t.taskPattern || "*")}</span><b>${esc(t.provider)}/${esc(t.model)}${t.fallback && t.fallback.length ? " · fb " + t.fallback.length : ""}</b></div>`
+      );
+    }
   }
-  const rows = targets.map((t) =>
-    `<div class="kv"><span>${esc(t.taskPattern || "*")}</span><b>${esc(t.provider)}/${esc(t.model)}${t.fallback && t.fallback.length ? " · fb " + t.fallback.length : ""}</b></div>`
-  );
-  if (st.legacyDelegation) rows.push(`<div class="kv"><span>mode</span><b>legacy DELEGATE</b></div>`);
   wrap.innerHTML = `<div class="kv-grid">${rows.join("")}</div>`;
 }
 
@@ -609,9 +772,23 @@ function renderHeader() {
   const worker = s.worker || {};
   const ws = wstate(worker);
   const hw = s.hardware || {};
+  const st = state.status || {};
   const chips = [];
   chips.push(
     `<span class="hchip big"><span class="dot ${ws.cls}"></span><b>${esc(shortModel(workerTitle(worker)))}</b><i>${ws.label}</i></span>`
+  );
+  const remotes = (st.providers || []).length;
+  chips.push(
+    `<span class="hchip" title="${remotes ? "remote providers configured" : "no remote providers — the worker handles everything"}">remotes <b>${remotes}</b></span>`
+  );
+  const p = st.privacy || {};
+  const g = st.gate || {};
+  const gateActive = g.active != null ? g.active : p.enabled !== false;
+  const gateLabel = !gateActive ? "off" : p.mode || "redact";
+  const gateTip =
+    g.warnings && g.warnings.length ? esc(g.warnings.join(" · ")) : "privacy gate on outbound delegations";
+  chips.push(
+    `<span class="hchip${gateActive ? "" : " bad"}" title="${gateTip}">gate <b>${esc(gateLabel)}</b></span>`
   );
   if (hw.gpu) chips.push(`<span class="hchip">gpu <b>${esc(hw.gpuName || "?")}</b> ${hw.gpuMemoryGb}GB</span>`);
   else chips.push(`<span class="hchip">cpu <b>${hw.cpuCores || "?"}</b> cores</span>`);
@@ -641,7 +818,10 @@ async function runLoad(key, payload, note) {
     });
     if (!out) return;
     if (out.ok === false) toast(out.error || "action failed");
-    else toast(note || "started");
+    else {
+      toast(note || "started");
+      markDirty("snapshot");
+    }
   } catch (err) {
     toast(String(err.message || err));
   }
@@ -695,23 +875,73 @@ function renderModels() {
     return;
   }
   const models = s.models || [];
+  const active = (s.worker && s.worker.activeModel) || null;
   rows.innerHTML = "";
-  $("lib-count").textContent = models.length + " installed";
+  $("lib-count").textContent = models.length + " installed" + (active ? " · loaded: " + active : "");
   $("lib-empty").classList.toggle("hidden", models.length > 0);
+  const readOnly = !!s.readOnly;
   for (const m of models) {
+    const isActive = !!active && m.id === active;
     const tr = document.createElement("tr");
+    if (isActive) tr.className = "row-active";
     tr.innerHTML = `
-      <td class="model-id">${esc(m.id)}</td>
+      <td class="model-id">${esc(m.id)}${isActive ? ' <span class="badge on-badge">worker</span>' : ""}</td>
       <td>${runnerBadge(m.runner)}</td>
       <td>${esc(m.quant || "—")}</td>
       <td>${fmtSize(m.sizeBytes)}</td>
-      <td><button class="btn primary sm" data-launch="${esc(m.id)}" data-runner="${esc(m.runner || "")}">launch</button></td>`;
+      <td class="model-acts">
+        <button class="btn ${isActive ? "ghost" : "primary"} sm" data-launch="${esc(m.id)}" data-runner="${esc(m.runner || "")}">${isActive ? "reload" : "load"}</button>
+        ${isActive || readOnly ? "" : `<button class="btn ghost sm del" data-del="${esc(m.id)}" data-runner="${esc(m.runner || "")}">delete</button>`}
+      </td>`;
     rows.appendChild(tr);
   }
   for (const b2 of rows.querySelectorAll("button[data-launch]")) {
     b2.addEventListener("click", () => {
       launchWorker(b2.dataset.launch, b2.dataset.runner || null);
     });
+  }
+  for (const b2 of rows.querySelectorAll("button[data-del]")) {
+    b2.addEventListener("click", () => deleteModel(b2));
+  }
+}
+
+// Deleting weights is irreversible and disk is the scarce resource, so: two
+// clicks, one danger header, never the model the worker currently holds loaded.
+const modelDel = { id: null, at: 0 };
+
+async function deleteModel(btn) {
+  const id = btn.dataset.del;
+  const runner = btn.dataset.runner || "ollama";
+  if (state.snap && state.snap.worker && state.snap.worker.activeModel === id) {
+    toast("that model is the loaded worker — load a different one first");
+    return;
+  }
+  const now = Date.now();
+  if (modelDel.id !== id || now - modelDel.at > 4000) {
+    modelDel.id = id;
+    modelDel.at = now;
+    btn.textContent = "sure?";
+    setTimeout(() => {
+      if (btn.isConnected) btn.textContent = "delete";
+    }, 4000);
+    return;
+  }
+  modelDel.id = null;
+  try {
+    const out = await api("/api/models/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-confirm-danger": "true" },
+      body: JSON.stringify({ model: id, runner }),
+    });
+    if (!out) return;
+    if (out.ok) {
+      toast(`deleted ${id}${out.freedBytes ? " · freed " + fmtSize(out.freedBytes) : ""}`);
+      refreshAll();
+    } else {
+      toast(out.error || "delete failed");
+    }
+  } catch (err) {
+    toast(String(err.message || err));
   }
 }
 
@@ -729,8 +959,7 @@ async function launchWorker(model, runner) {
     if (!out) return;
     if (out.ok) {
       toast(`worker → ${out.worker || model}`);
-      setTimeout(loadSnapshot, 600);
-      setTimeout(loadStatus, 900);
+      refreshAll("providers");
     } else {
       errEl.textContent = out.error || "launch failed";
       errEl.classList.remove("hidden");
@@ -750,6 +979,7 @@ function renderTasks() {
   const keys = Object.keys(tasks);
   if (!keys.length) {
     wrap.innerHTML = `<span class="task" style="color:var(--faint)">Idle — no downloads in progress</span>`;
+    renderTaskPill();
     return;
   }
   for (const key of keys) {
@@ -763,6 +993,24 @@ function renderTasks() {
       <div class="task-bar"><i class="${cls}" style="width:${pct}%"></i></div>`;
     wrap.appendChild(el);
   }
+  renderTaskPill();
+}
+
+// A long pull keeps running while the user is on another tab — the header pill
+// is the cross-tab reminder, and clicking it lands on the transfers it belongs to.
+function renderTaskPill() {
+  const el = $("task-pill");
+  if (!el) return;
+  const tasks = (state.snap && state.snap.tasks) || {};
+  const active = Object.entries(tasks).filter(([, t]) => t && !t.done && t.status !== "error");
+  if (!active.length) {
+    el.classList.add("hidden");
+    return;
+  }
+  const [key, t] = active[0];
+  el.classList.remove("hidden");
+  el.innerHTML = `<span class="tp-spin"></span><b>${esc(key)}</b><span>${Math.round(t.pct || 0)}%</span>`;
+  el.title = active.map(([k, v]) => `${k}: ${v.status || ""} ${Math.round(v.pct || 0)}%`).join("\n");
 }
 
 /* ------------------------------------------------------------- runners tab */
@@ -772,11 +1020,33 @@ function renderRunnerCards() {
   wrap.innerHTML = "";
   const s = state.snap;
   if (!s) return;
+  const readOnly = !!s.readOnly;
   for (const r of s.runners || []) {
     const dot = r.running ? "live" : r.detected ? "up" : "down";
+    const rows = [
+      ["binary", r.binary ? `<code>${esc(r.binary)}</code>` : "not detected"],
+      ["endpoint", r.endpoint ? `<code>${esc(r.endpoint)}</code>` : "—"],
+      ["models", String(r.modelCount || 0) + " on disk"],
+    ];
+    if (r.version) rows.push(["version", esc(r.version)]);
+    if (r.latencyMs != null) rows.push(["probe", r.latencyMs + " ms round-trip"]);
+    if (r.probeError) rows.push(["probe error", `<span class="bad">${esc(r.probeError)}</span>`]);
+    if (r.loadedModels && r.loadedModels.length) {
+      rows.push(["loaded", r.loadedModels.map((m) => esc(typeof m === "string" ? m : m.name || m.id || "")).join(", ")]);
+    }
     const acts = [];
-    if (r.id === "ollama" && !r.running) {
-      acts.push(`<button class="btn primary sm" data-boot="ollama">boot daemon</button>`);
+    if (!readOnly) {
+      if (r.id === "ollama") {
+        if (r.running) {
+          acts.push(`<button class="btn ghost sm" data-daemon="restart">restart</button>`);
+          acts.push(`<button class="btn ghost sm" data-daemon="stop">stop</button>`);
+        } else {
+          acts.push(`<button class="btn primary sm" data-daemon="boot">boot daemon</button>`);
+        }
+        acts.push(`<button class="btn ghost sm" data-log="ollama">log</button>`);
+      } else if (r.id === "llama.cpp" && r.running) {
+        acts.push(`<button class="btn ghost sm" data-runner-stop="llama.cpp">stop server</button>`);
+      }
     }
     for (const hint of r.installHint || []) {
       acts.push(`<div class="hint">install: <code>${esc(hint)}</code></div>`);
@@ -784,20 +1054,121 @@ function renderRunnerCards() {
     const el = document.createElement("div");
     el.className = "runner-card";
     el.innerHTML = `
-      <div class="rc-head"><h3><span class="dot ${dot}"></span>${esc(r.name)}</h3><span class="muted">${r.modelCount || 0} models</span></div>
-      <div class="rc-body">
-        <div class="kv"><span>binary</span><b>${esc(r.binary || "not detected")}</b></div>
-        <div class="kv"><span>endpoint</span><b>${esc(r.endpoint || "—")}</b></div>
-      </div>
+      <div class="rc-head"><h3><span class="dot ${dot}"></span>${esc(r.name)}</h3><span class="muted">${r.running ? "running" : r.detected ? "detected" : "not detected"}</span></div>
+      <div class="rc-body">${rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join("")}</div>
       <div class="rc-actions">${acts.join("")}</div>`;
     wrap.appendChild(el);
   }
-  for (const b2 of wrap.querySelectorAll("button[data-boot]")) {
-    b2.addEventListener("click", () => {
-      runLoad("runners/boot", { runner: b2.dataset.boot }, "booting " + b2.dataset.boot + " daemon");
-    });
+  for (const b2 of wrap.querySelectorAll("button[data-daemon]")) {
+    b2.addEventListener("click", () => runnerDaemon(b2, b2.dataset.daemon));
+  }
+  for (const b2 of wrap.querySelectorAll("button[data-runner-stop]")) {
+    b2.addEventListener("click", () => stopRunner(b2));
+  }
+  for (const b2 of wrap.querySelectorAll("button[data-log]")) {
+    b2.addEventListener("click", () => openLog(b2.dataset.log));
   }
 }
+
+// stop/restart kill a daemon other tools on this machine may be using, so the
+// backend demands x-confirm-danger — the UI's two-click arm mirrors that rule.
+async function runnerDaemon(btn, action) {
+  if (action !== "boot" && !btn.dataset.arm) {
+    btn.dataset.arm = "1";
+    const label = btn.textContent;
+    btn.textContent = "sure?";
+    setTimeout(() => {
+      if (btn.isConnected) {
+        btn.dataset.arm = "";
+        btn.textContent = label;
+      }
+    }, 4000);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (action !== "boot") headers["x-confirm-danger"] = "true";
+    const out = await api("/api/runners/daemon", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ runner: "ollama", action }),
+    });
+    if (!out) return;
+    if (out.ok) toast(`ollama daemon ${action}${out.note ? " · " + out.note : out.stopped != null ? " · stopped " + out.stopped : ""}`);
+    else toast(out.error || `daemon ${action} failed`);
+    refreshAll("providers");
+  } catch (err) {
+    toast(String(err.message || err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function stopRunner(btn) {
+  if (!btn.dataset.arm) {
+    btn.dataset.arm = "1";
+    const label = btn.textContent;
+    btn.textContent = "sure?";
+    setTimeout(() => {
+      if (btn.isConnected) {
+        btn.dataset.arm = "";
+        btn.textContent = label;
+      }
+    }, 4000);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const out = await api("/api/runner/stop", { method: "POST", body: "{}" });
+    if (out && out.note) toast(out.note);
+    else toast("runner stopped");
+    refreshAll("providers");
+  } catch (err) {
+    toast(String(err.message || err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ------------------------------------------------------------- daemon log */
+
+const logDrawer = { timer: null, runner: "ollama" };
+
+async function openLog(runner) {
+  logDrawer.runner = runner;
+  $("log-drawer").classList.remove("hidden");
+  $("ld-title").textContent = runner + " daemon log";
+  await loadLog();
+  if (logDrawer.timer) clearInterval(logDrawer.timer);
+  logDrawer.timer = setInterval(loadLog, 3000);
+}
+
+function closeLog() {
+  $("log-drawer").classList.add("hidden");
+  if (logDrawer.timer) {
+    clearInterval(logDrawer.timer);
+    logDrawer.timer = null;
+  }
+}
+
+async function loadLog() {
+  const body = $("ld-body");
+  try {
+    const out = await api(`/api/runners/log?runner=${encodeURIComponent(logDrawer.runner)}&lines=400`);
+    if (!out) return;
+    const lines = out.lines || [];
+    body.textContent = lines.length
+      ? lines.join("\n")
+      : out.note || "no log yet — boot the daemon from here and it will write one";
+    body.scrollTop = body.scrollHeight;
+  } catch (err) {
+    body.textContent = String(err.message || err);
+  }
+}
+
+$("ld-close").addEventListener("click", closeLog);
+$("ld-refresh").addEventListener("click", loadLog);
 
 /* ------------------------------------------------------------- worker tab */
 
@@ -857,9 +1228,10 @@ $("worker-reload").addEventListener("click", () => {
 
 $("worker-stop").addEventListener("click", async () => {
   try {
-    await api("/api/runner/stop", { method: "POST", body: "{}" });
-    toast("runner stopped");
-    setTimeout(loadSnapshot, 500);
+    const out = await api("/api/runner/stop", { method: "POST", body: "{}" });
+    if (out && out.note) toast(out.note);
+    else toast("runner stopped");
+    refreshAll("providers");
   } catch (err) {
     toast(String(err.message || err));
   }
@@ -884,8 +1256,7 @@ $("wc-connect").addEventListener("click", async () => {
     if (!out) return;
     if (out.ok) {
       toast(`worker → ${out.worker || model} via ${url}`);
-      setTimeout(loadSnapshot, 600);
-      setTimeout(loadStatus, 900);
+      refreshAll("providers");
     } else {
       toast(out.error || "connect failed");
     }
@@ -903,24 +1274,77 @@ const chat = {
   abort: null,
 };
 
-function seedChatModel() {
-  if (state.chatSeeded || !state.snap) return;
+// The select is rebuilt from the catalog /v1/models serves to clients, so the
+// dashboard can only offer ids the gateway would actually route — and it picks
+// up new providers/workers without a page reload.
+function renderChatModels() {
   const sel = $("chat-model");
-  const ids = new Set(state.snap.models ? state.snap.models.map((m) => m.id) : []);
-  const w = state.snap.worker || {};
-  sel.innerHTML = "";
-  const router = document.createElement("option");
-  router.value = "router";
-  router.textContent = "router (auto)";
-  sel.appendChild(router);
-  for (const id of ids) {
-    const o = document.createElement("option");
-    o.value = id;
-    o.textContent = id;
-    sel.appendChild(o);
+  if (!sel) return;
+  const prev = sel.value;
+  const entries = [{ id: "router", label: "router (auto — worker first)" }];
+  const w = (state.snap && state.snap.worker) || {};
+  if (w.activeModel) entries.push({ id: "local", label: "local worker — " + w.activeModel });
+  for (const m of state.models || []) {
+    if (m.owned_by === "router") continue;
+    const isLocal = m.owned_by === "local";
+    const value = isLocal ? "local" : m.owned_by + "/" + m.id;
+    if (entries.some((e) => e.id === value)) continue;
+    entries.push({
+      id: value,
+      label: (isLocal ? "worker · " : "") + m.id + (isLocal ? "" : " · " + m.owned_by),
+    });
   }
-  sel.value = w.activeModel && ids.has(w.activeModel) ? w.activeModel : "router";
-  state.chatSeeded = true;
+  sel.innerHTML = entries
+    .map((e) => `<option value="${esc(e.id)}">${esc(e.label)}</option>`)
+    .join("");
+  sel.value = entries.some((e) => e.id === prev) ? prev : "router";
+}
+
+// The badge under each answer. `outfall` comes from the gateway's per-response
+// route summary; routeFromEvents is the fallback for older gateways.
+function routeHtml(r) {
+  if (!r) return "";
+  const bits = [];
+  const modelName = r.model ? String(r.model).split("/").pop() : "worker";
+  if (r.route === "remote") bits.push(`<span class="rchip remote">remote · ${esc(r.provider || "?")}/${esc(modelName)}</span>`);
+  else if (r.route === "worker") bits.push(`<span class="rchip worker">worker · ${esc(modelName)}</span>`);
+  else if (r.route === "fallback") bits.push(`<span class="rchip fallback">stayed local${r.reason ? " — " + esc(r.reason) : ""}</span>`);
+  else if (r.route === "error") bits.push(`<span class="rchip error">failed${r.reason ? " — " + esc(r.reason) : ""}</span>`);
+  const p = r.privacy;
+  if (p) {
+    const gen = Object.entries(p.generalised || {}).map(([k, n]) => `${k}×${n}`).join(", ");
+    const hits = (p.hits || []).map((h) => `${h.label || h.kind || "hit"}×${h.count || 1}`).join(", ");
+    const what = [gen, hits].filter(Boolean).join(" · ");
+    bits.push(`<span class="rchip gate-${esc(p.outcome)}">gate: ${esc(p.outcome)}${what ? " · " + esc(what) : ""}</span>`);
+  } else if (r.gated === false) {
+    bits.push(`<span class="rchip gate-off">gate bypassed (privacy off)</span>`);
+  }
+  if (r.cost > 0) bits.push(`<span class="rchip cost">${fmtMoney(r.cost)}</span>`);
+  return bits.join("");
+}
+
+function routeFromEvents(evs) {
+  if (!evs || !evs.length) return null;
+  const out = { route: "worker", provider: null, model: null, reason: null, privacy: null, gated: true, cost: 0 };
+  for (const ev of evs) {
+    const d = ev.data || {};
+    if (ev.type === "delegation_sent" && d.provider) {
+      out.route = "remote";
+      out.provider = d.provider;
+      out.model = d.model || "";
+    } else if (ev.type === "privacy_sanitized" && !out.privacy) {
+      out.privacy = { outcome: d.outcome, hits: d.hits || [], generalised: d.generalised || {} };
+    } else if (ev.type === "delegation_result" && typeof d.cost === "number") {
+      out.cost += d.cost;
+    } else if (ev.type === "fallback" && out.route === "worker") {
+      out.route = "fallback";
+      out.reason = d.reason || "";
+    } else if (ev.type === "error") {
+      out.route = "error";
+      out.reason = d.error || "";
+    }
+  }
+  return out;
 }
 
 function renderChatLog() {
@@ -929,7 +1353,7 @@ function renderChatLog() {
   if (!chat.msgs.length) {
     const empty = document.createElement("div");
     empty.className = "chat-empty";
-    empty.textContent = "No messages yet. Send a request, then open Events to see how it was routed.";
+    empty.textContent = "No messages yet. Send a request — each answer shows the route it took.";
     box.appendChild(empty);
     return;
   }
@@ -948,6 +1372,12 @@ function renderChatLog() {
       meta.className = "msg-meta";
       meta.textContent = m.meta;
       el.appendChild(meta);
+    }
+    if (m.route) {
+      const line = document.createElement("div");
+      line.className = "msg-route";
+      line.innerHTML = routeHtml(m.route);
+      el.appendChild(line);
     }
     box.appendChild(el);
   }
@@ -983,6 +1413,11 @@ async function sendChat() {
   const t0 = performance.now();
   const ab = new AbortController();
   chat.abort = ab;
+  // Correlate this request with the events it emits; the final chunk's
+  // `outfall` is authoritative when present, this window is the fallback.
+  const evWindow = [];
+  chat.evWindow = evWindow;
+  let outfall = null;
   let answer = "";
   try {
     const res = await fetch("/v1/chat/completions", {
@@ -1036,6 +1471,7 @@ async function sendChat() {
         if (bodyEl) bodyEl.textContent = answer;
         if (metaEl) metaEl.textContent = "streaming…";
         box.scrollTop = box.scrollHeight;
+        if (obj.outfall) outfall = obj.outfall;
         if (obj.usage) {
           const u = obj.usage;
           const ms = Math.round(performance.now() - t0);
@@ -1053,6 +1489,7 @@ async function sendChat() {
       chat.msgs[chat.msgs.length - 1].meta = model + " · " + Math.round(performance.now() - t0) + "ms";
     }
     chat.msgs[chat.msgs.length - 1].content = answer;
+    chat.msgs[chat.msgs.length - 1].route = outfall || routeFromEvents(evWindow);
     chat.thread.push({ role: "assistant", content: answer });
     renderChatLog();
   } catch (err) {
@@ -1069,6 +1506,7 @@ async function sendChat() {
   } finally {
     chat.streaming = false;
     chat.abort = null;
+    chat.evWindow = null;
     renderChatSendBtn();
   }
 }
@@ -1099,7 +1537,7 @@ const EV_LABEL = {
   ask_sent: "ask", ask_result: "ask done", ask_rejected: "ask rej",
   knowledge_hit: "knowledge", delegation_sent: "delegate", delegation_result: "remote",
   privacy_sanitized: "privacy",
-  fallback: "fallback", quota_skip: "quota",
+  fallback: "fallback", quota_skip: "quota", budget_skip: "budget",
   cost_update: "cost", error: "error", text: "worker",
 };
 
@@ -1107,7 +1545,7 @@ function evFilter(t) {
   if (state.evFilter === "all") return true;
   const map = { ask: ["ask_sent", "ask_result", "ask_rejected", "knowledge_hit"] };
   for (const [f, types] of Object.entries(map)) if (f === state.evFilter && types.includes(t)) return true;
-  if (state.evFilter === "delegate" && (t === "delegation_sent" || t === "delegation_result" || t === "fallback")) return true;
+  if (state.evFilter === "delegate" && (t === "delegation_sent" || t === "delegation_result" || t === "fallback" || t === "budget_skip")) return true;
   if (state.evFilter === "privacy" && (t === "privacy_sanitized" || t === "quota_skip")) return true;
   if (state.evFilter === "error" && t === "error") return true;
   return false;
@@ -1125,7 +1563,12 @@ function evText(t, d) {
     case "knowledge_hit": return `note <b>${esc(d.signature)}</b> (uses ${d.uses})`;
     case "delegation_sent": return esc(d.reason || "delegated");
     case "delegation_result": return `${esc(d.summary || "done")}${d.success ? "" : " — FAILED"}`;
-    case "privacy_sanitized": return `outcome ${esc(d.outcome)}${d.hits ? " · " + d.hits.length + " hits" : ""}`;
+    case "privacy_sanitized": {
+      const gen = Object.entries(d.generalised || {}).map(([k, n]) => `${k}×${n}`).join(", ");
+      const hits = (d.hits || []).map((h) => `${h.label || h.kind || "hit"}×${h.count || 1}`).join(", ");
+      const what = [gen, hits].filter(Boolean).join(" + ");
+      return `outcome ${esc(d.outcome)}${what ? " · " + esc(what) : ""}`;
+    }
     case "fallback": return `fell back ${esc(d.from)} → <b>${esc(d.to)}</b> (${esc(d.reason || "")})`;
     case "quota_skip": return `provider ${esc(d.provider)} quota exhausted (${d.percentUsed}%)`;
     case "error": return esc(d.error || "error");
@@ -1134,14 +1577,34 @@ function evText(t, d) {
   }
 }
 
+function evRow(ev) {
+  const el = document.createElement("div");
+  el.className = "ev k-" + ev.type;
+  const d = ev.data || {};
+  el.innerHTML =
+    `<span class="t">${esc(fmtTime(ev.timestamp))}</span>` +
+    `<span class="k">${esc(EV_LABEL[ev.type] || ev.type)}</span>` +
+    `<span class="d">${evText(ev.type, d)}</span>`;
+  return el;
+}
+
+// Re-renders the console from state. It must NOT push back into state.events —
+// the old version called pushEvent() while iterating, so every filter change
+// duplicated the whole log.
 function renderConsole() {
   const box = $("console");
   box.innerHTML = "";
-  if (!state.events.length) {
-    box.innerHTML = `<div class="empty">Waiting for traffic. Chat or hit the API — events show up here.</div>`;
+  const visible = state.events.filter((ev) => evFilter(ev.type));
+  if (!visible.length) {
+    box.innerHTML = state.events.length
+      ? `<div class="empty">Nothing matches this filter — <button class="btn ghost sm" id="ev-reset">show all ${state.events.length}</button></div>`
+      : `<div class="empty">Waiting for traffic. Chat or hit the API — events show up here.</div>`;
+    const reset = $("ev-reset");
+    if (reset) reset.addEventListener("click", () => setEvFilter("all"));
     return;
   }
-  for (const ev of state.events) if (evFilter(ev.type)) pushEvent(ev);
+  for (const ev of visible) box.appendChild(evRow(ev));
+  box.scrollTop = box.scrollHeight;
 }
 
 function pushEvent(ev) {
@@ -1151,17 +1614,11 @@ function pushEvent(ev) {
     state.evBadge += 1;
     renderEventsTabBadge();
   }
-  if (state.tab !== "events" || !evFilter(ev.type)) return;
-  const el = document.createElement("div");
-  el.className = "ev k-" + ev.type;
-  const d = ev.data || {};
-  el.innerHTML =
-    `<span class="t">${esc(fmtTime(ev.timestamp))}</span>` +
-    `<span class="k">${esc(EV_LABEL[ev.type] || ev.type)}</span>` +
-    `<span class="d">${evText(ev.type, d)}</span>`;
+  if (state.tab !== "events" || !evFilter(ev.type) || state.evPaused) return;
   const box = $("console");
-  box.appendChild(el);
-  const pinned = box.scrollTop + box.clientHeight >= box.scrollHeight - 60 || state.pinnedEv;
+  const emptyState = box.querySelector(".empty");
+  if (emptyState) emptyState.remove();
+  box.appendChild(evRow(ev));
   while (box.childElementCount > 240) box.removeChild(box.firstChild);
   if (!state.pinnedEv) box.scrollTop = box.scrollHeight;
 }
@@ -1195,7 +1652,7 @@ async function connectEvents() {
           if (!line) continue;
           try {
             const item = JSON.parse(line.slice(6));
-            if (item.kind === "event" && item.event) pushEvent(item.event);
+            if (item.kind === "event" && item.event) handleEvent(item.event);
           } catch (_) { /* skip malformed frames */ }
         }
       }
@@ -1209,16 +1666,26 @@ $("console").addEventListener("wheel", () => {
   state.pinnedEv = box.scrollTop + box.clientHeight < box.scrollHeight - 60;
 });
 
-for (const chip of document.querySelectorAll("#ev-filters .chip")) {
-  chip.addEventListener("click", () => {
-    for (const c of document.querySelectorAll("#ev-filters .chip")) c.classList.remove("on");
-    chip.classList.add("on");
-    state.evFilter = chip.dataset.f;
-    $("console").innerHTML = "";
-    if (!state.events.length) $("console").innerHTML = `<div class="empty">Waiting for traffic. Chat or hit the API — events show up here.</div>`;
-    else for (const ev of state.events) if (evFilter(ev.type)) pushEvent(ev);
-  });
+function setEvFilter(f) {
+  state.evFilter = f;
+  for (const c of document.querySelectorAll("#ev-filters .chip")) c.classList.toggle("on", c.dataset.f === f);
+  renderConsole();
 }
+
+for (const chip of document.querySelectorAll("#ev-filters .chip")) {
+  chip.addEventListener("click", () => setEvFilter(chip.dataset.f));
+}
+
+$("ev-pause").addEventListener("click", () => {
+  state.evPaused = !state.evPaused;
+  $("ev-pause").textContent = state.evPaused ? "resume" : "pause";
+  $("ev-pause").classList.toggle("on", state.evPaused);
+  if (!state.evPaused) renderConsole();
+});
+$("ev-clear").addEventListener("click", () => {
+  state.events = [];
+  renderConsole();
+});
 
 /* ------------------------------------------------------------- audit */
 
@@ -1230,15 +1697,18 @@ async function loadAudit() {
     const out = await api("/api/audit?" + params.toString());
     if (!out) return;
     state.audit = out.entries || out || [];
+    state.auditAt = Date.now();
     renderAudit();
   } catch (err) {
-    toast(String(err.message || err));
+    toastOnce("audit", "audit: " + String(err.message || err));
   }
 }
 
 function outcomeClass(o) {
   if (o === "blocked") return "outcome-blocked";
-  if (o === "rewritten") return "outcome-rewritten";
+  if (o === "redacted" || o === "rewritten") return "outcome-redacted";
+  if (o === "generalised") return "outcome-generalised";
+  if (o === "ask") return "outcome-ask";
   if (o === "pass") return "outcome-clean";
   return "outcome-none";
 }
@@ -1247,7 +1717,7 @@ function renderAudit() {
   const rows = $("audit-rows");
   const entries = state.audit;
   rows.innerHTML = "";
-  $("audit-count").textContent = entries.length + " entries";
+  $("audit-count").textContent = entries.length + " entries" + (state.auditAt ? " · updated " + fmtAgo(state.auditAt) : "");
   $("audit-empty").classList.toggle("hidden", entries.length > 0);
   for (const e of entries) {
     const hits = (e.hits || []).map((h) => h.kind || h.label || "hit").join(", ");
@@ -1351,8 +1821,7 @@ async function applyConfig(confirm) {
     renderPolicy(out);
     state.snap = state.snap || {};
     state.snap.readOnly = (out && (out.readOnly || false)) || (state.snap.readOnly || false);
-    setTimeout(loadStatus, 400);
-    setTimeout(loadSnapshot, 400);
+    refreshAll("providers", "config");
   } catch (err) {
     if (err.status === 409 && err.body && err.body.error && err.body.error.dangerous_changes) {
       state.cfgPending = patch;
@@ -1373,7 +1842,8 @@ $("cfg-reload").addEventListener("click", () => {
   state.cfgEditDirty = false;
   loadConfig();
 });
-$("lib-refresh").addEventListener("click", loadSnapshot);
+$("lib-refresh").addEventListener("click", () => refreshAll());
+$("task-pill").addEventListener("click", () => switchTab("models"));
 
 /* ------------------------------------------------------------- first-run setup wizard */
 
@@ -1463,7 +1933,7 @@ function wizClose() {
   wiz.provider = null;
   wiz.model = null;
   $("setup-wizard").classList.add("hidden");
-  loadSnapshot();
+  refreshAll("providers");
 }
 
 async function wizSkip() {
@@ -1852,13 +2322,20 @@ function init() {
     localStorage.setItem(TOKEN_KEY, t);
   }
   $("token-modal").classList.add("hidden");
+  const hashTab = location.hash.slice(1);
+  if (PANELS.includes(hashTab)) switchTab(hashTab, true);
   bindLoadActions();
   connectEvents();
-  loadSnapshot();
-  loadStatus();
+  refreshAll("providers");
+  loadModelsCatalog();
   renderEventsTabBadge();
-  setInterval(loadSnapshot, 4000);
-  setInterval(loadStatus, 10000);
+  renderAuditTabBadge();
+  setInterval(() => loadSnapshot(true), 4000);
+  setInterval(() => loadStatus(true), 10000);
+  // Keep the audit table current while it is open even with no traffic.
+  setInterval(() => {
+    if (state.tab === "audit" && !document.hidden && !state.quitted) loadAudit();
+  }, 15000);
   loadSetup().then(() => {
     const s = state.setup;
     if (s && s.firstRun && !s.readOnly && !state.quitted) {

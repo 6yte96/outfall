@@ -1,5 +1,10 @@
 # Outfall - Local‑First AI Router with Privacy Gate
 
+> **Status: the original product description, kept for its detail on the design and the
+> privacy gate.** Where it disagrees with [`STATUS.md`](STATUS.md), STATUS wins, and the
+> front door is [`../README.md`](../README.md). The dependency block and the test count
+> below are from the first Python release.
+
 A complete, self‑contained AI router that answers every request locally first and only delegates hard work to frontier LLMs through a privacy gate that redacts outbound conversations and audits everything.
 
 ## 🚀 Overview
@@ -216,15 +221,15 @@ curl -X POST http://localhost:8787/v1/chat/completions \
 ## 🧪 Testing & Validation
 
 ### Test Suite
-- **360 tests** covering router, privacy, gateway, harness integration
+- **522 tests** covering router, privacy, gateway, harness integration
 - **Unit tests**: Core decision logic, privacy sanitization
 - **Integration tests**: End‑to‑end delegation flows
 - **Harness tests**: API compatibility validation
 
 ### Validation Scripts
-- `tools/rewrite_dataset/validate.py` – validates dataset round‑trips
-- `tools/rewrite_dataset/demo_autoask.py` – demonstrates auto‑ASK
-- `tools/rewrite_dataset/build.py` – dataset generation
+- `python/tools/rewrite_dataset/validate.py` – validates dataset round‑trips
+- `python/tools/rewrite_dataset/demo_autoask.py` – demonstrates auto‑ASK
+- `python/tools/rewrite_dataset/build.py` – dataset generation
 
 ### Test Results
 ```

@@ -8,7 +8,7 @@ transformers 5.x that ships here. Rather than pin a mutually incompatible stack,
 drop TRL: `transformers.Trainer` plus an explicit collator is ~40 lines and the
 loss masking is then visible rather than a flag.
 
-Loss lands ONLY on the assistant turn. That is the design in COLAB.md:
+Loss lands ONLY on the assistant turn. That is the design in `docs/COLAB.md`:
 "targets are the full assistant turn, so the loss only lands on what the worker
 should say."
 """

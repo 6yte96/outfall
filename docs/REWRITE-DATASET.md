@@ -1,5 +1,9 @@
 # Worker identity — dataset, eval, training config
 
+> **The code this describes lives in
+> [`python/tools/rewrite_dataset/`](../python/tools/rewrite_dataset/).** Filenames below
+> without a path are relative to that directory.
+
 **What this trains:** not a scrubbing filter. The behaviour of the local worker —
 a privacy-first agent that works on your machine and hands a stranger a
 description of the *problem*, not the *machine*.
@@ -88,8 +92,8 @@ is the point: **the worker's judgement should scale with the worker's hardware.*
 
 ## Training on Colab (no local GPU)
 
-[`colab_train.ipynb`](./colab_train.ipynb) trains the adapter on a free Colab T4
-in roughly 6–10 minutes. [`COLAB.md`](./COLAB.md) is the narrative version with
+[`colab_train.ipynb`](../python/tools/rewrite_dataset/colab_train.ipynb) trains the adapter on a free Colab T4
+in roughly 6–10 minutes. [`COLAB.md`](COLAB.md) is the narrative version with
 the reasoning for each step, the serving path, and troubleshooting.
 
 It imports the dataset from this repo rather than duplicating it, so the seeds

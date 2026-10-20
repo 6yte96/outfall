@@ -88,6 +88,19 @@ def actual_model(result: Any, router: Any) -> str:
     return router.local.model_id if router.local else "router"
 
 
+def finish_reason(result: Any) -> str:
+    """Why the turn ended, for the wire.
+
+    `tool_calls` wins — that is what the harness acts on. Otherwise the model's
+    own reason travels: `length` means the runtime hit the output cap, and
+    calling a truncated answer a `stop` is the kind of quiet lie a harness only
+    discovers much later.
+    """
+    if result.tool_calls:
+        return "tool_calls"
+    return result.finish_reason or "stop"
+
+
 def result_error(result: Any) -> str | None:
     for ev in result.events:
         if ev.type == "error":
@@ -100,6 +113,61 @@ def result_error(result: Any) -> str | None:
             if isinstance(d, dict) and d.get("success") is False:
                 return str(d.get("error") or "upstream provider error")
     return None
+
+
+def route_summary(result: Any, router: Any) -> dict[str, Any]:
+    """The route a request actually took, derived from the router's own events.
+
+    Every client — the dashboard, a harness, a curl — otherwise has to
+    reconstruct this by correlating the global event stream with the request it
+    just made, which is exactly the kind of guesswork that goes stale the moment
+    two requests overlap. The events are the router's record of what happened, so
+    summarizing them here cannot describe a route the router did not take.
+
+    Keys:
+      route    "worker" | "remote" | "fallback" | "error"
+      provider / model  who answered (worker model, or remote provider/model)
+      reason   why it fell back or errored, when it did
+      privacy  {outcome, hits} from the gate; None when the gate never ran
+      gated    whether the privacy gate is on this install
+      cost     remote spend for this request (worker is always $0)
+    """
+    route = "worker"
+    provider: str | None = None
+    model: str | None = router.local.model_id if router.local else None
+    reason: str | None = None
+    privacy: dict[str, Any] | None = None
+    cost = 0.0
+    for ev in result.events:
+        d = ev.data if isinstance(ev.data, dict) else {}
+        if ev.type == "delegation_sent" and d.get("provider"):
+            route = "remote"
+            provider = str(d["provider"])
+            model = str(d.get("model") or "")
+        elif ev.type == "privacy_sanitized" and privacy is None:
+            privacy = {
+                "outcome": str(d.get("outcome") or "clean"),
+                "hits": list(d.get("hits") or []),
+                "generalised": dict(d.get("generalised") or {}),
+            }
+        elif ev.type == "delegation_result" and isinstance(d.get("cost"), (int, float)):
+            cost += float(d["cost"])
+        elif ev.type == "fallback" and route == "worker":
+            route = "fallback"
+            reason = str(d.get("reason") or "")
+        elif ev.type == "error":
+            route = "error"
+            reason = str(d.get("error") or "")
+    gated = bool(router.sanitizer is not None and not getattr(router.config, "legacy_delegation", False))
+    return {
+        "route": route,
+        "provider": provider,
+        "model": model,
+        "reason": reason,
+        "privacy": privacy,
+        "gated": gated,
+        "cost": cost,
+    }
 
 
 def json_dumps(data: Any) -> str:

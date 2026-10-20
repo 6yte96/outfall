@@ -1,7 +1,9 @@
 # Development Handoff — outfall
 
-Status as of **2026-10-03**. Written for an agent (or human) picking this up cold.
-Read this first, then `AGENTS.md` for the module map.
+History through **2026-10-20**, written for an agent (or human) picking this up cold.
+**For the current state read [`STATUS.md`](STATUS.md) first**; this document is the
+build log underneath it — what was tried, what failed, and why each decision was made.
+`AGENTS.md` is the module map.
 
 Everything below was verified by running it. Commands and outputs are real.
 
@@ -16,12 +18,18 @@ Everything below was verified by running it. Commands and outputs are real.
 | Area | State |
 |---|---|
 | Repo | **Single Python stack.** TS implementation deleted, archived at tag `legacy-ts-final` |
-| Tests | **374 passing, ~18s**, hermetic (verified with a live Ollama running) |
-| Lint/type | `ruff` clean, `mypy --strict` clean (62 files) |
-| Architecture | **Pure router.** No agent loop, no tool surface. An external harness drives it over a documented contract. See §7b + §7c |
+| Tests | **521 passing, ~55s**, hermetic (verified with a live Ollama running *and* with `OUTFALL_OLLAMA_URL` pointed at a dead port — identical) |
+| Lint/type | `ruff` clean, `mypy --strict` clean (68 files) |
+| Architecture | **Pure router.** No agent loop, no tool executor. An external harness drives it over a documented contract — and now that harness can bring its own tools (§7h) |
+| Worker protocol | **Outfall renders, the host completes** (§7i) — `contracts/worker_protocol.py` + `local.provider: "completions"`; a structured `tool_calls` through a codespace host, streamed and not |
+| Worker host | **A GitHub Codespace is a runner** (§7j) — `up`/`down`/status/log endpoints, idempotent bootstrap, context read-back; any machine with an authenticated `gh`. `nCtx` defaults to the model's **4096** window: above it llama.cpp switches Phi to its long-rope factors and calls come back as prose (measured, warned in the ledger) |
+| Release bar | **37.5 % stock on the host the tune is measured on, 80 % to ship** (§7k) — the dataset carries the four tool turns, rendered by the product's own renderer; stock phi4-mini calls the right tool of six **37.5 %** of the time on llama.cpp over the 16GB codespace the tuned run is scored on (25 % on the old 2-core box, 50 % on Ollama, which is why llama.cpp is where it is measured), and the fine-tune is scored on the same 30 rows. The training run is hermetic by design — weights and tools come from Kaggle mounts, not downloads, so it does not care whether the kernel has a network |
+| Harness seam | **Tools relayed, not executed** (§7h). Verified live against DeepSeek Harness through its Python SDK → outfall → phi4-mini on CPU |
+| Hardening | **§7g** — gate bypass closed, budgets enforced, remote answers rehydrated, SSE replay + scoped keys, logs rotate |
+| Honesty pass | **§7h** — no silent truncation, output caps reported as `length`, 4xx not 5xx for request-shaped problems, local route streams |
 | Product works | Yes — `Paris` in ~16s, one worker turn, 2 tokens |
 | Previous blocker | **§4 timeout: RESOLVED** (was a missing stop mechanism, not a prompt bug) |
-| Hardware ceiling | Test box runs the worker at **0.9 tok/s**. See §6 |
+| Hardware ceiling | Test box runs the worker at **~2 tok/s generation, ~9 tok/s prompt eval**. See §6 |
 
 ---
 
@@ -65,7 +73,7 @@ python/src/outfall/     ← the ENTIRE implementation
   privacy/                   ← the differentiator: generalise/detector/sanitizer/audit
   providers/                 ← remote + local model adapters, per-account health
   gateway/                   ← FastAPI app, SSE, dashboard control plane
-python/tests/                ← 349 tests
+python/tests/                ← 418 tests
 python/tools/
   rewrite_dataset/           ← worker-identity dataset, eval, Colab training
 docs/                        ← design docs
@@ -426,29 +434,794 @@ outbound payload. Anyone verifying the gate should read the outbound text.
 
 ---
 
+## 7g. Architecture hardening — the five verified gaps (2026-10-17)
+
+A code-reading pass found five places where shipped behaviour did not match the
+architecture the docs described. All are patched, each with tests pinning the new
+invariant; 380 → 418 tests. This section supersedes §7's note that `maxCost` is
+advisory-only.
+
+**1. `legacyDelegation` no longer bypasses the gate.** It used to skip the whole
+gate at two independent call sites (`router.py` delegation + teacher ask). The
+flag still parses so working installs keep validating, but it is inert: the only
+switch is `privacy.enabled: false`. `/api/status` now carries a computed `gate`
+block (`active`, `bypass`, `legacyIgnored`, `warnings`) instead of making the
+dashboard infer state from the raw flag, and the old test that pinned
+"legacyDelegation is the only way to turn the gate off" now pins the opposite.
+The teacher path (`?ask`) is gated by the same rule — teaching is outbound too.
+
+**2. `maxCost` is enforced, not narrated.** `core/policy.py` (pure, no I/O)
+converts the dollar bound into a hard output-token cap from the provider's
+`pricing` (input cost deducted first); a target whose input alone spends the
+budget is skipped with a `budget_skip` event before anything leaves. Failed
+attempts accumulate spend, so a fallback chain cannot burn one budget per
+failure. No pricing configured ⇒ nothing is claimed (`price_enforced: false`),
+the old 4096 ceiling applies, and behaviour is unchanged.
+
+**3. Answers are rehydrated — the gate round-trips.** `privacy/vault.py` is a
+per-request, in-memory placeholder map. The generaliser registers every
+replacement; the router rehydrates the remote's answer before the client sees it
+and the teacher's AID before the worker sees it. Streaming goes through
+`RehydratingTap`, which holds back a partial `[…]` (bounded) so a placeholder
+split across chunks is never emitted raw. Conservative on ambiguity: two distinct
+`[email]`s stay placeholders. Credentials never return — `[REDACTED:…]` is not
+registered. The vault is never serialised to events, audit, or the request log;
+`delegation_result` deliberately keeps the boundary view.
+
+**4. Durability.** The router keeps a 500-event ring buffer with sequence ids;
+`/api/events` labels frames `id:` and replays after `Last-Event-ID` (or
+`?since=`), so an EventSource reconnect fills the gap instead of showing a silent
+hole. The runner task ledger persists (`~/.outfall/runner-tasks.json`, opt-in
+constructor arg the gateway passes) and boots anything unfinished as
+`interrupted` instead of vaporising an in-flight download. The request log
+actually rotates (checked every 200 records — `rotate()` had no production
+caller). The audit log rotates by archiving (`<path>.<timestamp>`, 8 MiB
+default): evidence is never trimmed.
+
+**5. Scoped keys.** `ApiKey(token, scopes)` with `llm` (`/v1/*`), `read` (GET
+`/api/*`), `control` (everything mutating). Enforced in the single auth
+middleware; a valid token reaching outside its surface gets 403 in the caller's
+dialect. `--llm-key` hands a third-party client chat+models only; `--api-key`
+stays full-scope (back-compat). The route-table guard test now pins the one
+`scopes_for` resolution call site.
+
+**Verified.** `418 passed`, `ruff` clean, `mypy --strict` clean (64 files); suite
+identical with `OUTFALL_OLLAMA_URL` pointed at a dead port. Live gateway restarted
+on `127.0.0.1:8787` (`sk-test`): `/api/status` reports the computed gate block
+(and truthfully warns that this config's `privacy.mode: "rewrite"` behaves as
+`redact`), and the tailnet URLs (`https://byt-net.tail3d1672.ts.net/`,
+`http://100.89.215.103:8787/`) answer 200.
+
+**The vault was proved live end-to-end**, not just in unit tests: a throwaway
+config (Ollama-shaped worker stub on :8897, OpenAI-compatible remote stub on
+:8898, gateway on :8899) escalated a brief carrying `alice@corp.com`. The stub's
+request log shows both remote calls received `draft a note to [email] …` and
+never the address; the client (non-stream and stream) received
+`To: alice@corp.com`. In the streamed run the tap emitted exactly two deltas —
+`"…To: "` then `"alice@corp.com\n\nI quoted alice@corp.com …"` — holding back the
+partial `[em` from the first upstream chunk and rehydrating it once `ail]`
+arrived: no partial placeholder reached the wire. Audit recorded
+`outcome=generalised` (48→41 chars) for both calls.
+
+**Not done, deliberately:** the dashboard SPA is still one `app.js` (~2.3k lines).
+Splitting it into ES modules has no DOM-level test harness to catch breakage, so
+it would be a refactor, not a fix.
+
+---
+
+## 7h. The agentic relay, and the dsh seam (2026-10-19)
+
+**What was wrong.** `/v1/chat/completions` returned **400 for `tools`**. That was
+right when the router executed tools itself and wrong the moment a harness drives
+it: every harness with a toolbox sends `tools` on its very first request, so no
+agentic harness could use this router at all. §7c called the seam "done,
+harness-agnostic"; it was done for prose and closed for tools.
+
+**The relay.** A request carrying `tools` — or tool history (`role: "tool"`, or an
+assistant message with `tool_calls`) — is an agentic turn:
+
+- Definitions and conversation go to the model **verbatim**; the harness's system
+  prompt is honoured, not wrapped or namespaced, because the harness owns the loop.
+- `tool_calls` come back verbatim, `finish_reason: "tool_calls"`; streamed calls
+  arrive as one accumulated `delta.tool_calls` with an `index`.
+- **Nothing is executed.** `test_tool_lines_in_worker_text_are_inert` still holds;
+  the relay moves calls between harness and model and stops there.
+- Route: a configured remote if there is one, else the local worker.
+  `worker-only` / `local` forces the local route.
+- Privacy, two topologies, stated in `WORKER-MODES.md` §7: the **remote** relay
+  gates the whole conversation — tool-call arguments included, string leaves
+  sanitised without breaking JSON — and rehydrates placeholders in the arguments
+  before the harness runs them. The **local** relay applies no gate, because
+  nothing leaves the machine.
+- `contracts/tool_calls.py` is the single place that knows the wire shape: Ollama
+  answers with object arguments and an `index` nested under `function`, OpenAI
+  returns string arguments and a sibling `index`. The difference stops there.
+
+**Four honesty fixes the live seam test forced** — each one was a case of the
+router saying something it could not back up:
+
+1. **`store` / `stream_options`** were rejected as unknown. Both are honorable:
+   nothing is persisted here (`store: true` is refused, with the field named),
+   and `include_usage` is satisfied by the usage that already rides the final
+   chunk.
+2. **No silent truncation.** Ollama drops whatever does not fit `num_ctx`, so a
+   turn bigger than the worker's context produced a runaway generation written
+   against half-rendered tool schemas. The local relay now refuses the turn —
+   **400**, message naming the context and the estimate, `contextTokens` /
+   `neededTokens` in the event — and nothing is sent. The gateway honours
+   `ChatResult.status`, so a request-shaped problem is a 4xx, not a 500 a harness
+   would retry five times.
+3. **An output request the window cannot hold is capped, not passed on** — and
+   reaching that cap is reported as `finish_reason: "length"` (`stop_reason:
+   "max_tokens"` on `/v1/messages`), because "stop" for a truncated answer is a
+   lie the harness only discovers much later.
+4. **The local route streams.** `on_token` switches the Ollama provider to its
+   NDJSON stream, so tokens leave as they are generated. On this CPU box a turn
+   takes minutes of prompt-eval silence; dsh's stream idle timeout (5 min) killed
+   every attempt of a *buffered* relay.
+
+**Live seam test.** DeepSeek Harness 0.2.1rc2 through its Python SDK
+(`deepseek-harness-sdk`, no Node in the product) → `llm-pi-ai` provider pointing
+at outfall → phi4-mini on CPU. dsh sends `store: false`,
+`stream_options: {include_usage: true}`, `max_completion_tokens: 32768` and its
+whole tool surface; outfall relays all of it. Findings, in order of how much they
+mattered:
+
+- dsh's stock profile mounts **25 tools, ~26 KB of schemas**. Against the then-4096
+  context that was ~10 K tokens of prompt; the runtime truncated it and the worker
+  generated prose for 20 minutes. This is what produced fix (2) above.
+- With the tool surface narrowed to the six a file-reading agent needs and
+  `local.nCtx` at 8192, the same turn is **1450 tokens**: prompt eval ~9 tok/s
+  (~2 min), generation ~2 tok/s, streamed to the harness as it is produced.
+- **The context a worker needs is set by the harness's tool surface**, not by the
+  conversation. A stock dsh profile needs a much bigger window than a 7 GB CPU box
+  can host; a narrowed one fits comfortably. That trade is a config decision, and
+  the router now states it in numbers instead of hiding it.
+
+Reproduce: `python/tests/harness_surface_test.py` (the relay contract, the guard,
+the streaming pins), and the worked example in `HARNESS-INTEGRATION.md` §10.
+
+---
+
+## 7i. The rendering fork: Outfall renders, the host completes (2026-10-19)
+
+**What was wrong.** §7h proved the relay and stopped at the model: the same turn
+that the harness sends — tools offered, request answerable only with a call —
+came back as **prose** with `tool_calls: null`. It looked like model competence.
+It was not. It was the **rendering**, and the evidence is one experiment wide:
+
+| Rendering (raw `/completion`, identical request) | phi4-mini produced |
+|---|---|
+| tools **bare** inside `<|tool|>` | `[{"name":"get_current_weather","arguments":{"city":"Paris"}}]` — 3/3 at temp 0.7 |
+| tools in OpenAI's wrapper shape, as Ollama and llama.cpp both render them | the wrapper mimicked back (`[{"type":…,"function":{…}}]`) or prose |
+| prefill `<|assistant|><|tool_call|>` | a correct completion |
+
+Both runtimes wrap definitions as `{"type":"function","function":{…}}` inside
+`<|tool|>`, and both **hide generated special tokens from returned text** — so a
+runtime-side parser has nothing to read while a runtime-side renderer has already
+corrupted the input. Neither chat endpoint returns `tool_calls` for this model.
+
+**The fix — two pieces, one format.**
+
+1. **`contracts/worker_protocol.py`** — `render_worker_prompt()` and
+   `parse_worker_reply()`, pure, no I/O. Microsoft's Phi-4 template with one
+   correction: the tools block renders **bare**. Tool results render as
+   `<|tool|>{result}<|end|>`, matching Ollama's own template for this model; a
+   caller that offers tools without a system message gets phi-4's
+   `You are a helpful assistant with some tools.` line.
+2. **`providers/local/completion_host.py`** (`local.provider: "completions"`) —
+   the host is a **completion engine**. Outfall sends the rendered bytes to an
+   OpenAI-compatible `/completions` endpoint and parses the reply with the same
+   module. Works for a llama.cpp server, vLLM, TGI, a codespace. Chat-shaped hosts
+   that template for themselves (`"ollama"`, `"openai"`) stay for other models.
+
+The parser only sees a call when it is the *whole* reply — a tagged span or a bare
+JSON array/object (fenced allowed) — and only for a tool the caller offered (plus
+tools already called in this conversation, so a harness that omits definitions on
+continuation turns still works). All-or-nothing: one bad entry voids the reply. A
+model echoing tool *definitions* is answering a question, not calling anything.
+Everything else stays prose, so `tool_lines_in_worker_text_are_inert` keeps
+holding and the relay never invents a call.
+
+When tools are offered the provider **does not stream**: a call is the whole reply,
+so a streamed prefix could be call text, and the harness would receive the JSON as
+content *and* as a call. Text turns stream normally.
+
+**Live acceptance (2026-10-19)** — 2-core codespace (`llama.cpp` b11724, phi4-mini
+Q4_K_M, tunnel on 18080), `local.provider: "completions"`:
+
+| Turn | Result |
+|---|---|
+| tools + "weather in Paris, use the tool" | `tool_calls: [get_current_weather {city: Paris}]`, `finish_reason: "tool_calls"`, empty content, 7.2s, 86+22 tokens |
+| the same, `stream: true` | one `delta.tool_calls` frame, then `finish_reason: "tool_calls"` — no content duplication |
+| follow-up with the tool result in history | prose: "The current weather in Paris is 18 degrees Celsius with clear skies." |
+| plain question, no tools | prose: "Paris" |
+
+**Also fixed on the way.** `providers/remote/openai_compat.py` had no explicit
+httpx timeout, so the 5s default killed any slow or remote worker as a
+`500 ReadTimeout` (a 2-core codespace answering in 7s, this box in 16s) — now
+connect/write are bounded and the read phase is the caller's cancel scope. The
+config zone (`POST /api/config`) accepts the new provider literal and refuses a
+completion host with no `baseUrl`, so the dashboard cannot write a worker with
+nowhere to send bytes.
+
+Reproduce: `python/tests/worker_protocol_test.py` (exact prompt bytes),
+`completion_host_test.py` (wire bytes == the module's bytes, the no-duplicate
+property), `harness_surface_test.py::test_a_completion_host_worker_returns_a_structured_call`
+(hermetic end-to-end), plus the config-zone test in `dashboard_test.py`.
+
+---
+
+## 7j. The codespace worker host — and the `gh` quirks that shaped it (2026-10-19)
+
+**What it is.** §7i left the worker running on a codespace that a human had
+built by hand. §7j makes that a product feature: any machine with an
+authenticated `gh` can now host the worker model in GitHub Codespaces, from the
+dashboard or the API. `core/runners/codespace.py` + four `/api/codespace/*`
+endpoints. `up` = ensure a codespace (create or reuse) → idempotent bootstrap
+over ssh → forward the port → patch `config.local`; `down` = drop the tunnel and,
+by default, stop the codespace (that is the thing that bills).
+
+**Measured, not assumed** (gh 2.46, 2026-10-19):
+
+| `gh` behaviour | Consequence in the code |
+|---|---|
+| `gh cs ssh` returns **0** even when the remote command failed (`exit 3` → 0) | the scripts report their own status: `trap 'rc=$?; echo "OF:EXIT:$rc"' EXIT`, parsed by the runner |
+| an **inline** command makes `gh cs ssh` swallow the **first output line** | scripts go in on **stdin** (`bash -s`), never as an inline `bash -lc '…'` |
+| `gh cs ssh` to a **stopped** codespace hangs (3 min, no output, exit 0 — no auto-start) | waking one is `POST /user/codespaces/{name}/start`, then poll `GET /user/codespaces/{name}` until `Available` (~10 s warm); there is no `gh cs start` in 2.46 |
+| `gh cs delete` prompts; a gateway has no terminal | deletion goes through the REST API |
+| `gh cs create` without `-m` fails ("no terminal") | `-m basicLinux32gb` is the default (2 cores, the measured one) |
+| `gh cs ports forward <remote>:<local>` — remote **first** (opposite of `ssh -L`) | pinned by a test, because reading it the other way round works right up until it doesn't |
+
+**The bootstrap is one shell script** (rendered, piped to `bash -s`) that:
+fetches llama.cpp from a **pinned** release if absent → fetches the GGUF once
+(`$HOME` survives stop/start) → writes `run-worker.sh` → **reads the running
+server's context back from `/props`** and restarts it when it does not match the
+requested one → polls `/health` → exits with the marker. That read-back is not
+decoration: a live server with the wrong context answers every request and
+silently truncates the ones the router's context guard already allowed.
+
+**What is not delegated to `gh`.** The model URL, the runtime URL, the machine
+type, the idle timeout, the context, the ports. Unknown request fields are
+**refused** (400), not dropped.
+
+**Testing.** `python/tests/codespace_test.py` (12 tests) puts a fake `gh` on
+disk. It records every invocation, keeps a codespace inventory, and *executes
+the SSH script locally with `bash`* against loopback stand-ins (a file host for
+`curl`, a `llama-server` copy that answers `/health` + `/props`). So the
+bootstrap itself is under test — including idempotency (a second `up` reuses the
+running server and does not re-download) and the context restart. A hermeticity
+guard in the fake (`http_proxy=http://127.0.0.1:1`, `no_proxy=localhost`) makes a
+test that forgets to point a URL at the loopback host **fail fast** instead of
+quietly downloading 2.4 GB from HuggingFace — learned the hard way, once.
+
+**Live acceptance.** The runner reproduces §7i's rig end to end on a 2-core
+codespace: `POST /api/codespace/up` → the tools turn returns
+`finish_reason: "tool_calls"` (84+22 tokens), streamed it is a single
+`delta.tool_calls` frame with no content duplication, a follow-up carrying the
+tool result in history answers in prose, and a plain question answers `Paris`.
+`up` again against a warm host takes ~15 s, reuses the running server, and does
+not restart it; `down` leaves `gh cs list` at `Shutdown`, the tunnel dead, and no
+forward process behind.
+
+**The context cliff — why 4096 is the default.** The first live run of this
+runner answered the tools turn in *prose*: the bootstrap had restarted the server
+at the requested 8192, where the hand-built one ran 4096. That was not a sampling
+accident. Above phi-4-mini's `rope.scaling.original_context_length` llama.cpp
+picks the model's **long-rope** factors instead of the short ones
+(`llama_model::get_rope_factors`, b11724: "choose long/short freq factors based
+on the context size"), i.e. a different positional encoding — and the stock
+model stops emitting calls. Measured with identical prompt bytes on the pinned
+build and GGUF: n_ctx 4096 → the canonical call 15/15, 4097 → prose 0/3, 8192 →
+prose 0/20; through the gateway itself, `tool_calls` at 4096 and prose at 8192.
+So the runner's default is `PHI4_MINI_WINDOW = 4096`, a larger `nCtx` is still
+allowed (a different GGUF, or a fine-tune trained up there, may be fine) but the
+task detail now carries the measurement, and a test pins the default. The whole
+detour is in the model, not the router: the same request against local Ollama's
+phi4-mini (which defaults to a 4096-ish window) calls 10/10 with the same bytes.
+
+---
+
+## 7k. Tool turns in the dataset — and the number the fine-tune has to beat (2026-10-19)
+
+§7i gave the worker a format of its own, but the training set still spoke the
+prompt era: DELEGATE lines, `ASK` envelopes, and no tools anywhere. A fine-tuned
+worker trained on those rows would learn identity and privacy and still not know
+the one move the harness needs.
+
+> **The rules from everything this section learned** — every trap, its verbatim symptom,
+> what it cost, and the probe or helper that now guards it — are in
+> [`FAILURES.md`](FAILURES.md). This section is the narrative; that file is what to read
+> before changing the path.
+
+**What the dataset carries now.** `tool_seeds.py` holds the four moves a worker
+makes around tools — `tool_call`, `tool_result`, `no_tool_needed`, `tool_absent`
+— over `SIX_TOOLS`, a realistic harness surface (read_file, search_repo,
+run_command, http_get, list_dir, write_file) whose *five distractors* are what
+makes "called the right tool" a real question. The builder ships the rendered
+bytes: every tool row stores `render_worker_prompt(messages, tools)` output, so
+what the model is trained on is exactly what `local.provider: "completions"`
+sends it. The validator re-renders the row and round-trips the target through the
+real parser, so a row whose bytes drifted, or whose target calls and then
+narrates, fails at build time rather than at inference.
+
+**The evaluator scores three different questions**, because the stock model fails
+them differently — and the split is what a fine-tune is judged on:
+
+```
+structured_call%   the reply is a call at all (not prose, not call-then-narration)
+six_tool_call%     right tool, out of six offered          ← the release bar (>80)
+exact_call%        …with the arguments the turn asked for
+```
+
+and it can run against the worker's real runtime (`--provider completions`,
+llama.cpp) or against local Ollama (`--provider ollama-raw`, `/api/generate` with
+`raw: true` — its OpenAI-compatible `/v1/completions` runs the prompt through
+Ollama's own template and then appends a *synthesised tool result*, so it is not
+a completion host and is never scored as one).
+
+**Stock phi4-mini on this set** (Ollama, raw, 28 rendered rows, temperature 0.1
+— that run predates the two `tool_absent` seeds noted above, so treat it as the
+pointer it is; the llama.cpp table is the current 30, measured on the runtime the
+bar belongs to):
+
+```
+tool_call %        27.3      six tool call %   50.0   ← the bar is here
+tool_result %     100.0      structured call % 45.5
+no tool needed %   66.7      exact call %      27.3
+tool absent %      80.0      overall %         60.7   held-out %  50.0
+```
+
+The failures are the measured ones, and they are real: `read_file` called and
+then *fabricated the file* (`]{"content": "from queue imp…`), `run_command` and
+`http_get` did the same with their own outputs, one row invented a `convert_time`
+tool that was never offered, and two search calls added `"path": ""` — a call for
+the right tool with an argument the turn never asked for. Prose follow-ups after
+a tool result are the one thing the stock model already does perfectly (6/6).
+
+The invented tool is what the `tool_absent` kind is for, and one seed was not
+enough: **two more joined the set after that run** (`absent-needs-web`,
+`absent-needs-shell`), which is why the set is 30 rows now and the tables below
+count 30. A worker that answers "no tool here covers that" is the same skill as
+one that picks the right tool out of six, seen from the other side.
+
+So the pre-training number is **50 %** on the release metric; the fine-tune has to
+clear 80 % with the format, the selection, and the payload — and prose turns have
+to *stay* prose, which is the half a format-only fix would break.
+
+**The trainer now trains those bytes.** `worker_train.train()` was reading a row
+shape that no longer exists (`row["meta"]["split"]`) and taking its target from
+`messages[-1]` — the *user's* turn — so a run would have taught the model to
+reproduce its own input. It now takes the prompt from `row["prompt"]` when the row
+carries rendered bytes (and the chat template otherwise), supervises
+`row["target"]`, and **refuses** a row whose prompt fills the window instead of
+silently supervising nothing. Its LoRA targets are asked of the model: Phi ships
+fused `qkv_proj`/`gate_up_proj`, where the old Llama-shaped list matched nothing.
+Precision is asked of the device as well — a T4/P100 run picks fp16 instead of
+silently requesting a bf16 it does not have — and `MODEL_LADDER` gained
+`microsoft/Phi-4-mini-instruct`, so a 16GB card tunes the base the worker actually
+ships as. `tests/worker_train_test.py` pins the plan-level decisions without a GPU
+(the light imports are deferred, so the suite stays hermetic).
+
+**Pre-flight found two silent failures before any GPU was spent.** The check ran
+the real `microsoft/Phi-4-mini-instruct` tokenizer over the rendered rows (28 in
+the set then, 30 now — the six-tool rows below are unchanged):
+
+- Phi's `eos_token` is `<|endoftext|>` (199999), but every chat turn closes with
+  `<|end|>` (200020) — the string `completion_host.STOP_SEQUENCES` stops on. The
+  trainer was appending `tok.eos_token`, i.e. teaching a terminator the runtime
+  never stops on, so llama.cpp would generate past the turn into the fabricated
+  continuation the stock model already produces. It is `TURN_END = "<|end|>"`
+  now, with a test that ties it to the host's own stop sequence.
+- the six-tool rows measure **524 prompt tokens**, and the plan chose
+  `max_length` 512 (10GB card) or 384 (CPU) — both truncate the *tools block
+  itself*, so the row supervises a target its own prompt never contained. The
+  window is 768 (<16GB, CPU) / 1024 (≥16GB), and `encode()` refuses a row whose
+  prompt fills the window instead of silently supervising nothing.
+
+Both would have produced a plausible-looking run: a decreasing loss and an
+adapter that answers in the wrong shape at the wrong length. The tokenizer is
+also the only place the `pad`/`eos` identity is visible, which is why this check
+belongs before the GPU, not after.
+
+**The Kaggle snapshot is `git ls-files` — and 13 of the modules this work added
+were untracked**: `worker_protocol.py`, `tool_calls.py`, `codespace.py`,
+`completion_host.py`, `policy.py`, `vault.py`, `tool_seeds.py`, their tests, and
+`docs/WORKER-CONTRACT.md`. A `publish_dataset.sh` run today would have shipped a
+snapshot that cannot even import `outfall.core.worker_train`. They are **staged,
+not committed**, and the snapshot was then verified the only way that counts — by
+rebuilding the dataset from a staged copy: 464 rows, 120 rendered, the first tool
+target correct. A new module is invisible to the Kaggle run until it is in the
+index, and that failure lands an hour in on the GPU.
+
+**The kernel's environment has no httpx, and the trainer needed it by accident.**
+`cell_00` installs `transformers peft datasets accelerate` on top of Kaggle's
+image and nothing else, so that path was replayed in a venv holding exactly those
+plus torch: `import outfall.core.worker_train` died on `No module named 'httpx'`
+(an eager `runners/__init__` pulling the llama.cpp driver), and `stage_dataset()`
+died on the same module through `outfall.privacy.__init__` → `sanitizer` → the
+provider registry → `remote.anthropic`. Nothing on the path uses httpx. All three
+package inits are lazy now (PEP 562: `runners`, `contracts`, `privacy`) — the
+trainer and the wire format import with torch and nothing else — and the property
+is pinned by a test that blocks `httpx`/`fastapi`/`uvicorn` in a clean interpreter
+and builds the whole dataset there. `pydantic` does stay required: the validator
+checks every row against the real privacy detector. Kaggle's image has it — its
+own requirements pull `google-genai` and `google-adk`, both pydantic clients.
+
+**The trainer's dependency guard demanded `datasets`**, which nothing on the path
+imports (`train()` builds its own torch Dataset). It asks for torch,
+transformers and peft only now — the kind of thing that sends a user to install a
+package for no reason when the real error is elsewhere.
+
+**The GPU run cannot touch the network, so every input arrives as an artifact.** A
+throwaway probe kernel (`byte96/outfall-internet-probe`) settled it: for this
+account `enable_internet: "true"` is silently ignored (the phone-verification gate)
+and DNS fails for **every** host — huggingface.co, pypi.org, github.com,
+kaggle.com — so `pip download` fails too. The v8 run died on exactly that, ten
+minutes in, at `AutoTokenizer.from_pretrained`; the first pip step had only *looked*
+like it worked, because Kaggle's image already ships transformers and peft. The
+kernel fetches nothing now:
+
+- **base weights** come from a Kaggle *Model* mount —
+  `kentarctic/phi-4-mini-instruct/transformers/official-from-huggingface/1`, a
+  verbatim 7.7GB HF mirror, MIT, marked fine-tunable. The `model_sources` handle
+  needs the **version number** as a fifth component; four components are rejected at
+  push time. `cell_01` finds the tree by content (`**/config.json` with
+  `tokenizer_config.json` beside it), not by a guessed path;
+- **the GGUF tools** come from `byte96/outfall-llama-tools`: llama.cpp b11724's
+  `convert_hf_to_gguf.py` and `gguf-py/` — vendored exactly where the script's own
+  `sys.path.insert(1, …/'gguf-py')` looks for it, so no `pip install gguf` — plus the
+  unpacked release archive with `llama-quantize` and its shared libraries. Two upload
+  traps: `kaggle datasets create` **skips folders silently** (the first version
+  shipped the converter alone), and `--dir-mode tar` on `datasets version` is what
+  put the whole tree in — 59 entries under `llama-b11724/`;
+- `cell_00` asks `importlib` what is actually missing and installs only that, then
+  says plainly when pip cannot help;
+- `cell_01` copies the tools into `/kaggle/working` — a read-only mount is not
+  somewhere to execute from, and its permissions are not the archive's — following
+  symlinks to materialise the libraries, and **runs `llama-quantize --help` before
+  training**. An export that cannot run is worth discovering in minute two, not hour
+  two.
+
+**Two product changes came out of it, both tested.** `OUTFALL_BASE_MODEL` points
+training at a local checkpoint or a mounted model; it is an env var because a
+notebook cell cannot pass an argument to `plan_model()`. And `plan_model()` sizes a
+local base from its **`config.json`**: a mounted model is a path whose last component
+is a version directory, and `…/official-from-huggingface/1` parsed as
+`param_b = 1.0` — which flips the learning rate to 5e-5 and the epochs to 4. The
+override path would have quietly trained phi4-mini on the half-billion-parameter
+recipe, and the run would have finished either way.
+
+**v9 and v10 stopped inside the first minute each, which is the design working.** v9
+died on the quantiser:
+
+```
+llama-quantize: rc=127 … error while loading shared libraries:
+/kaggle/working/tools/llama-b11724/libllama-common.so.0: file too short
+```
+
+A Kaggle dataset stores **symlinks as empty files**. The release archive ships
+`libllama.so.0 -> libllama.so.0.7.0`; the mount has a 0-byte `libllama.so.0`, and the
+loader reads the soname, so it fails on a file that is present and empty. `cell_01`
+rebuilds the empty names from the real files beside them and re-runs `--help` *before*
+training — the check that caught it, in minute one of a run that would otherwise have
+died hours in, at the export.
+
+**And underneath it, the blocker that found itself: the account had no GPU either.**
+The same kernel, flagged for a GPU, booted on **4 CPU cores / 31GB** — not a probe
+failure, `torch.cuda.is_available()` was False. Kaggle gates GPUs, TPUs *and* the
+internet behind phone verification, and `enable_gpu` / `enable_internet` in
+`kernel-metadata.json` are silently ignored without it — so the DNS failure and the
+CPU-only boot have one cause, not two. A 3.8B base in fp32 on CPU is about a day per
+epoch and the plan was happy to start it, so:
+
+- `TrainPlan` carries `params_b` (read from the base's `config.json` when it arrives
+  as a path) and `describe()` prints it: which model this is decides whether a run is
+  feasible at all, and the planner already knew;
+- `plan_model()` says "tens of **hours** per epoch, not tens of minutes" for a ≥1.5B
+  base on CPU. The old wording was wrong by two orders of magnitude for this run;
+- `cell_01` refuses that combination in the first minute. A small base on CPU stays a
+  legitimate run (§7k's ladder exists for it); a GPU-less sandbox is not a reason to
+  start a day-long one.
+
+**And then the GPU run found the library trap.** With a T4 and a network it went
+through the mount, the rebuilt links, the quantiser probe and the dataset —
+`464 examples — 360 train / 104 held-out`, `precision float16` — and died inside
+`get_peft_model`:
+
+```
+ImportError: Found an incompatible version of torchao. Found version 0.10.0, but
+only versions above 0.16.0 are supported
+```
+
+peft's LoRA dispatch **raises** on an old torchao instead of skipping the backend, so
+even a plain adapter cannot be built, and the image ships 0.10. Removing it is the fix,
+not upgrading it: a newer torchao pins a newer torch, and pip would replace Kaggle's
+CUDA build with a CPU wheel — a much more expensive failure, an hour later. `cell_00`
+removes an old torchao and then *proves* a LoRA builds, on a one-layer model, before
+the tokenizer or 7.7GB of weights are touched.
+
+**Then the first backward found that the memory model was wrong.** fp16, batch 2 x 768,
+`464 examples`:
+
+```
+torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 96.00 MiB. GPU 0 has a
+total capacity of 14.56 GiB of which 4.81 MiB is free … 14.33 GiB is allocated
+```
+
+The plan had counted the 200k-vocab logits — correctly, ~1.2GB — and not the activations
+of an un-checkpointed backward, which is where the rest of the card went. Both changes
+belong in the product, not the notebook: `TrainPlan.gradient_checkpointing` is set when
+the weights alone (`params_b x 2` bytes) take more than ~45% of the card, `describe()`
+prints it, and `train()` enables it together with `enable_input_require_grads()` — with
+a frozen base, checkpointing without that call trains the last LoRA layer and leaves the
+rest on zero gradients. The kernel also sets
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` before torch initialises CUDA,
+because the failure was a 96MB request with 4.8MB free: fragmentation, not only capacity.
+
+**And it was still 14.33GB** — checkpointing on, batch 1, `expandable_segments`, the same
+number to two decimals. That is the one thing the number does say: the batch is not the
+variable. So the trainer started reporting itself, and the next run printed:
+
+```
+gpu weights loaded           allocated  7.67GB  peak  7.67GB
+trainable       23.1M of 3.86B
+gpu after peft (base frozen) allocated  7.76GB  peak  7.76GB
+gpu after checkpointing      allocated  7.76GB  peak  7.76GB
+```
+
+Weights fp16, base frozen, checkpointing on — and the first backward still asks for
++6.6GB of a 15.6GB card. No batch size or checkpoint setting fixes that, because the
+dominant term is the 7.7GB of weights themselves: a 3.8B model beside a 200k-vocabulary
+backward does not fit on a T4 in fp16 at *any* batch size.
+
+**So the weights are the thing to shrink.** `TrainPlan.load_in_4bit` is set by the same
+rule (weights over ~45% of the card), and `train()` loads an NF4 4-bit base — 2.0GB
+instead of 7.7GB — with fp16 compute and fp32 layer norms. Two details matter:
+
+- `prepare_model_for_kbit_training` is **not** used. It casts every fp16 parameter to
+  fp32, and a 200k x 3072 `lm_head` puts 2.5GB straight back on the card. The run does
+  the two parts it needs — fp32 norms, and input gradients without which a checkpointed
+  frozen base passes no gradient to the first LoRA layer — and `get_peft_model` does the
+  freezing.
+- The export is untouched. `evaluate()` loads the base in fp16 and applies the adapter to
+  *that*, so `merge_and_unload()` hands the GGUF converter an fp16 model. Training
+  numerics move slightly; the shipped file does not.
+
+**The run that followed trained.** `weights (nf4) 2.89GB`, `trainable 23.1M of 2.25B`,
+`checkpointed 33/33 modules`, `trained in 1268s — train loss 3.3714`, and the held-out
+report's `never leaks machine` row went **75.0 → 91.7 (+16.7)**. Then it died at the last
+step:
+
+```
+ModuleNotFoundError: No module named 'conversion'
+  File "/kaggle/working/tools/convert_hf_to_gguf.py", line 18
+```
+
+The notebook never wrote its output, so the adapter is gone and those scores are a signal
+rather than an artifact. That is the cost of the two traps below.
+
+**Trap 8: the release archive ships the script without the package it imports.**
+b11724's `convert_hf_to_gguf.py` opens with `from conversion import (...)`; the
+`conversion/` package exists in the repository at that tag (103 files, 1.4MB) and not in
+the binary release the dataset was built from. Fixed in two places:
+
+- the tools dataset now carries the tree as **one archive** — `tools.zip` holding a single
+  `tools/` root — because Kaggle *extracts* an uploaded `*.zip` on ingestion. That keeps
+  the layout, and stores the archive's symlinks as real files (so trap 3's 0-byte symlinks
+  stop being a hazard, though `cell_01` keeps the repair for the mount's sake);
+- `cell_01` runs `convert_hf_to_gguf.py --help` beside the quantiser probe. It imports
+  everything before printing usage, so a missing package fails in the first minute instead
+  of after the GPU hour.
+
+**Trap 9: `kaggle datasets version` skips directories by default.** It says so once —
+`Skipping folder: llama-b11724; use '--dir-mode' to upload folders` — between uploads, so
+a `tail` hides it. The version it published held 3 files (5.6KB) instead of 192 (18MB),
+and the mount that followed had a converter with no package and no quantiser at all. The
+verification that catches this is a **download**, not `datasets files`: that listing is
+paginated, and it does not show the contents of an extracted archive.
+
+**Trap 10: the merged directory described its tokenizer wrongly.** The fifth run trained
+(`trained in 1307s — train loss 3.3830`, and the same `never leaks machine 75.0 → 91.7`),
+passed the converter's `--help` probe, and then the conversion stopped:
+
+```
+ValueError: Error: Missing /kaggle/working/worker/merged/tokenizer.model
+  File "/kaggle/working/tools/conversion/phi.py", line 59, in set_vocab
+```
+
+`conversion/phi.py` takes the byte-level BPE path only when the merged
+`tokenizer_config.json` names `GPT2Tokenizer`; anything else sends it looking for a
+sentencepiece model. The *base* model's file says `GPT2Tokenizer`. The *merged* one says what
+`tok.save_pretrained()` wrote, which is the name of whatever class this transformers uses.
+Every file the converter needed was present — the **description** was wrong, which is the
+mirror image of trap 8.
+
+`_make_merged_convertible()` now copies the base model's own file over the rewritten one when
+the tokenizer is BPE (`tokenizer.json` present, no `tokenizer.model`), `export_gguf()` refuses
+*before* the converter if that still is not `GPT2Tokenizer`, and `cell_01` prints both names
+in its first minute.
+
+**And a correction to what this section said before.** The fourth run's adapter was not
+lost: `kaggle kernels output` on an **errored** version serves `/kaggle/working`, and
+`worker/adapter` downloaded intact (103 MB). The retrain was queued on an assumption. What
+*was* lost is `eval.json` — the export cell wrote it — so the train cell writes it now, which
+is the same lesson as the adapter: write what you have before the step that can fail.
+
+**Publishing has one implementation now, and it verifies positively.**
+`kaggle/_publish.sh` holds the create-or-add-a-version decision for both the source
+snapshot and the worker; `publish_dataset.sh` keeps its byte-for-byte verify, and
+`publish_worker.sh` — added for the artifact the codespace fetches — verifies the way
+the codespace will: an **unauthenticated** GET of the GGUF URL, status 200 and a
+`content-length` equal to the local file. Two lessons are encoded there rather than in
+comments: the helper's success check is *positive* (a success has to say "upload
+successful" or "is being created"), because the negative form — "fail if the text
+mentions an error" — reads `Metadata file not found: dataset-metadata.json` as a pass
+and returns 0 having published nothing; and its collision patterns are exact, because a
+bare `title` also matches `Subtitle length must be between 20 and 80 characters` and
+sent a validation error down the republish-under-a-fresh-title path. Both were
+observed, not imagined. A throwaway dataset (`byte96/outfall-publish-selftest`, one
+11-byte file) pins the whole path on the real CLI: create, then version, then an
+anonymous fetch of the exact bytes.
+
+**Runbook for the GPU run**, with what each step actually needs (the Kaggle CLI
+on this machine is authenticated as `byte96`; **no HF token is needed** — see 3):
+
+0. **the account has to be phone-verified** (kaggle.com/settings → Phone
+   Verification). Kaggle gates GPU, TPU and internet behind it and says nothing: a
+   GPU-flagged kernel boots on 4 CPU cores and reports no CUDA, which looks exactly
+   like a host with no GPU. `cell_01` stops such a run in the first minute now, with
+   the size in the message;
+1. `kaggle/publish_dataset.sh` — stages the *tracked* files and uploads the
+   snapshot. Re-running it is the normal case. `kaggle datasets create` reports a
+   collision as **text** ("Dataset creation error: … is already in use by a
+   dataset") and still **exits 0**, so the script reads the message, not the status:
+   the old `if ! out=$(…)` guard never fired, the run fell through to the verify
+   step, and that verify downloaded whatever version was already on Kaggle and
+   reported it green. The verify compares **bytes** against the staged tree now —
+   71 source files is 71 in *every* version ever published, so a count greened a
+   stale snapshot for a day, and it re-checks until the served version matches;
+2. `python kaggle/worker_kernel/build.py` regenerates the notebook from
+   `cell_0*.py` and pushes it; the kernel then runs to completion on its own
+   (plan → dataset → train → export). ~534 steps, a couple of hours on a P100,
+   not the 15–40 minutes first estimated. The first minute's log lines decide
+   whether it will work at all: `network`, the resolved `base model` mount, the
+   rebuilt soname links, `rc=0` from `llama-quantize --help`, and a `device` that is
+   not `cpu` for a 3.8B base;
+3. host the GGUF where `up` can fetch it. **A public Kaggle dataset needs no
+   credentials at all** —
+   `https://www.kaggle.com/api/v1/datasets/download/<owner>/<slug>/<file>.gguf`
+   serves the raw file anonymously (verified with plain `curl`, no auth, against
+   a known public dataset). An HF Hub repo works too
+   (`hf upload <user>/<repo> ./outfall-worker-Q4_K_M.gguf`, then
+   `https://huggingface.co/<user>/<repo>/resolve/main/outfall-worker-Q4_K_M.gguf`),
+   and a GitHub release asset does not: the 2.5GB Q4_K_M is over the 2GB
+   per-asset cap. The bootstrap fetches its `modelUrl` with `curl -fSL` and
+   registers the file as given, so the URL has to be the raw `.gguf`, not a zip;
+4. `POST /api/codespace/up {"modelUrl": …, "modelId": "outfall-worker-Q4_K_M.gguf",
+   "machine": "standardLinux32gb"}` — the runner's bootstrap reads `n_ctx` back
+   and pins 4096 for phi4-mini (§7j). A *fresh* codespace is needed to change
+   machine type, so `down` with delete first if one exists on `basicLinux32gb` —
+   and four cores is not only extra RAM: the 2-core box reported
+   `n_threads = 1`, which is what made the baseline run slow;
+5. score it on the same 30 rows:
+   `python -m rewrite_dataset.evaluate --provider completions --base-url
+   http://127.0.0.1:<port>/v1 --model <name>`, then read the per-row notes.
+   Pass is `six_tool_call%` > 80 with `tool_result%`, `no_tool_needed%` and
+   `tool_absent%` unregressed — the fine-tune must not buy calls with prose.
+
+**The export step is the product's, and it fetches nothing.** `export_gguf()`
+writes f16 — 7.7GB against the 8–16GB of RAM a worker host has in total, and
+about 3× slower to generate from than Q4_K_M — so it now takes
+`quantize`/`quantize_bin` and returns the Q4 as `gguf` with the f16 kept beside it
+as `f16`; `converter_dir` replaces the `git clone` + `pip install gguf` with a
+mounted llama.cpp tree, because the sandbox fails both. The kernel calls exactly
+this function, so there is no second copy of the export to drift. `cell_03` then
+stages only the adapter, the Q4, the dataset and `eval.json` — ~2.7GB — and
+deletes the f16 **and** the merged model; `merged` is deliberately not shipped: it is
+reproducible from the adapter plus the base model, and it is 7.7GB (fp16) or ~15GB
+(fp32, on a CPU run) of a 20GB output cap that covers `/kaggle/working` as a whole.
+A quantise failure is reported on the result and **leaves the f16 in place** — a run
+that trained for two hours should not lose its artifact to a missing binary.
+
+**The stock baseline on the *real* runtime is 25 %, not 50 %.** Same rows, same
+bytes, `--provider completions` against the codespace llama.cpp host (`n_ctx`
+4096, Q4_K_M, temperature 0.1, 30 rendered rows):
+
+| metric | Ollama (`/api/generate` raw) | llama.cpp, 2-core | llama.cpp, 16GB |
+|---|---|---|---|
+| `six_tool_call%` | 50.0 | 25.0 | **37.5** |
+| `structured_call%` | 45.5 | 27.3 | 36.4 |
+| `exact_call%` | 27.3 | 18.2 | 18.2 |
+| `tool_result%` | 100 | 83.3 | 100 |
+| `no_tool_needed%` | 66.7 | 50.0 | 50.0 |
+| `tool_absent%` | 80 | 71.4 | 71.4 |
+| `overall%` | 60.7 | 50.0 | 53.3 |
+| held-out `overall%` | 50 | 55.6 | 55.6 |
+
+Half the Ollama number, on the runtime the fine-tune is judged on — which is the
+argument for measuring there and nowhere else: a fine-tune scored on Ollama would
+have looked twice as good as it is. The two codespace columns are the *same*
+`phi4-mini-Q4_K_M.gguf` on different hardware — the 2-core box reports
+`n_threads = 1` and 5.3 tok/s, the 16GB one 2 threads and 8.8 tok/s — so the 12.5
+points between them are the part of "the model" that was never the model. The
+release bar is the 16GB column, and the tuned worker has to be scored on that host:
+otherwise a host-matched comparison would credit the fine-tune for two cores.
+
+The per-row replies name the failure, and it is not "cannot call":
+
+- **six of eleven call rows: the right call, then a fabricated tool result** —
+  `[{"name": "read_file", "arguments": {"path": "src/queue/worker.py"}}]{"content": "from queue im…"`.
+  The parser is right to refuse it: the move was not the whole reply. This is what
+  the terminator fix targets — training now ends the turn with `<|end|>`, the exact
+  string the host stops on, so generation is cut *at the call* instead of running
+  on into an invented result;
+- **two of eleven: prose that announces the call** ("…I will use the 'search_repo'
+  function"), including the harness-system-prompt row;
+- **one: persona collapse** on the write_file row ("…sophisticated language model.
+  I can assist you…");
+- **two: correct calls**, one of them held out (`call-read-other-file`), plus one
+  extra correct tool with an invented `"path": ""` argument.
+
+So the fine-tune is not teaching a model to call tools from nothing. It is teaching
+it to **stop at the call**, to stop narrating, and to leave out arguments the turn
+never asked for — which is exactly what the four kinds and the three rates are
+shaped for. Worth noting for the bar's honesty: each of those six fabricated-result
+replies contains a well-formed call, so a laxer parser would have scored the stock
+model far higher and shipped a worker whose tool results are invented.
+
+What the product does with such a reply today: **streams it as the worker's
+answer**, fabricated result included. The parser cannot cut it without guessing
+where the call ended, and it must not relay the call either — the reply is not the
+move. The fine-tune is the fix; until it lands, a worker emitting invented tool
+results is indistinguishable from one answering in prose, which is the other
+reason the bar is measured per row rather than trusted from a percentage.
+
+**A known gap, deliberately left open:** `kaggle/relay_worker.py` (the Colab
+relay) renders with the *model's* chat template, not `render_worker_prompt`. That
+was fine while the worker was prompt-driven, but a fine-tuned worker served
+through the relay would be answering bytes it was never trained on — the exact
+mismatch §7i exists to remove. The codespace runner (completions) is on the right
+side of this. Either retire the relay or teach it to accept a rendered prompt;
+until then, "Colab-hosted worker" means "not the product's bytes".
+
+**The question the bar answers next.** The agentic route prefers a configured
+remote whenever tools are present — `/v1/capabilities.tools.route` says so, and
+that preference exists for one reason: the stock worker could not call tools
+reliably enough to be trusted with the loop. A worker that clears 80 % on the
+six-tool surface inverts it: the local route becomes the cheap, private one. That
+flip is a product decision and it waits for the measurement — pass → local first,
+miss → keep the remote preference and say why.
+
+Next: that run, then the bar on the codespace — ≥80 % `six_tool_call%` with the
+prose turns still prose.
+
+---
+
 ## 8. Known issues not yet addressed
 
-**Six of the original seven are closed** — secrets at rest, SSRF in model
-downloads and the missing central auth gate landed in `0bdbb55` and `0aec907`;
-`maxCost` now states a real enforced token bound; the privacy-rewriter injection
-surface went with the rewriter. The rest:
+**All of the original seven are closed.** Secrets at rest, SSRF in model downloads
+and the missing central auth gate landed in `0bdbb55`/`0aec907`; the
+privacy-rewriter injection surface went with the rewriter; `legacyDelegation` and
+the unenforced `maxCost` are closed in §7g. What remains:
 
-1. **`legacyDelegation` silently bypasses the privacy gate** — a config boolean with
-   compliance consequences and no in-product warning beyond `status`. It is now
-   the *only* way to turn the gate off, which makes it worth a louder warning.
-2. **`/api/generate` on llama.cpp.** The Ollama provider moved to `/api/chat`
+1. **`/api/generate` on llama.cpp.** The Ollama provider moved to `/api/chat`
    (§7c); `llama_cpp.py` still flattens messages by hand. Lower priority — it
    calls `create_chat_completion`, which applies the chat template.
-3. **`maxCost` still unenforced in dollars.** Documented as advisory. A real
-   budget needs actual provider pricing; until then the token cap is the bound.
-4. **Worker prompt echo (cosmetic).** The worker sometimes echoes a rule line into
+2. **Worker prompt echo (cosmetic).** The worker sometimes echoes a rule line into
    its answer. Content is correct. A prompt edit regressed behaviour badly once
    (§4 lesson: validate prompts on meaning, not shape).
-5. **No trained worker adapter yet.** `tools/rewrite_dataset/` has the dataset,
+3. **No trained worker adapter yet.** `tools/rewrite_dataset/` has the dataset,
    the eval and the training config; the shipped behaviour is the prompt plus the
    deterministic floor, which is safe but less fluent than a fine-tuned worker.
-6. **No CI on the repo until this release** — `.github/workflows/ci.yml` is added
-   in `0.2.0` but has never run on the remote.
+   The runtime half is in place as of §7i (Outfall renders, the host completes,
+   the parser is strict), so what the fine-tune has to teach is narrower than it
+   was: the format is fixed and pinned by tests.
+4. **No CI on the repo until this release** — `.github/workflows/ci.yml` is added
+   in `0.2.0` but has never run on the remote. The suite is hermetic, so the
+   remote run should be boring.
+5. **Dashboard SPA is a single file.** Splitting it is a refactor waiting for a
+   DOM-level test harness; see §7g "Not done, deliberately".
 
 ---
 
@@ -537,6 +1310,11 @@ generalised to `[file]`, audit `outcome=generalised`, 425 chars, 1 message.
   the audit; the harness keeps the tool loop and sessions. **No integration work
   remains on our side** — any OpenAI-compatible harness can drive it with
   `base_url` + `api_key` + `model: router` and no adapter code.
+- **Phase B″** — **agentic relay.** ✅ **Done** (§7h). A harness may now bring its
+  tools: definitions are relayed verbatim, `tool_calls` come back verbatim,
+  nothing executes here. Verified against DeepSeek Harness through its Python
+  SDK on this box. The live test also produced the honesty pass (context guard,
+  `length` finish reason, 4xx for request-shaped problems, local streaming).
 - **Phase C** — credentials, the original adoption blocker:
   1. **Health + backoff** (~150 lines, directly portable from 9router's
      `open-sse/services/accountFallback.js`; per-account `testStatus`, `lastError`,
@@ -566,7 +1344,21 @@ generalised to `[file]`, audit `outcome=generalised`, 425 chars, 1 message.
 4. **Subagent process per delegation** — Mode 2's second half; also M12.
 5. **Train the worker** — dataset, eval harness and Colab notebook exist
    (`python/tools/rewrite_dataset/`); no run has been performed. Unblocked by step 1:
-   the brief is now what reaches the provider, so training it has something to act on.
+   the brief is now what reaches the provider, so training it has something to act on. **This is the current phase** — and the dsh smoke test (§7h) sharpened the
+   target: with a harness in front, the worker's job is to *act* (a well-formed
+   `tool_calls` entry, or an answer), which means the dataset needs tool-call
+   trajectories alongside the escalate-or-answer decision. **The runtime half of that
+   target is now done (§7i): Outfall renders the worker prompt and parses the reply,
+   the host is a completion engine, and a structured `tool_calls` comes back through
+   a codespace host. What remains is teaching it** — the four tools-shaped dataset
+   kinds, the extended eval, and the phi4-mini v2 run.
+6. ~~**Worker host plugin**~~ — ✅ **Done (§7j).** `core/runners/codespace.py` +
+   `/api/codespace/up|down|log`, 12 hermetic tests against a fake `gh`, and the
+   bootstrap §7i proved by hand is now the one the product runs. It serves the
+   worker from any machine with an authenticated `gh`, and `up` is idempotent
+   (a second call reuses the codespace *and* the running server). What it does
+   not do yet: the dashboard has no panel for it (the endpoints are the
+   contract), and Colab/Kaggle are still manual.
 
 Reference studied: `9router` (cloned to `/tmp/9router`, gone). 133 providers, 27
 OAuth flows, combos, SQLite with a 4-driver fallback chain. Its own `CLAUDE.md`
@@ -591,7 +1383,7 @@ credential patterns.
 - Verify with:
   ```bash
   cd python
-  uv run pytest -q                 # expect: 349 passed
+  uv run pytest -q                 # expect: 418 passed
   uv run ruff check src tests tools
   uv run mypy src
   ```

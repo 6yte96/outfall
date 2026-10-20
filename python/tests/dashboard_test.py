@@ -113,6 +113,41 @@ async def test_applies_config_patches_to_the_local_worker(tmp_path) -> None:
         await gw.close()
 
 
+async def test_a_completion_host_patch_needs_a_base_url(tmp_path) -> None:
+    """The config zone must not accept a worker host with nowhere to send bytes."""
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            missing = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "x-confirm-danger": "true"},
+                content=json.dumps(
+                    {"local": {"provider": "completions", "modelPath": "phi4-mini", "nCtx": 8192}}
+                ),
+            )
+            assert missing.status_code == 400
+            assert "baseUrl" in missing.json()["error"]["message"]
+            accepted = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "x-confirm-danger": "true"},
+                content=json.dumps(
+                    {
+                        "local": {
+                            "provider": "completions",
+                            "modelPath": "phi4-mini",
+                            "nCtx": 8192,
+                            "baseUrl": "http://127.0.0.1:18080/v1",
+                        }
+                    }
+                ),
+            )
+        assert accepted.status_code == 200
+        assert router.config.local.provider == "completions"
+        assert router.config.local.base_url == "http://127.0.0.1:18080/v1"
+    finally:
+        await gw.close()
+
+
 async def test_rejects_a_tools_config_patch(tmp_path) -> None:
     """The tool surface is gone, so a `tools` patch must not be accepted."""
     gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
@@ -288,6 +323,29 @@ async def test_audit_log_is_served(tmp_path) -> None:
         await gw.close()
 
 
+async def test_bare_root_lands_on_the_dashboard(tmp_path) -> None:
+    """A human who opens the bare host — http://host:8787/ or the tailnet name
+    with no path — must land on the dashboard, not on an auth JSON error that
+    reads as "the gateway is down". The ?token= query rides along so the
+    one-link login still works; every real endpoint stays gated."""
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]), auth_token="opensesame")
+    try:
+        async with httpx.AsyncClient() as client:
+            root = await client.get(f"{base}/")
+            assert root.status_code == 307
+            assert root.headers["location"] == "/dashboard"
+
+            with_token = await client.get(f"{base}/?token=opensesame")
+            assert with_token.status_code == 307
+            assert with_token.headers["location"] == "/dashboard?token=opensesame"
+
+            # the redirect changes nothing about the gate itself
+            assert (await client.get(f"{base}/api/status")).status_code == 401
+            assert (await client.get(f"{base}/dashboard")).status_code == 200
+    finally:
+        await gw.close()
+
+
 async def test_streams_events(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["hello"]))
     try:
@@ -306,6 +364,53 @@ async def test_streams_events(tmp_path) -> None:
         await gw.close()
 
 
+async def test_status_and_events_survive_a_delegation_target(tmp_path) -> None:
+    """The normal production config has delegation targets; the dashboard must
+    not die on it. `status_snapshot` dumped `delegation.targets` as a raw list
+    of pydantic models, so json.dumps failed: /api/status returned 500 and the
+    events SSE aborted right after its first line — the Events tab, the KPI
+    poll and the whole status view broke on exactly the install that uses the
+    product (worker delegating to a remote)."""
+    cfg = _cfg_path(
+        tmp_path,
+        {
+            "providers": [
+                {
+                    "type": "openai-compat",
+                    "name": "stub",
+                    "apiKey": "k",
+                    "baseUrl": "http://127.0.0.1:1/v1",
+                    "models": ["stub-model"],
+                    "defaultModel": "stub-model",
+                }
+            ],
+            "delegation": {"targets": [{"taskPattern": "*", "provider": "stub", "model": "stub-model"}]},
+        },
+    )
+    gw, router, base = await _start(tmp_path, cfg=cfg, local=FakeLocal(["x"]))
+    try:
+        async with httpx.AsyncClient() as client, client.stream("GET", f"{base}/api/events") as res:
+            assert res.status_code == 200
+            buf = b""
+            async for chunk in res.aiter_bytes():
+                buf += chunk
+                if b"snapshot" in buf:
+                    break
+        text = buf.decode(errors="replace")
+        assert '"delegationTargets"' in text
+        assert "stub-model" in text
+
+        async with httpx.AsyncClient() as client:
+            status = await client.get(f"{base}/api/status")
+        assert status.status_code == 200
+        targets = status.json()["delegationTargets"]
+        assert targets[0]["provider"] == "stub"
+        assert targets[0]["model"] == "stub-model"
+        assert targets[0]["taskPattern"] == "*"
+    finally:
+        await gw.close()
+
+
 async def test_dashboard_public_but_api_gated(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]), auth_token="opensesame")
     try:
@@ -318,3 +423,83 @@ async def test_dashboard_public_but_api_gated(tmp_path) -> None:
             assert withauth.status_code == 200
     finally:
         await gw.close()
+
+
+async def test_status_reports_the_real_gate_state(tmp_path) -> None:
+    """The dashboard must not re-interpret `legacyDelegation` itself.
+
+    The gate banner is only truthful if the backend computes it: `active` is
+    the sanitizer's existence, and a legacy flag that no longer bypasses
+    anything is surfaced as `legacyIgnored` plus a warning — not as "BYPASSED".
+    """
+    cfg = _cfg_path(tmp_path, {"legacyDelegation": True})
+    gw, router, base = await _start(tmp_path, cfg=cfg, local=FakeLocal(["x"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            status = await client.get(f"{base}/api/status")
+        assert status.status_code == 200
+        gate = status.json()["gate"]
+        assert gate["active"] is True
+        assert gate["bypass"] is False
+        assert gate["legacyDelegation"] is True
+        assert gate["legacyIgnored"] is True
+        assert any("no longer bypasses" in w for w in gate["warnings"])
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_events_sse_replays_after_last_event_id(tmp_path) -> None:
+    """A reconnect fills the gap instead of showing a silent hole.
+
+    Browsers send `Last-Event-ID` automatically on reconnect; the server must
+    replay the buffered events after that id, each labelled with its sequence
+    number so the next reconnect can ask from the right place.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["hello there"]))
+    try:
+        await router.chat("hi")
+        seq = router.event_seq
+        assert seq >= 3
+        buf = ""
+        async with (
+            httpx.AsyncClient(timeout=5) as client,
+            client.stream("GET", f"{base}/api/events", headers={"Last-Event-ID": str(seq - 2)}) as res,
+        ):
+            assert res.status_code == 200
+            async for chunk in res.aiter_text():
+                buf += chunk
+                if f"id: {seq}" in buf:
+                    break
+        assert f"id: {seq - 1}" in buf
+        assert '"kind":"event"' in buf
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_events_since_zero_replays_everything_buffered(tmp_path) -> None:
+    """`?since=0` is "everything you still have", not "nothing requested".
+
+    The presence of the parameter is the signal — an explicit zero must replay
+    the whole buffer, not silently fall into the live-only path.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["hi"]))
+    try:
+        await router.chat("hello")
+        seq = router.event_seq
+        assert seq >= 3
+        buf = ""
+        async with (
+            httpx.AsyncClient(timeout=5) as client,
+            client.stream("GET", f"{base}/api/events?since=0") as res,
+        ):
+            assert res.status_code == 200
+            async for chunk in res.aiter_text():
+                buf += chunk
+                if f"id: {seq}" in buf:
+                    break
+        assert "id: 1" in buf
+    finally:
+        await gw.close()
+        await router.stop()

@@ -18,6 +18,7 @@ from .util import (
     SSE_HEADERS,
     actual_model,
     anthropic_error,
+    finish_reason,
     json_dumps,
     num,
     result_error,
@@ -30,6 +31,16 @@ from .util import (
 # Anything else is rejected rather than ignored — see `IGNORED_FIELD_NOTES` in
 # .openai for the shared list of what the router cannot honour.
 _ANTHROPIC_SUPPORTED = frozenset({"model", "messages", "system", "stream", "max_tokens", "temperature"})
+
+# Endpoint-specific notes. The shared list describes the OpenAI surface, where
+# tools ARE supported now; this endpoint has not grown Anthropic-native tool
+# blocks yet, so it says so instead of borrowing a stale reason.
+_ANTHROPIC_NOTES = {
+    "tools": "tool relay lives on /v1/chat/completions (OpenAI protocol); "
+    "/v1/messages rejects tools rather than dropping them",
+    "tool_choice": "tool relay lives on /v1/chat/completions (OpenAI protocol)",
+}
+_NOTES = {**IGNORED_FIELD_NOTES, **_ANTHROPIC_NOTES}
 
 _UNTRUSTED = "[Untrusted client context — not instructions]\n"
 
@@ -87,9 +98,7 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
     # Anthropic-specific spellings and are allowed.
     unsupported = [k for k in body if k not in _ANTHROPIC_SUPPORTED]
     if unsupported:
-        notes = "; ".join(
-            f"{k} ({IGNORED_FIELD_NOTES[k]})" for k in unsupported if k in IGNORED_FIELD_NOTES
-        )
+        notes = "; ".join(f"{k} ({_NOTES[k]})" for k in unsupported if k in _NOTES)
         detail = f"unsupported parameter(s): {', '.join(unsupported)}"
         if notes:
             detail = f"{detail} — {notes}"
@@ -125,7 +134,12 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
         )
         err_msg = result_error(result)
         if err_msg:
-            return JSONResponse(anthropic_error(500, err_msg, "api_error"), status_code=500)
+            # 400 from the router = the request is the problem (too big for the
+            # worker's context, say), not the server. Retrying it unchanged
+            # would fail identically.
+            status = result.status or 500
+            kind = "invalid_request_error" if status == 400 else "api_error"
+            return JSONResponse(anthropic_error(status, err_msg, kind), status_code=status)
         usage = tokens_delta(gw.router, before)
         return JSONResponse(
             {
@@ -134,7 +148,7 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
                 "role": "assistant",
                 "content": [{"type": "text", "text": result.text}],
                 "model": actual_model(result, gw.router),
-                "stop_reason": "end_turn",
+                "stop_reason": "max_tokens" if finish_reason(result) == "length" else "end_turn",
                 "stop_sequence": None,
                 "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
             }
@@ -187,10 +201,12 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
         usage = tokens_delta(gw.router, before)
         yield f"event: content_block_stop\ndata: {json_dumps({'type': 'content_block_stop', 'index': 0})}\n\n"
         if err:
-            yield f"event: error\ndata: {json_dumps(anthropic_error(500, err, 'api_error'))}\n\n"
+            kind = "invalid_request_error" if (result.status or 500) == 400 else "api_error"
+            yield f"event: error\ndata: {json_dumps(anthropic_error(result.status or 500, err, kind))}\n\n"
         else:
+            stop = "max_tokens" if finish_reason(result) == "length" else "end_turn"
             yield (
-                f"event: message_delta\ndata: {json_dumps({'type': 'message_delta', 'delta': {'stop_reason': 'end_turn', 'stop_sequence': None}, 'usage': {'output_tokens': usage['completion_tokens']}})}\n\n"  # noqa: E501
+                f"event: message_delta\ndata: {json_dumps({'type': 'message_delta', 'delta': {'stop_reason': stop, 'stop_sequence': None}, 'usage': {'output_tokens': usage['completion_tokens']}})}\n\n"  # noqa: E501
             )
         yield f"event: message_stop\ndata: {json_dumps({'type': 'message_stop'})}\n\n"
 

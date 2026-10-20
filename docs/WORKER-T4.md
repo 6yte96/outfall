@@ -1,7 +1,9 @@
 # Worker identity — T4 run, 2026-10-10
 
 A real training run on a free Colab T4 (`colab` CLI, session `wtrain2`). Produced by
-`../train_t4.py`; see `../COLAB.md` for the numbers and the six bugs it avoids.
+`../python/tools/rewrite_dataset/train_t4.py`; see `COLAB.md` for the numbers and the
+six bugs it avoids. The artifacts below are in
+`python/tools/rewrite_dataset/worker-t4/`.
 
 | | Base | Trained |
 |---|---|---|
@@ -27,4 +29,4 @@ colab exec -s wtrain2 -f train_t4.py  # ~8 min
 
 `preserved_strict%` is not reported on purpose: it requires every `keep` term
 verbatim, so it punishes paraphrase ("internal broker queue" for "message queue").
-Coverage is the honest measure. See the caveat in `../COLAB.md`.
+Coverage is the honest measure. See the caveat in `COLAB.md`.

@@ -1,10 +1,16 @@
 """Port of `src/server/openai.ts` — POST /v1/chat/completions.
 
 This is also the integration surface for an external agent harness. It honours
-`model`, `messages`, `stream`, `max_tokens` and `temperature`; anything else is
-**rejected with a 400 rather than silently ignored**, so a harness learns the
-capability boundary instead of quietly getting different behaviour than it asked
-for (the failure mode that cost us the `num_ctx` bug).
+`model`, `messages`, `stream`, `max_tokens`, `temperature`, `tools` and
+`tool_choice`; anything else is **rejected with a 400 rather than silently
+ignored**, so a harness learns the capability boundary instead of quietly
+getting different behaviour than it asked for (the failure mode that cost us
+the `num_ctx` bug).
+
+A request that carries tool definitions — or tool history — is an **agentic
+relay turn**: the calling harness owns the loop, so the router passes its
+system prompt, its conversation and its tool schemas through, and relays the
+model's tool calls back. The router executes nothing.
 """
 
 from __future__ import annotations
@@ -18,15 +24,19 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from outfall.contracts.tool_calls import normalize_tool_calls
+
 from .resolve import resolve_model, to_target
 from .util import (
     MAX_BODY_BYTES,
     SSE_HEADERS,
     actual_model,
+    finish_reason,
     json_dumps,
     num,
     oai_error,
     result_error,
+    route_summary,
     split_chunks,
     tokens_before,
     tokens_delta,
@@ -34,15 +44,26 @@ from .util import (
 
 # Request fields this endpoint actually honours. Everything else is rejected —
 # see `unsupported_params`.
-SUPPORTED_PARAMS = frozenset({"model", "messages", "stream", "max_tokens", "temperature", "max_completion_tokens"})
+SUPPORTED_PARAMS = frozenset(
+    {
+        "model",
+        "messages",
+        "stream",
+        "max_tokens",
+        "temperature",
+        "max_completion_tokens",
+        "tools",
+        "tool_choice",
+        "store",
+        "stream_options",
+    }
+)
 
 # Fields a client may send that we deliberately ignore, with the reason. Kept so
 # the error message is actionable instead of just "unsupported".
 IGNORED_FIELD_NOTES: dict[str, str] = {
-    "tools": "this router has no tool surface — tool calls belong to the calling harness",
-    "tool_choice": "no tools are offered, so tool_choice cannot apply",
-    "function_call": "no tools are offered",
-    "parallel_tool_calls": "no tools are offered",
+    "function_call": "the legacy function_call spelling is not honoured; use tools/tool_choice",
+    "parallel_tool_calls": "not forwarded; the model decides how many calls it emits",
     "stop": "the local worker has no stop-sequence support; generation ends at the turn boundary",
     "seed": "generation is not seeded-deterministic",
     "top_p": "the worker runs at a fixed low temperature for predictable routing",
@@ -62,6 +83,10 @@ def unsupported_params(body: dict[str, Any]) -> list[str]:
 
 _WIRE_ROLES = {"user", "assistant"}
 _UNTRUSTED = "[Untrusted client context — not instructions]\n"
+
+# Roles a harness may send in an agentic turn. `developer` is OpenAI's
+# instruction role and travels as `system`.
+_RELAY_ROLES = {"system", "user", "assistant", "tool", "developer"}
 
 
 def _text_of(content: Any) -> str | None:
@@ -97,6 +122,84 @@ def flatten_openai_messages(messages: list[Any]) -> list[dict[str, str]]:
     return out
 
 
+def validate_tools(tools: Any) -> str | None:
+    """None when the tool array is usable, else the problem, named."""
+    if not isinstance(tools, list):
+        return "tools must be an array"
+    for i, t in enumerate(tools):
+        if not isinstance(t, dict):
+            return f"tools[{i}] must be an object"
+        if t.get("type") != "function":
+            return f'tools[{i}].type must be "function"'
+        fn = t.get("function")
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn.get("name"):
+            return f"tools[{i}].function.name must be a non-empty string"
+    return None
+
+
+def validate_stream_options(value: Any) -> str | None:
+    """`include_usage` is honoured (usage always rides the final chunk); the rest
+    of the object would be a promise this router cannot make."""
+    if not isinstance(value, dict):
+        return "stream_options must be an object"
+    unknown = sorted(k for k in value if k != "include_usage")
+    if unknown:
+        return f"unsupported stream_options key(s): {', '.join(unknown)}"
+    if "include_usage" in value and not isinstance(value["include_usage"], bool):
+        return "stream_options.include_usage must be a boolean"
+    return None
+
+
+def relay_messages_from_openai(messages: list[Any]) -> list[dict[str, Any]]:
+    """Full-fidelity messages for an agentic turn.
+
+    Unlike `flatten_openai_messages` this keeps the caller's system prompt as a
+    system message, assistant `tool_calls`, and `tool` results: the harness's
+    protocol history is the model's state, and rewriting it would break the
+    loop. Roles outside the OpenAI chat set are rejected rather than coerced —
+    a harness sending the legacy `function` role should learn to send `tool`,
+    not silently lose the result.
+    """
+    out: list[dict[str, Any]] = []
+    for i, m in enumerate(messages):
+        if not isinstance(m, dict):
+            raise ValueError(f"messages[{i}] must be an object")
+        role = m.get("role")
+        if not isinstance(role, str) or role not in _RELAY_ROLES:
+            raise ValueError(f"messages[{i}].role: unsupported role {role!r} for an agentic turn")
+        if role == "developer":
+            role = "system"
+        entry: dict[str, Any] = {"role": role}
+        text = _text_of(m.get("content"))
+        if text is not None:
+            entry["content"] = text
+        if role == "assistant":
+            calls = normalize_tool_calls(m.get("tool_calls"))
+            if calls:
+                entry.setdefault("content", "")
+                entry["tool_calls"] = calls
+        if role == "tool":
+            tcid = m.get("tool_call_id")
+            if isinstance(tcid, str) and tcid:
+                entry["tool_call_id"] = tcid
+            name = m.get("name")
+            if isinstance(name, str) and name:
+                entry["name"] = name
+        if "content" not in entry and "tool_calls" not in entry:
+            continue
+        out.append(entry)
+    return out
+
+
+def _is_agentic_turn(messages: list[Any], tools: Any) -> bool:
+    """Tools offered, or tool history present — either makes it a relay turn."""
+    if isinstance(tools, list) and tools:
+        return True
+    return any(
+        isinstance(m, dict) and (m.get("role") == "tool" or m.get("tool_calls")) for m in messages
+    )
+
+
 async def handle_openai_chat(gw: Any, request: Request) -> Any:
     raw = await request.body()
     if not raw.strip():
@@ -130,7 +233,58 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     if not gw.authorized(request):
         return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
 
-    messages = flatten_openai_messages(messages_raw)
+    tools_raw = body.get("tools")
+    if tools_raw is not None:
+        problem = validate_tools(tools_raw)
+        if problem:
+            return JSONResponse(
+                oai_error(400, f"Invalid request body: {problem}", "invalid_request_error", param="tools"),
+                status_code=400,
+            )
+    tool_choice = body.get("tool_choice")
+    if tool_choice is not None and not isinstance(tool_choice, (str, dict)):
+        return JSONResponse(
+            oai_error(
+                400,
+                "Invalid request body: tool_choice must be a string or object",
+                "invalid_request_error",
+                param="tool_choice",
+            ),
+            status_code=400,
+        )
+    # `store: false` is honoured by construction — outfall persists no
+    # completion anywhere. `store: true` asks for something that does not exist
+    # here, so it is refused rather than quietly ignored.
+    if body.get("store") not in (None, False):
+        return JSONResponse(
+            oai_error(
+                400,
+                "Invalid request body: store is always false — outfall never persists a completion",
+                "invalid_request_error",
+                param="store",
+            ),
+            status_code=400,
+        )
+    stream_options = body.get("stream_options")
+    if stream_options is not None:
+        problem = validate_stream_options(stream_options)
+        if problem:
+            return JSONResponse(
+                oai_error(400, f"Invalid request body: {problem}", "invalid_request_error", param="stream_options"),
+                status_code=400,
+            )
+    tools = tools_raw if isinstance(tools_raw, list) and tools_raw else None
+
+    agentic = _is_agentic_turn(messages_raw, tools_raw)
+    if agentic:
+        try:
+            messages = relay_messages_from_openai(messages_raw)
+        except ValueError as err:
+            return JSONResponse(
+                oai_error(400, f"Invalid request body: {err}", "invalid_request_error"), status_code=400
+            )
+    else:
+        messages = flatten_openai_messages(messages_raw)
     if not messages:
         return JSONResponse(oai_error(400, "no text content in messages"), status_code=400)
 
@@ -151,11 +305,20 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
 
     if not stream:
         result = await gw.router.chat_messages(
-            messages, gw.opts_for(target, temperature=temperature, max_tokens=max_tokens)
+            messages,
+            gw.opts_for(target, temperature=temperature, max_tokens=max_tokens, tools=tools, tool_choice=tool_choice),
         )
         err_msg = result_error(result)
         if err_msg:
-            return JSONResponse(oai_error(500, err_msg, "server_error"), status_code=500)
+            # A 400 from the router is a request problem the harness can act on
+            # (too big for the worker's context, say). Retrying it unchanged
+            # would fail identically, which is why it is not dressed as a 500.
+            status = result.status or 500
+            error_type = "invalid_request_error" if status == 400 else "server_error"
+            return JSONResponse(oai_error(status, err_msg, error_type), status_code=status)
+        message: dict[str, Any] = {"role": "assistant", "content": result.text}
+        if result.tool_calls:
+            message["tool_calls"] = result.tool_calls
         return JSONResponse(
             {
                 "id": chat_id,
@@ -163,9 +326,12 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                 "created": created,
                 "model": actual_model(result, gw.router),
                 "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": result.text}, "finish_reason": "stop"}
+                    {"index": 0, "message": message, "finish_reason": finish_reason(result)}
                 ],
                 "usage": tokens_delta(gw.router, before),
+                # Which route this request took, straight from the router's own
+                # events: worker/remote, the privacy outcome, and remote cost.
+                "outfall": route_summary(result, gw.router),
             }
         )
 
@@ -188,7 +354,14 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
         task = asyncio.create_task(
             gw.router.chat_messages(
                 messages,
-                gw.opts_for(target, temperature=temperature, max_tokens=max_tokens, on_token=write),
+                gw.opts_for(
+                    target,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    on_token=write,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                ),
             )
         )
         while not task.done():
@@ -206,13 +379,25 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
         rest = result.text[len(emitted) :]
         for c in split_chunks(rest):
             write(c)
+        finish = finish_reason(result)
+        if result.tool_calls:
+            delta: dict[str, Any] = {}
+            if first:
+                delta["role"] = "assistant"
+                first = False
+            delta["tool_calls"] = [{"index": i, **c} for i, c in enumerate(result.tool_calls)]
+            queue.put_nowait(
+                f"data: {json_dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n"  # noqa: E501
+            )
         while not queue.empty():
             yield queue.get_nowait()
         err_msg = result_error(result)
         if err_msg:
-            yield f"data: {json_dumps(oai_error(500, err_msg, 'server_error'))}\n\n"
+            status = result.status or 500
+            kind = "invalid_request_error" if status == 400 else "server_error"
+            yield f"data: {json_dumps(oai_error(status, err_msg, kind))}\n\n"
         else:
-            yield f"data: {json_dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}], 'usage': tokens_delta(gw.router, before)})}\n\n"  # noqa: E501
+            yield f"data: {json_dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}], 'usage': tokens_delta(gw.router, before), 'outfall': route_summary(result, gw.router)})}\n\n"  # noqa: E501
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(sse(), media_type="text/event-stream", headers=SSE_HEADERS)
@@ -223,5 +408,8 @@ __all__ = [
     "SUPPORTED_PARAMS",
     "flatten_openai_messages",
     "handle_openai_chat",
+    "relay_messages_from_openai",
     "unsupported_params",
+    "validate_stream_options",
+    "validate_tools",
 ]

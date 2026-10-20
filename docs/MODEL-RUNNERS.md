@@ -12,6 +12,7 @@ changes: the panel just points `config.local` at whichever runner is live.
 | `ollama`   | daemon + library       | HTTP probe `GET /api/version` · `ollama` binary          | `ollama serve` (one click) |
 | `llama.cpp`| GGUF server            | `llama-server` binary (PATH or env) · models dir scan    | `llama-server` subprocess  |
 | `unsloth`  | GGUF builder (not a server) | `import unsloth` probe via `python3` (env override)  | conversion subprocess      |
+| `codespace`| the same llama.cpp, hosted elsewhere | authenticated `gh` CLI (`gh auth status`) | codespace + `gh cs ports forward` |
 
 ### Environment
 
@@ -21,6 +22,9 @@ changes: the panel just points `config.local` at whichever runner is live.
 | `OUTFALL_MODELS_DIR`    | `~/.outfall/models`         |
 | `OUTFALL_LLAMACPP_BIN`  | `llama-server` via PATH          |
 | `OUTFALL_UNSLOTH_PYTHON`| `python3`                        |
+| `OUTFALL_GH_BIN`        | `gh` via PATH                    |
+| `OUTFALL_CODESPACE_NAME`| `outfall-worker` (display name)  |
+| `OUTFALL_CODESPACE_HOME`| `$HOME` inside the codespace     |
 
 ## Smart launch
 
@@ -44,10 +48,59 @@ gateways get 403 on every POST)
 | POST   | `/api/runner/launch`    | `{model, runner?, nCtx?, nGpuLayers?}` smart launch|
 | POST   | `/api/runner/stop`      | stop the managed llama.cpp server                  |
 | POST   | `/api/runners/boot`     | `{runner}` start daemon / validate binary          |
+| GET    | `/api/codespace`        | live inventory: `gh`, codespaces, tunnel (network) |
+| POST   | `/api/codespace/up`     | `{codespace?, repo?, machine?, idleTimeout?, modelUrl?, modelId?, llamaBuild?, llamaTarball?, nCtx?, remotePort?, localPort?, create?}` → task |
+| POST   | `/api/codespace/down`   | `{stop?, delete?}` · `delete` needs `x-confirm-danger` |
+| GET    | `/api/codespace/log`    | remote `llama-server.log` + the runner's own trace  |
 
-Long operations (pull/download/convert) return immediately and report progress
-in the `tasks` ledger inside the snapshot; the SPA renders them as progress
-bars. Task statuses: `queued → pulling/downloading/converting → done|error`.
+Long operations (pull/download/convert/codespace-up) return immediately and
+report progress in the `tasks` ledger inside the snapshot; the SPA renders them
+as progress bars. Task statuses: `queued → pulling/downloading/converting/
+starting → done|error`.
+
+## Codespace worker host
+
+A fourth "runner" that is not on this machine. Any box with an authenticated
+`gh` can host the worker model in a GitHub Codespace: the gateway creates or
+reuses one, installs llama.cpp + the GGUF there, starts `llama-server` on
+loopback, and forwards that port back to a free local port. The router is then
+pointed at `http://127.0.0.1:<local>/v1` with `provider: "completions"` — the
+same worker stack, just 2 compute-hours away.
+
+- **Reuse first.** `$HOME` persists across stop/start, so the 2.4 GB model is
+  downloaded once per codespace, ever. `up` starts a stopped codespace over the
+  REST API, bootstraps in an idempotent shell script, then opens the tunnel and
+  *only then* patches `config.local` — runtime-only, like every launch path: the
+  config *file* stays the user's.
+- **The bootstrap is idempotent and context-aware.** It reuses a running
+  server only if the `/props` context matches what was asked for; otherwise it
+  restarts it. A live server with the wrong context would silently truncate
+  turns the router's context guard had already allowed.
+- **The context default is the model's window, not a capacity knob.** `nCtx`
+  defaults to **4096**, phi4-mini's `rope.scaling.original_context_length`.
+  Above it llama.cpp stops using Phi's short-rope factors and picks the
+  long-rope ones (`llama_model::get_rope_factors`, b11724) — a different
+  positional encoding. Measured with identical prompt bytes on the pinned
+  build and GGUF: n_ctx 4096 → the canonical call 15/15, 4097 → prose 0/3,
+  8192 → prose 0/20; through the gateway itself, `tool_calls` at 4096 and prose
+  at 8192. A larger `nCtx` is still allowed — another GGUF or a fine-tune may
+  be fine up there — but the task detail says what it measured, because a
+  worker host whose calls quietly stop being calls is worse than a smaller
+  context.
+- **Cost.** A 2-core box bills 2 core-hours per hour (free tier: 120/month), so
+  `down` defaults to stopping the codespace, and `create` defaults to
+  `--idle-timeout 30m`. Deleting is the only irreversible option here.
+- **Three `gh` quirks are load-bearing** (measured, gh 2.46):
+  `gh cs ssh` returns exit code 0 for a remote failure; an inline command makes
+  it swallow the first output line; and it *hangs* rather than failing or
+  starting a stopped codespace. So scripts are piped on stdin, report their own
+  status in an `OF:EXIT:<code>` marker the runner parses, and waking a codespace
+  goes through `POST /user/codespaces/{name}/start` + state polling.
+- **Tests never touch the network.** `tests/codespace_test.py` puts a fake `gh`
+  on disk that records every invocation, keeps a codespace inventory, and
+  *executes the SSH script locally* against loopback stand-ins — so the
+  bootstrap script itself (idempotency, context read-back, exit marker) is
+  under test, and a stray external URL fails fast instead of downloading GBs.
 
 ## Dashboard
 
@@ -62,8 +115,9 @@ HTML/CSS/JS, no build step). Layout:
   privacy / tool / error)
 - **footer** — task progress bars, hardware probe, read-only badge
 
-The old React dashboard stays buildable in `dashboard/` but is no longer
-served; set `OUTFALL_DASHBOARD_DIR` to a directory to override `site/`.
+The old React dashboard is gone from the repo (preserved at tag
+`legacy-ts-final`); `gateway/site/` is the only dashboard. Set
+`OUTFALL_DASHBOARD_DIR` to a directory to override it.
 
 ## Verified end-to-end (dev machine, CPU only)
 

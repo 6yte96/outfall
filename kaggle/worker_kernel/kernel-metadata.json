@@ -10,9 +10,12 @@
   "enable_internet": "true",
   "machine_shape": "gpu",
   "dataset_sources": [
-    "byte96/outfall-source"
+    "byte96/outfall-source",
+    "byte96/outfall-llama-tools"
   ],
   "competition_sources": [],
   "kernel_sources": [],
-  "model_sources": []
+  "model_sources": [
+    "kentarctic/phi-4-mini-instruct/transformers/official-from-huggingface/1"
+  ]
 }

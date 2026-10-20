@@ -25,9 +25,13 @@ the machine leaks.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from outfall.contracts import PrivacyConfig
+from outfall.contracts.tool_calls import serialize_tool_calls
 from outfall.providers.local.base import ILocalProvider
 
 from .audit import AuditLogger
@@ -35,15 +39,92 @@ from .detector import DetectOptions, detect_critical_info, redact_text
 from .generalise import generalise, needs_generalisation
 from .types import AuditEntry, DetectorHit, SanitizeOutcome, SanitizeRequest, SanitizeResult
 
-Message = dict[str, str]  # {"role": str, "content": str}
+if TYPE_CHECKING:
+    from .vault import PlaceholderVault
+
+# A wire message: role/content plus, in agentic turns, `tool_calls` and
+# `tool_call_id`. Only the shapes below are understood; everything else rides
+# through untouched.
+Message = dict[str, Any]
 
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _message_texts(m: Message) -> list[str]:
+    """Every byte of this message the gate must look at.
+
+    Tool-call arguments are outbound content too: a path or an email inside
+    them profiles the machine exactly like one in prose, and a harness's tool
+    result is untrusted input that can carry anything.
+    """
+    texts: list[str] = []
+    content = m.get("content")
+    if isinstance(content, str) and content:
+        texts.append(content)
+    calls_text = serialize_tool_calls(m.get("tool_calls"))
+    if calls_text:
+        texts.append(calls_text)
+    return texts
+
+
 def _chars(messages: list[Message]) -> int:
-    return sum(len(m.get("content", "")) for m in messages)
+    return sum(len(text) for m in messages for text in _message_texts(m))
+
+
+def _transform_leaves(value: Any, fn: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return fn(value)
+    if isinstance(value, list):
+        return [_transform_leaves(v, fn) for v in value]
+    if isinstance(value, dict):
+        return {k: _transform_leaves(v, fn) for k, v in value.items()}
+    return value
+
+
+def _transform_arguments(value: Any, fn: Callable[[str], str]) -> Any:
+    """Sanitize tool-call arguments without breaking their JSON shape.
+
+    On the OpenAI wire `arguments` is a JSON *string*; sanitizing that blob
+    directly could corrupt it if a replacement introduced a quote. Parse it,
+    sanitize every string leaf, re-serialize. Text that is not JSON is
+    sanitized verbatim — the harness will reject it anyway.
+    """
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return fn(value)
+        return json.dumps(_transform_leaves(parsed, fn), ensure_ascii=False)
+    return _transform_leaves(value, fn)
+
+
+def _transform_message(m: Message, fn: Callable[[str], str]) -> Message:
+    """Apply `fn` to a message's text — content and tool-call arguments — while
+    keeping every other field (role, id, tool_call_id, …) intact.
+
+    Dropping the non-content fields was fine while messages were plain prose;
+    for an agentic turn it would silently break the harness's protocol history.
+    """
+    out = dict(m)
+    content = out.get("content")
+    if isinstance(content, str) and content:
+        out["content"] = fn(content)
+    calls = out.get("tool_calls")
+    if isinstance(calls, list) and calls:
+        new_calls: list[Any] = []
+        for c in calls:
+            if isinstance(c, dict) and isinstance(c.get("function"), dict):
+                c2 = dict(c)
+                f2 = dict(c["function"])
+                f2["arguments"] = _transform_arguments(f2.get("arguments"), fn)
+                c2["function"] = f2
+                new_calls.append(c2)
+            else:
+                new_calls.append(c)
+        out["tool_calls"] = new_calls
+    return out
 
 
 def _make_audit(
@@ -102,10 +183,16 @@ class PrivacySanitizer:
     def _scan(self, messages: list[Message]) -> list[DetectorHit]:
         all_hits: list[DetectorHit] = []
         for m in messages:
-            all_hits.extend(detect_critical_info(m.get("content", ""), DetectOptions(custom=self._config.patterns)))
+            for text in _message_texts(m):
+                all_hits.extend(detect_critical_info(text, DetectOptions(custom=self._config.patterns)))
         return all_hits
 
-    async def sanitize(self, messages: list[Message], req: SanitizeRequest) -> SanitizeResult:
+    async def sanitize(
+        self,
+        messages: list[Message],
+        req: SanitizeRequest,
+        vault: PlaceholderVault | None = None,
+    ) -> SanitizeResult:
         """Generalise machine context, redact credentials, block what survives.
 
         Two different jobs, in this order:
@@ -129,16 +216,17 @@ class PrivacySanitizer:
         chars_in = _chars(messages)
 
         # --- 1. generalise machine context -------------------------------
-        out: list[Message] = []
         removed: dict[str, int] = {}
-        for m in messages:
-            content = m.get("content", "")
-            if needs_generalisation(content):
-                res = generalise(content)
-                content = res.text
-                for kind, n in res.removed.items():
-                    removed[kind] = removed.get(kind, 0) + n
-            out.append({"role": m.get("role", ""), "content": content})
+
+        def _generalise(text: str) -> str:
+            if not needs_generalisation(text):
+                return text
+            res = generalise(text, vault)
+            for kind, n in res.removed.items():
+                removed[kind] = removed.get(kind, 0) + n
+            return res.text
+
+        out: list[Message] = [_transform_message(m, _generalise) for m in messages]
 
         # --- 2. detect + redact credentials ------------------------------
         all_hits = self._scan(out)
@@ -151,16 +239,21 @@ class PrivacySanitizer:
                 messages=out, outcome=outcome, hits=[], audit=audit, generalised=removed
             )
 
-        out = [
-            {"role": m.get("role", ""), "content": redact_text(m.get("content", ""), all_hits)} for m in out
-        ]
+        def _redact(text: str) -> str:
+            return redact_text(text, all_hits)
+
+        out = [_transform_message(m, _redact) for m in out]
 
         # Rescan what actually survived redaction. A hit here means the detector
         # found something the first pass did not fully cover, so redact again and
         # re-verify rather than assuming the first pass was complete.
         remaining = self._scan(out)
         if remaining:
-            out = [{"role": m.get("role", ""), "content": redact_text(m.get("content", ""), remaining)} for m in out]
+
+            def _redact_remaining(text: str) -> str:
+                return redact_text(text, remaining)
+
+            out = [_transform_message(m, _redact_remaining) for m in out]
 
         still_critical = self._scan(out)
         if any(h.severity == "critical" for h in still_critical) and self._block_on_critical:

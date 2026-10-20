@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
+
+from outfall.contracts.tool_calls import arguments_text, normalize_tool_calls
 
 from .base import (
     IRemoteProvider,
@@ -25,6 +28,16 @@ DEFAULT_OPENAI_BASE = "https://api.openai.com/v1"
 MAX_TOKENS = 4096
 TEMPERATURE = 0.1
 
+# httpx's defaults are 5s for every phase, which is a trap for this provider:
+# it is used for local workers on slow CPUs and for workers that do not live on
+# this machine at all, where one turn can take minutes. Delegation calls are
+# already bounded by the router (`asyncio.timeout(timeout_sec)`); a worker turn
+# is bounded by the client's cancel scope, which propagates into httpx. So the
+# read phase is unlimited unless a caller asks otherwise, and the phases that
+# should never hang are given room.
+CONNECT_TIMEOUT_SEC = 15.0
+WRITE_TIMEOUT_SEC = 60.0
+
 
 @dataclass
 class OpenAICompatConfig:
@@ -34,6 +47,8 @@ class OpenAICompatConfig:
     models: list[str] = None  # type: ignore[assignment]
     default_model: str | None = None
     pricing: tuple[float, float] | None = None
+    # Read timeout in seconds. None (the default) means "as long as it takes".
+    timeout_sec: float | None = None
 
 
 class OpenAICompatProvider(IRemoteProvider):
@@ -45,6 +60,12 @@ class OpenAICompatProvider(IRemoteProvider):
         self._client = httpx.AsyncClient(
             base_url=config.base_url or DEFAULT_OPENAI_BASE,
             headers={"Authorization": f"Bearer {config.api_key}"},
+            timeout=httpx.Timeout(
+                connect=CONNECT_TIMEOUT_SEC,
+                read=config.timeout_sec,
+                write=WRITE_TIMEOUT_SEC,
+                pool=CONNECT_TIMEOUT_SEC,
+            ),
         )
 
     async def aclose(self) -> None:
@@ -58,21 +79,31 @@ class OpenAICompatProvider(IRemoteProvider):
     ) -> ProviderCallResult:
         opts = options or ProviderCallOptions()
         start = time.perf_counter()
-        base = {
+        base: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "max_tokens": opts.max_tokens or MAX_TOKENS,
             "temperature": opts.temperature if opts.temperature is not None else TEMPERATURE,
         }
+        if opts.tools:
+            # Forwarded verbatim. The provider upstream decides whether to call
+            # one; the router relays whatever comes back and executes nothing.
+            base["tools"] = opts.tools
+            if opts.tool_choice is not None:
+                base["tool_choice"] = opts.tool_choice
 
         content: list[str] = []
         tokens_in = 0
         tokens_out = 0
         actual_model = model
+        tool_calls: list[dict[str, Any]] = []
 
         if opts.stream:
             base["stream"] = True
             base["stream_options"] = {"include_usage": True}
+            # Indexed slots: OpenAI streams tool calls as fragments — id and
+            # name once, `function.arguments` split across chunks.
+            tool_acc: dict[int, dict[str, str]] = {}
             async with self._client.stream("POST", "/chat/completions", json=base) as resp:
                 resp.raise_for_status()
                 async for chunk in iter_sse_json(resp.aiter_text()):
@@ -91,6 +122,32 @@ class OpenAICompatProvider(IRemoteProvider):
                             content.append(d)
                             if opts.on_token:
                                 await _run_token_cb(opts.on_token, d)
+                        for pos, tc in enumerate(delta.get("tool_calls") or []):
+                            if not isinstance(tc, dict):
+                                continue
+                            idx = tc.get("index")
+                            if not isinstance(idx, int):
+                                idx = pos
+                            slot = tool_acc.setdefault(idx, {"id": "", "name": "", "args": ""})
+                            cid = tc.get("id")
+                            if isinstance(cid, str) and cid:
+                                slot["id"] = cid
+                            fn = tc.get("function")
+                            if isinstance(fn, dict):
+                                nm = fn.get("name")
+                                if isinstance(nm, str) and nm:
+                                    slot["name"] = nm
+                                args = fn.get("arguments")
+                                if isinstance(args, str):
+                                    slot["args"] += args
+                                elif args is not None:
+                                    slot["args"] += arguments_text(args)
+            tool_calls = normalize_tool_calls(
+                [
+                    {"id": s["id"], "function": {"name": s["name"], "arguments": s["args"]}}
+                    for _, s in sorted(tool_acc.items())
+                ]
+            )
         else:
             resp = await self._client.post("/chat/completions", json=base)
             resp.raise_for_status()
@@ -98,7 +155,9 @@ class OpenAICompatProvider(IRemoteProvider):
             actual_model = data.get("model") or model
             choices = data.get("choices") or []
             if choices:
-                content.append((choices[0].get("message") or {}).get("content") or "")
+                message = choices[0].get("message") or {}
+                content.append(message.get("content") or "")
+                tool_calls = normalize_tool_calls(message.get("tool_calls"))
             usage = data.get("usage") or {}
             tokens_in = usage.get("prompt_tokens", 0) or 0
             tokens_out = usage.get("completion_tokens", 0) or 0
@@ -112,6 +171,7 @@ class OpenAICompatProvider(IRemoteProvider):
             tokens_out=tokens_out,
             cost=estimate_cost(tokens_in, tokens_out, pricing),
             latency_ms=_elapsed(start),
+            tool_calls=tool_calls,
         )
 
 

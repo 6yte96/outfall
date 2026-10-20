@@ -1,5 +1,10 @@
 # Train the outfall worker identity — Colab notebook
 
+> **The code this describes lives in
+> [`python/tools/rewrite_dataset/`](../python/tools/rewrite_dataset/).** Filenames below
+> without a path are relative to that directory; product code is under
+> `python/src/outfall/`.
+
 Shapes **who the worker is** rather than scrubbing its output. The worker runs on
 the user's machine and, when it escalates, hands an external model a description
 of the *problem* — not of the *machine*.
@@ -304,7 +309,8 @@ PARAMETER num_ctx 8192
 ## What the gate still does
 
 Trained or not, the deterministic floor runs underneath every outbound call:
-`privacy/generalise.py` removes machine context, `privacy/detector.py` removes
+`python/src/outfall/privacy/generalise.py` removes machine context,
+`privacy/detector.py` removes
 credential-shaped values, then a rescan and a block.
 
 Training makes the worker's line *good*. The floor makes it *safe*. Both run, in

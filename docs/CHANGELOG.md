@@ -44,7 +44,7 @@ default. That is the stronger privacy property, but it means **the brief must be
 self-sufficient** — a task needing actual content (a document to summarise, a diff to
 review) requires the worker to include that content. An untrained worker tends to
 reference it instead. Closing that gap is a prompt change and needs validating against a
-real model; deferred rather than shipped blind. Detail in `docs/WORKER-MODES.md` §5.
+real model; deferred rather than shipped blind. Detail in `WORKER-MODES.md` §5.
 
 Fallback preserved: with no local worker there is no brief, so the conversation is
 forwarded as before — remote-only installs keep working.
@@ -188,7 +188,7 @@ became what it claims to be: a **router with a privacy gate**.
   agent harness: which request fields are honoured, that tools are unsupported,
   how model selection resolves, where the gate sits. Generated from the same
   constant the handler enforces against, so it cannot drift.
-- **`docs/HARNESS-INTEGRATION.md`** — the harness-agnostic integration contract.
+- **`HARNESS-INTEGRATION.md`** — the harness-agnostic integration contract.
   Nothing in it names a specific harness.
 - **Worker-identity dataset, eval and training config**
   (`python/tools/rewrite_dataset/`) — trains *who the worker is* rather than

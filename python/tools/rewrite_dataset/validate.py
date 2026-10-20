@@ -21,11 +21,13 @@ reimplements the parser is a validator that agrees with the wrong thing.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from outfall.contracts.worker_protocol import parse_worker_reply, render_worker_prompt
 from outfall.core.decision import (
     canonical_envelope,
     extract_delegate_reason,
@@ -39,6 +41,7 @@ from outfall.privacy.generalise import generalise
 from .autonomy import ACT, ASK, CLARIFY
 from .build import Example, generate
 from .seeds import ALL as SEEDS_ALL
+from .tool_seeds import TOOL_KINDS
 
 
 @dataclass
@@ -170,6 +173,53 @@ def check_gate_roundtrip(ex: Example) -> list[str]:
     return []
 
 
+def check_tool(ex: Example) -> list[str]:
+    """A tool target must be a move the runtime's parser reads back.
+
+    Same principle as the rest of this file — round-trip through the product's
+    own code. A call is accepted only when it is the *whole* reply and only for a
+    tool the caller offered, so a target that calls and then narrates (the exact
+    failure measured on the stock model) is caught here instead of in a score.
+    The stored prompt is re-rendered too: a row whose bytes drifted from what the
+    host sends would train the model on an image it never sees.
+    """
+    bad: list[str] = []
+    if not ex.prompt:
+        bad.append("no rendered prompt: training bytes would not match inference")
+    elif ex.prompt != render_worker_prompt(ex.messages, ex.tools or None):
+        bad.append("stored prompt is not what render_worker_prompt produces now")
+
+    reply = parse_worker_reply(ex.target, ex.tools or None)
+    if ex.kind == "tool_call":
+        if reply.kind != "tool_calls":
+            bad.append("target does not parse as a call (prose, or a call for a tool nobody offered)")
+            return bad
+        got = reply.tool_calls[0]["function"]
+        want = ex.expect
+        if got["name"] != want.get("name"):
+            bad.append(f"called {got['name']!r}, expected {want.get('name')!r}")
+        else:
+            try:
+                arguments = json.loads(got["arguments"])
+            except json.JSONDecodeError:
+                arguments = None
+            if arguments != want.get("arguments"):
+                bad.append(f"arguments {arguments!r} != {want.get('arguments')!r}")
+        for name in ex.required_absent:
+            if name in ex.target:
+                bad.append(f"target names the distractor tool {name!r}")
+        return bad
+
+    if reply.kind != "text":
+        bad.append("target parses as a call, but this turn has to answer in prose")
+    if not ex.keep:
+        bad.append("prose target has no required terms, so nothing is checked")
+    missing = [term for term in ex.keep if term.lower() not in ex.target.lower()]
+    if missing:
+        bad.append(f"target drops {missing!r}")
+    return bad
+
+
 def validate(examples: list[Example] | None = None) -> list[Report]:
     """Validate every example. An empty result means the set is shippable."""
     examples = examples if examples is not None else generate()
@@ -181,6 +231,8 @@ def validate(examples: list[Example] | None = None) -> list[Report]:
             problems += check_delegate(ex)
         elif ex.kind == "ask":
             problems += check_ask(ex)
+        if ex.kind in TOOL_KINDS:
+            problems += check_tool(ex)
         if ex.kind in ("delegate", "ask"):
             leaked, soft = check_leakage(ex)
             problems += leaked
@@ -209,11 +261,11 @@ def dataset_summary(examples: list[Example] | None = None) -> str:
         "  by behaviour:",
     ]
     for k, v in sorted(kinds.items()):
-        lines.append(f"    {k:<10} {v}")
+        lines.append(f"    {k:<14} {v}")
     pct = {k: round(100 * v / len(examples), 1) for k, v in kinds.items()} if examples else {}
     lines += ["", "  share of set:"]
     for k, v in sorted(pct.items()):
-        lines.append(f"    {k:<10} {v}%")
+        lines.append(f"    {k:<14} {v}%")
     return "\n".join(lines)
 
 
@@ -255,7 +307,15 @@ def main() -> int:
     return 0
 
 
-__all__ = ["Report", "check_ask", "check_delegate", "check_gate_roundtrip", "dataset_summary", "validate"]
+__all__ = [
+    "Report",
+    "check_ask",
+    "check_delegate",
+    "check_gate_roundtrip",
+    "check_tool",
+    "dataset_summary",
+    "validate",
+]
 
 
 if __name__ == "__main__":

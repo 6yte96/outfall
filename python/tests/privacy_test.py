@@ -93,6 +93,50 @@ async def test_passes_through_clean_conversations_untouched() -> None:
     assert res.messages == messages
 
 
+async def test_tool_calls_survive_the_gate_with_arguments_sanitized() -> None:
+    """An agentic turn keeps its protocol shape through the gate.
+
+    The old gate rebuilt every message as `{role, content}`, which would have
+    silently deleted the harness's tool history. Structure (ids, names, the
+    `tool` role, `tool_call_id`) is preserved; text — including string leaves
+    inside tool-call arguments — is generalised like any other outbound text.
+    """
+    s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="redact", block_on_critical=True), None)
+    messages = [
+        {"role": "user", "content": "read /home/byte96/secret/x.py"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "read",
+                        "arguments": json.dumps(
+                            {"path": "/home/byte96/secret/x.py", "email": "alice@corp.com"}
+                        ),
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "copied alice@corp.com"},
+    ]
+    res = await s.sanitize(messages, _req())
+    out = res.messages
+    call = out[1]["tool_calls"][0]
+    assert call["id"] == "call_1"
+    assert call["type"] == "function"
+    assert call["function"]["name"] == "read"
+    # Arguments must still parse: sanitizing the JSON *string* as a blob could
+    # have corrupted it.
+    args = json.loads(call["function"]["arguments"])
+    assert "alice@corp.com" not in json.dumps(args)
+    assert "/home/byte96" not in json.dumps(args)
+    assert out[2]["tool_call_id"] == "call_1"
+    assert "alice@corp.com" not in out[2]["content"]
+
+
 async def test_redacts_even_when_a_worker_is_supplied() -> None:
     """A local worker must not affect the gate.
 
@@ -324,3 +368,34 @@ async def test_pass_outcome_writes_audit_too(tmp_path) -> None:
     with open(path, encoding="utf-8") as f:
         entry = json.loads(f.read().strip())
     assert entry["outcome"] == "pass"
+
+
+async def test_audit_log_rotates_by_archiving_not_truncating(tmp_path) -> None:  # noqa: ANN001
+    """The audit grew forever. Rotation must archive segments, never trim them.
+
+    The log is evidence of what was caught, so dropping old lines to bound the
+    file would defeat its own purpose. Past the size threshold the active file
+    is renamed to `<path>.<timestamp>` and a fresh one starts.
+    """
+    from outfall.privacy.audit import AuditLogger
+    from outfall.privacy.types import AuditEntry
+
+    path = str(tmp_path / "audit.jsonl")
+    logger = AuditLogger(path, rotate_bytes=1)  # rotate after any write
+    entry = AuditEntry(
+        timestamp="2026-01-01T00:00:00Z",
+        task_id="t1",
+        target_provider="p",
+        target_model="m",
+        outcome="redacted",
+        hits=[],
+        messages_in=1,
+        messages_out=1,
+        chars_in=10,
+        chars_out=10,
+    )
+    await logger.record(entry)
+    archives = list(tmp_path.glob("audit.jsonl.*"))
+    assert archives, "rotation should archive the active segment"
+    # The archive keeps the entry; nothing was lost or rewritten.
+    assert "2026-01-01" in archives[0].read_text(encoding="utf-8")

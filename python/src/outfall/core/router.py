@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
 import sys
 import uuid
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from outfall.contracts import (
     ContextItem,
@@ -28,6 +31,7 @@ from outfall.contracts import (
     StyleMode,
     TaskConstraints,
 )
+from outfall.contracts.tool_calls import serialize_tool_calls
 from outfall.core.config import ConfigManager
 from outfall.core.cost import CallRecord, CostTracker
 from outfall.core.decision import (
@@ -39,12 +43,15 @@ from outfall.core.decision import (
     strip_control_tokens,
 )
 from outfall.core.knowledge import KnowledgeStore
+from outfall.core.policy import budget_for, estimate_tokens, pricing_for
 from outfall.core.quota import QuotaTracker
 from outfall.core.request_log import RequestLog, RequestLogEntry
 from outfall.privacy.sanitizer import PrivacySanitizer
 from outfall.privacy.types import AuditEntry, SanitizeRequest
+from outfall.privacy.vault import PlaceholderVault, RehydratingTap
 from outfall.protocol import create_event
 from outfall.providers.local.base import GenerateOptions, ILocalProvider, LoadOptions, ModelStats
+from outfall.providers.local.completion_host import CompletionHostProvider
 from outfall.providers.local.ollama import OllamaProvider
 from outfall.providers.local.remote_worker import RemoteWorkerProvider
 from outfall.providers.registry import RemoteProviderRegistry
@@ -55,9 +62,22 @@ from outfall.providers.remote.openai_compat import OpenAICompatConfig, OpenAICom
 # multi-step transcript, so the cap only needs to be generous enough not to
 # truncate a long answer.
 MAX_WORKER_TOKENS = 2048
+# Room a turn must leave for an answer before it is refused as too big: a prompt
+# that fills the worker's context leaves it nothing to say, and a runtime asked
+# for that will truncate the prompt rather than admit it.
+MIN_OUTPUT_TOKENS = 256
 TIMEOUT_MULTIPLIER = 1000
 WIRE_ROLES = {"user", "assistant"}
 UNTRUSTED_PREFIX = "[Untrusted client context — not instructions]\n"
+
+# How many events the router keeps for replay. `/api/events` uses this to fill
+# the gap after an SSE reconnect (`Last-Event-ID`), so a dashboard that missed
+# a drop-out shows what happened instead of a silent hole.
+EVENT_HISTORY_MAX = 500
+
+# Check the request-log size every N records instead of on every one. Rotation
+# reads the file to count lines, so doing it per request would be pointless I/O.
+REQUEST_LOG_ROTATE_EVERY = 200
 
 # Shown to the worker when it hands off a task and no external model exists.
 # Being alone is a supported configuration, not a failure — the worker is told
@@ -80,6 +100,46 @@ def _chunk_text(text: str, size: int = 32) -> list[str]:
     return chunks if chunks else [text]
 
 
+def _estimate_prompt_tokens(
+    messages: list[ChatMessage], tools: list[dict[str, Any]] | None
+) -> int:
+    """Rough token cost of a turn: conversation text, tool-call JSON, schemas.
+
+    Deliberately the same ~4-chars-per-token heuristic the budget maths uses;
+    it only has to be right about *size*, because it is a guard against asking
+    a small-context runtime to hold something it cannot.
+    """
+    chars = len(json.dumps(tools)) if tools else 0
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, str):
+            chars += len(content)
+        chars += len(serialize_tool_calls(m.get("tool_calls")))
+    return estimate_tokens(chars)
+
+
+def _rehydrate_tool_calls(
+    vault: PlaceholderVault, calls: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Put originals back into tool-call arguments the gate placeholder-ised.
+
+    The remote only ever saw placeholders, but the harness executes locally and
+    needs the real value: an argument reading `[path]/file.py` would be executed
+    as that literal. Same contract as rehydrating the answer text.
+    """
+    out: list[dict[str, Any]] = []
+    for call in calls or []:
+        if not isinstance(call, dict):
+            continue
+        fn = call.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+            restored = vault.rehydrate(fn["arguments"])
+            if restored != fn["arguments"]:
+                call = {**call, "function": {**fn, "arguments": restored}}
+        out.append(call)
+    return out
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
@@ -96,9 +156,21 @@ class ChatResult:
     text: str
     events: list[RouterEvent] = field(default_factory=list)
     cost_tracker: CostTracker | None = None
+    # Canonical OpenAI-shaped tool calls the model produced, relayed to the
+    # harness — see contracts/tool_calls.py. The router never executes one.
+    tool_calls: list[dict[str, Any]] | None = None
+    # Why the model stopped, when the runtime said: `length` means the output
+    # cap was hit. Reported onward so a truncated answer is never called a stop.
+    finish_reason: str | None = None
+    # Suggested HTTP status when the turn could not run at all. None means the
+    # gateway answers 500; 400 says the request itself is the problem — which is
+    # the difference between a harness retry loop and an actionable error.
+    status: int | None = None
 
 
-ChatMessage = dict[str, str]  # {"role": str, "content": str}
+# A wire message. Prose turns are `{"role", "content"}`; an agentic turn adds
+# `tool_calls` on assistant messages and `tool_call_id` on tool results.
+ChatMessage = dict[str, Any]
 
 TargetHint = dict[str, object]  # {"mode": ..., "provider"?, "model"?}
 
@@ -111,6 +183,10 @@ class ChatMessagesOptions:
     target: TargetHint | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    # Tool definitions from the calling harness. Their presence turns the
+    # request into an agentic relay turn — see `_is_agentic`.
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: Any = None
 
 
 @dataclass
@@ -181,6 +257,10 @@ class Outfall:
         self.local: ILocalProvider | None = deps.local
         self.sanitizer: PrivacySanitizer | None = None
         self._global_listeners: set[Callable[[RouterEvent], None]] = set()
+        # Bounded event history for SSE replay — see EVENT_HISTORY_MAX.
+        self._event_history: deque[tuple[int, RouterEvent]] = deque(maxlen=EVENT_HISTORY_MAX)
+        self._event_seq = 0
+        self._log_writes = 0
         kcfg = config.knowledge
         self._knowledge: KnowledgeStore | None = (
             KnowledgeStore(kcfg.dir, kcfg.top_k, kcfg.max_notes, kcfg.staleness_days) if kcfg else None
@@ -254,6 +334,40 @@ class Outfall:
         self._global_listeners.add(listener)
         return lambda: self._global_listeners.discard(listener)
 
+    def _emit_event(self, ev: RouterEvent) -> None:
+        """Record for replay, then fan out.
+
+        The loop is single-threaded, so a listener that reads `event_seq`
+        synchronously observes exactly the sequence number of the event it was
+        just handed — that is how `/api/events` labels its frames.
+        """
+        self._event_seq += 1
+        self._event_history.append((self._event_seq, ev))
+        for listener in self._global_listeners:
+            listener(ev)
+
+    @property
+    def event_seq(self) -> int:
+        """Sequence number of the most recently emitted event."""
+        return self._event_seq
+
+    def events_since(self, seq: int) -> list[tuple[int, RouterEvent]]:
+        """Replay buffer: every buffered event after `seq`, oldest first."""
+        return [(s, ev) for s, ev in self._event_history if s > seq]
+
+    def _note_request(self, entry: RequestLogEntry) -> None:
+        """Record a request; rotate the JSONL every so often.
+
+        `rotate()` reads the file to count entries, so it is scheduled rather
+        than awaited inline — rotation is housekeeping and must not add
+        latency to the request path.
+        """
+        self.request_log.record(entry)
+        self._log_writes += 1
+        if self._log_writes % REQUEST_LOG_ROTATE_EVERY == 0:
+            with contextlib.suppress(RuntimeError):
+                asyncio.create_task(self.request_log.rotate())
+
     async def apply_config(self, patch: dict) -> None:
         self.config.update(patch)
         if "privacy" in patch:
@@ -299,6 +413,15 @@ class Outfall:
                     LoadOptions(n_ctx=ls.n_ctx, n_gpu_layers=ls.n_gpu_layers),
                 )
                 return provider
+            if ls.provider == "completions":
+                # A host that is only a completion engine: outfall renders the
+                # prompt (contracts/worker_protocol.py) and parses the reply, so
+                # the model sees exactly the bytes it was trained on.
+                host = CompletionHostProvider(
+                    ls.base_url or "", ls.model_path, api_key=ls.api_key or None
+                )
+                await host.load(ls.model_path, LoadOptions(n_ctx=ls.n_ctx))
+                return host
             if ls.provider == "openai":
                 remote = OpenAICompatProvider(
                     OpenAICompatConfig(
@@ -343,8 +466,7 @@ class Outfall:
         def track(ev: RouterEvent) -> None:
             events.append(ev)
             emit(ev)
-            for listener in self._global_listeners:
-                listener(ev)
+            self._emit_event(ev)
 
         track(create_event("text", {"text": f"You: {message}"}))
 
@@ -383,13 +505,17 @@ class Outfall:
         def track(ev: RouterEvent) -> None:
             events.append(ev)
             emit(ev)
-            for listener in self._global_listeners:
-                listener(ev)
+            self._emit_event(ev)
 
         if self.local is None and not self.remotes.list():
             err = "No local model loaded and no remote providers configured."
             track(create_event("error", {"error": err}))
             return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
+
+        # An agentic turn is relayed, not answered: the calling harness owns the
+        # loop, the system prompt and the tool results. See `_is_agentic`.
+        if self._is_agentic(messages, opts):
+            return await self._relay_agentic(messages, opts, track, events)
 
         client_systems = [m.get("content", "") for m in messages if m.get("role") == "system" and m.get("content")]
         rest = [m for m in messages if m.get("role") in WIRE_ROLES]
@@ -501,7 +627,7 @@ class Outfall:
                 latency_ms=gen.latency_ms,
             )
         )
-        self.request_log.record(
+        self._note_request(
             RequestLogEntry(
                 ts=_utc_now(),
                 kind="worker",
@@ -605,7 +731,14 @@ class Outfall:
         if on_token:
             for chunk in _chunk_text(clean):
                 on_token(chunk)
-        return ChatResult(text=clean, events=events, cost_tracker=self.cost_tracker)
+        return ChatResult(
+            text=clean,
+            events=events,
+            cost_tracker=self.cost_tracker,
+            # The worker has a cap of its own; if it was reached, the answer is
+            # cut short and the client is told so rather than told "stop".
+            finish_reason=gen.finish_reason,
+        )
 
     # ------------------------------------------------------------------
     # Alone: no external model exists
@@ -637,6 +770,392 @@ class Outfall:
         track(create_event("fallback", {"from": "worker", "to": "none",
                                         "reason": "no remote provider configured"}))
         return ChatResult(text=SOLO_FALLBACK, events=events, cost_tracker=self.cost_tracker)
+
+    # ------------------------------------------------------------------
+    # Agentic relay — the harness owns the loop
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_agentic(messages: list[ChatMessage], opts: ChatMessagesOptions) -> bool:
+        """Is this turn an agentic one, owned by the calling harness?
+
+        A harness that runs the loop sends tool definitions, tool results, or
+        both. The router is then a conduit: the caller's system prompt is its
+        contract with the model and its message history is the state — neither
+        is ours to rewrite, and nothing here executes a tool. Relay is the
+        whole behaviour.
+        """
+        if opts.tools:
+            return True
+        return any(m.get("role") == "tool" or m.get("tool_calls") for m in messages)
+
+    async def _relay_agentic(
+        self,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+    ) -> ChatResult:
+        task = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                content = m.get("content")
+                task = content if isinstance(content, str) else ""
+                break
+
+        target = opts.target or {}
+        if target.get("mode") == "worker-only" and self.local:
+            return await self._relay_local(messages, opts, track, events)
+
+        chain = self._build_chain(task, opts.target)
+        if not chain:
+            # No remote to relay to, or the caller forced the worker: the
+            # harness's loop runs against the local model. This is the
+            # solo configuration, not a failure.
+            return await self._relay_local(messages, opts, track, events)
+        return await self._relay_remote(messages, opts, chain, track, events)
+
+    async def _relay_local(
+        self,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+    ) -> ChatResult:
+        """One local-model turn inside a harness-owned loop.
+
+        Unlike `_run_worker` there is no worker prompt and no DELEGATE/ASK
+        parsing: the harness's messages go to the model as written, tools
+        included, and whatever comes back — text, tool calls, both — is relayed
+        to the caller. Nothing crosses the machine, so the privacy gate does
+        not run here; it gates outbound remote calls and nothing else.
+        """
+        if not self.local:
+            msg = "No local model loaded."
+            track(create_event("error", {"error": msg}))
+            return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
+
+        # Refuse to be truncated. A runtime that cannot hold the prompt drops
+        # part of it silently, and the model then answers from a damaged context
+        # — tools half-rendered, history with a hole in it. That is the
+        # `num_ctx` failure class, so it is an error with the numbers in it
+        # rather than something the harness discovers as a weird answer.
+        stats = self.local.stats()
+        context_max = stats.context_max if stats.context_max > 0 else self.config.local.n_ctx
+        needed = _estimate_prompt_tokens(messages, opts.tools)
+        if needed + MIN_OUTPUT_TOKENS > context_max:
+            tool_note = f" + {len(opts.tools)} tool definition(s)" if opts.tools else ""
+            msg = (
+                f"Worker context is {context_max} tokens; this turn needs about "
+                f"{needed}{tool_note} of prompt and leaves no room to answer. "
+                "Nothing was sent — the runtime would truncate the prompt and the "
+                "model would answer from a damaged context. Narrow the tool set, "
+                "raise local.nCtx, or route this turn to a remote."
+            )
+            track(
+                create_event(
+                    "error", {"error": msg, "contextTokens": context_max, "neededTokens": needed}
+                )
+            )
+            return ChatResult(
+                text=msg, events=events, cost_tracker=self.cost_tracker, status=400
+            )
+        # An output request larger than the room left is capped rather than
+        # passed on: a runtime asked for more output than its window holds
+        # degrades in ways the caller cannot see. The cap is reported back
+        # through `finish_reason: length` when it is actually reached.
+        max_tokens = min(opts.max_tokens or MAX_WORKER_TOKENS, max(1, context_max - needed))
+        try:
+            gen = await self.local.generate(
+                messages,
+                GenerateOptions(
+                    max_tokens=max_tokens,
+                    temperature=opts.temperature if opts.temperature is not None else 0.1,
+                    tools=opts.tools or None,
+                    # Tokens flow as they are generated when the caller is
+                    # streaming; a provider that cannot stream simply ignores it
+                    # and the gateway emits the whole answer at the end.
+                    on_token=opts.on_token,
+                ),
+            )
+        except Exception as err:
+            detail = str(err) or type(err).__name__
+            msg = f"Worker error: {detail}"
+            track(create_event("error", {"error": msg}))
+            return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
+        self.cost_tracker.record(
+            CallRecord(
+                timestamp=_utc_now(),
+                tier="worker",
+                model=self.local.model_id,
+                tokens_in=gen.tokens_in,
+                tokens_out=gen.tokens_out,
+                cost=0,
+                latency_ms=gen.latency_ms,
+            )
+        )
+        self._note_request(
+            RequestLogEntry(
+                ts=_utc_now(),
+                kind="worker",
+                model=self.local.model_id,
+                tokens_in=gen.tokens_in,
+                tokens_out=gen.tokens_out,
+                cost=0,
+                latency_ms=gen.latency_ms,
+                ok=True,
+            )
+        )
+        track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
+        if gen.text:
+            # The provider streamed to `on_token` when it could; whatever it did
+            # not emit is written by the caller from `result.text`.
+            track(create_event("text", {"text": f"Worker: {gen.text}"}))
+        return ChatResult(
+            text=gen.text,
+            tool_calls=gen.tool_calls or None,
+            events=events,
+            cost_tracker=self.cost_tracker,
+            finish_reason=gen.finish_reason,
+        )
+
+    async def _relay_remote(
+        self,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+        chain: list[ChainEntry],
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+    ) -> ChatResult:
+        """Relay a harness conversation to a remote model, behind the gate.
+
+        Unlike `_delegate` there is no brief: the conversation IS the request,
+        because the harness — not the worker — is driving. That is a weaker
+        privacy topology and the gate is honest about it: it generalises and
+        redacts the whole conversation deterministically, including tool-call
+        arguments and tool results, and blocks when something critical survives.
+        """
+        task_id = str(uuid.uuid4())
+        vault = PlaceholderVault()
+        sanitized_by_provider: dict[str, dict] = {}
+        prev: ChainEntry | None = None
+        won: ChainEntry | None = None
+        attempted: list[str] = []
+        skipped_quotas: list[str] = []
+        skipped_budgets: list[str] = []
+        spent_dollars = 0.0
+        res: ProviderCallResult | None = None
+
+        for target in chain:
+            quota = self.quota.state(target.provider)
+            if quota and quota.exhausted:
+                skipped_quotas.append(f"{target.provider}/{target.model} ({quota.percent_used}%)")
+                track(
+                    create_event(
+                        "quota_skip",
+                        {**quota.to_dict(), "provider": target.provider, "model": target.model},
+                    )
+                )
+                continue
+            if not self.remotes.get(target.provider):
+                continue
+
+            target_max_cost = (
+                target.max_cost if target.max_cost is not None else self.config.delegation.defaults.max_cost
+            )
+            budget = budget_for(
+                max_cost=target_max_cost,
+                pricing=pricing_for(self.config, target.provider),
+                est_input_tokens=estimate_tokens(sum(len(m.get("content", "")) for m in messages)),
+            )
+            if budget is None or (budget.dollars is not None and spent_dollars >= budget.dollars):
+                skipped_budgets.append(f"{target.provider}/{target.model}")
+                track(
+                    create_event(
+                        "budget_skip",
+                        {
+                            "provider": target.provider,
+                            "model": target.model,
+                            "maxCost": target_max_cost,
+                            "spent": round(spent_dollars, 6),
+                        },
+                    )
+                )
+                continue
+
+            if prev:
+                track(
+                    create_event(
+                        "fallback",
+                        {
+                            "from": f"{prev.provider}/{prev.model}",
+                            "to": f"{target.provider}/{target.model}",
+                            "reason": "previous delegation target failed",
+                            "attempted": list(attempted),
+                        },
+                    )
+                )
+            attempted.append(f"{target.provider}/{target.model}")
+
+            outbound: list[ChatMessage] = messages
+            sanitized_hits: list[dict] = []
+            sanitized_generalised: dict[str, int] = {}
+            sanitized_outcome: str | None = None
+            if self.sanitizer:
+                cached = sanitized_by_provider.get(target.provider)
+                if cached:
+                    outbound = cached["messages"]
+                    sanitized_hits = cached["hits"]
+                    sanitized_generalised = cached["generalised"]
+                else:
+                    sres = await self.sanitizer.sanitize(
+                        messages,
+                        SanitizeRequest(
+                            task_id=task_id,
+                            target_provider=target.provider,
+                            target_model=target.model,
+                        ),
+                        vault=vault,
+                    )
+                    if sres.outcome == "blocked":
+                        msg = "Delegation blocked: critical information could not be sanitized."
+                        track(create_event("error", {"error": msg, "hits": [h.__dict__ for h in sres.hits]}))
+                        return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
+                    outbound = sres.messages
+                    sanitized_hits = [
+                        {"label": h.label, "severity": h.severity, "count": len(h.matches)} for h in sres.hits
+                    ]
+                    sanitized_generalised = dict(sres.generalised)
+                    sanitized_by_provider[target.provider] = {
+                        "messages": outbound,
+                        "hits": sanitized_hits,
+                        "generalised": sanitized_generalised,
+                    }
+                    sanitized_outcome = sres.outcome
+                if sanitized_outcome or not cached:
+                    track(
+                        create_event(
+                            "privacy_sanitized",
+                            {
+                                "outcome": sanitized_outcome or "clean",
+                                "hits": sanitized_hits,
+                                "generalised": sanitized_generalised,
+                                "taskId": task_id,
+                            },
+                        )
+                    )
+
+            track(
+                create_event(
+                    "delegation_sent",
+                    {
+                        "provider": target.provider,
+                        "model": target.model,
+                        "contextSize": len(messages),
+                        "attempted": list(attempted),
+                        "agentic": True,
+                    },
+                )
+            )
+
+            tap = RehydratingTap(vault, opts.on_token) if opts.on_token is not None else None
+            try:
+                timeout_sec = self.config.delegation.defaults.timeout_sec or 120
+                async with asyncio.timeout(timeout_sec):
+                    res = await self.remotes.call(
+                        target.provider,
+                        target.model,
+                        outbound,
+                        ProviderCallOptions(
+                            max_tokens=budget.cap_with(opts.max_tokens),
+                            temperature=opts.temperature,
+                            stream=opts.on_token is not None,
+                            on_token=tap.push if tap is not None else None,
+                            tools=opts.tools or None,
+                            tool_choice=opts.tool_choice,
+                        ),
+                    )
+            except Exception:
+                if tap is not None:
+                    tap.flush()
+                prev = target
+                continue
+            if tap is not None:
+                tap.flush()
+            won = target
+            self.quota.record(target.provider, res.tokens_in + res.tokens_out)
+            break
+
+        if res is None:
+            notes = ""
+            if skipped_quotas:
+                notes += f" (quota-exhausted: {', '.join(skipped_quotas)})"
+            if skipped_budgets:
+                notes += f" (budget-exhausted: {', '.join(skipped_budgets)})"
+            plural = "" if len(attempted) == 1 else "s"
+            err = (
+                f"Delegation failed on all {len(attempted) or 'available'} target{plural}: "
+                f"{', '.join(attempted) or 'none'}{notes}."
+            )
+            track(create_event("error", {"error": err}))
+            return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
+
+        track(
+            create_event(
+                "delegation_result",
+                {
+                    "taskId": task_id,
+                    "success": True,
+                    "summary": res.content[:120],
+                    "model": res.model,
+                    "cost": res.cost,
+                    "tokensIn": res.tokens_in,
+                    "tokensOut": res.tokens_out,
+                },
+            )
+        )
+        self.cost_tracker.record(
+            CallRecord(
+                timestamp=_utc_now(),
+                tier="remote",
+                provider=won.provider if won else None,
+                model=won.model if won else None,
+                tokens_in=res.tokens_in,
+                tokens_out=res.tokens_out,
+                cost=res.cost,
+                latency_ms=res.latency_ms or 0,
+            )
+        )
+        self._note_request(
+            RequestLogEntry(
+                ts=_utc_now(),
+                kind="remote",
+                provider=won.provider if won else None,
+                model=won.model if won else None,
+                tokens_in=res.tokens_in,
+                tokens_out=res.tokens_out,
+                cost=res.cost,
+                latency_ms=res.latency_ms or 0,
+                ok=True,
+            )
+        )
+        track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
+
+        # Placeholders went out; originals come back for everything the
+        # harness will act on — the text AND the tool-call arguments, because
+        # the harness executes those locally and a placeholder would be
+        # executed as a literal.
+        text = vault.rehydrate(res.content)
+        tool_calls = _rehydrate_tool_calls(vault, res.tool_calls)
+        display = text[:300] + "..." if len(text) > 300 else text
+        if display:
+            track(create_event("text", {"text": f"Remote: {display}"}))
+        return ChatResult(
+            text=text,
+            tool_calls=tool_calls or None,
+            events=events,
+            cost_tracker=self.cost_tracker,
+        )
 
     # ------------------------------------------------------------------
     # Delegation
@@ -685,6 +1204,12 @@ class Outfall:
         won: ChainEntry | None = None
         attempted: list[str] = []
         skipped_quotas: list[str] = []
+        skipped_budgets: list[str] = []
+        spent_dollars = 0.0
+        # Reversible placeholders for this request: the gate registers what it
+        # generalised, and the remote's answer is rehydrated before it reaches
+        # the client. Request-scoped, never serialised — see privacy/vault.py.
+        vault = PlaceholderVault()
 
         for target in chain:
             quota = self.quota.state(target.provider)
@@ -698,6 +1223,35 @@ class Outfall:
                 )
                 continue
             if not self.remotes.get(target.provider):
+                continue
+
+            # Budget. `maxCost` is an enforced bound now (core/policy.py), not
+            # prose in the prompt: with pricing configured it becomes a hard
+            # output-token cap, and a target whose input alone already spends
+            # the budget is skipped before anything leaves. Failures also spend
+            # — `spent_dollars` accumulates them, so a fallback chain cannot
+            # burn ten budgets by failing ten times.
+            target_max_cost = (
+                target.max_cost if target.max_cost is not None else self.config.delegation.defaults.max_cost
+            )
+            budget = budget_for(
+                max_cost=target_max_cost,
+                pricing=pricing_for(self.config, target.provider),
+                est_input_tokens=estimate_tokens(sum(len(m.get("content", "")) for m in context_messages)),
+            )
+            if budget is None or (budget.dollars is not None and spent_dollars >= budget.dollars):
+                skipped_budgets.append(f"{target.provider}/{target.model}")
+                track(
+                    create_event(
+                        "budget_skip",
+                        {
+                            "provider": target.provider,
+                            "model": target.model,
+                            "maxCost": target_max_cost,
+                            "spent": round(spent_dollars, 6),
+                        },
+                    )
+                )
                 continue
 
             if prev:
@@ -716,12 +1270,18 @@ class Outfall:
 
             outbound: list[ChatMessage] = context_messages
             sanitized_hits: list[dict] = []
+            sanitized_generalised: dict[str, int] = {}
             sanitized_outcome: str | None = None
-            if self.sanitizer and not (self.config.legacy_delegation or False):
+            # The gate is unconditional while privacy is enabled.
+            # `legacyDelegation` used to reach this line and skip the whole gate;
+            # it no longer does — see core/policy.py. A config that still carries
+            # the flag gets a warning in /api/status, not a silent bypass.
+            if self.sanitizer:
                 cached = sanitized_by_provider.get(target.provider)
                 if cached:
                     outbound = cached["messages"]
                     sanitized_hits = cached["hits"]
+                    sanitized_generalised = cached["generalised"]
                 else:
                     sres = await self.sanitizer.sanitize(
                         context_messages,
@@ -730,6 +1290,7 @@ class Outfall:
                             target_provider=target.provider,
                             target_model=target.model,
                         ),
+                        vault=vault,
                     )
                     if sres.outcome == "blocked":
                         msg = "Delegation blocked: critical information could not be sanitized."
@@ -739,7 +1300,12 @@ class Outfall:
                     sanitized_hits = [
                         {"label": h.label, "severity": h.severity, "count": len(h.matches)} for h in sres.hits
                     ]
-                    sanitized_by_provider[target.provider] = {"messages": outbound, "hits": sanitized_hits}
+                    sanitized_generalised = dict(sres.generalised)
+                    sanitized_by_provider[target.provider] = {
+                        "messages": outbound,
+                        "hits": sanitized_hits,
+                        "generalised": sanitized_generalised,
+                    }
                     sanitized_outcome = sres.outcome
                 if sanitized_outcome or not cached:
                     track(
@@ -748,6 +1314,11 @@ class Outfall:
                             {
                                 "outcome": sanitized_outcome or "clean",
                                 "hits": sanitized_hits,
+                                # What the *generalisation* stage removed (paths,
+                                # hosts, repo names, emails). Without this the event
+                                # said "generalised" with an empty hits list, and
+                                # the dashboard had nothing to show for it.
+                                "generalised": sanitized_generalised,
                                 "taskId": task_id,
                             },
                         )
@@ -781,11 +1352,9 @@ class Outfall:
                 allowedTools=[],
                 constraints=TaskConstraints(
                     maxIterations=target.max_iterations or self.config.delegation.defaults.max_iterations,
-                    maxCost=target.max_cost
-                    if target.max_cost is not None
-                    else self.config.delegation.defaults.max_cost,
+                    maxCost=target_max_cost,
                     timeoutSec=self.config.delegation.defaults.timeout_sec,
-                    maxOutputTokens=max_tokens or 4096,
+                    maxOutputTokens=budget.cap_with(max_tokens),
                 ),
                 responseFormat=ResponseFormat(
                     requiredSections=["analysis", "changes"],
@@ -794,20 +1363,38 @@ class Outfall:
                 ),
             )
 
-            res = await self._call_remote(target.provider, target.model, delegation, on_token, temperature, max_tokens)
+            # Stream through the vault so a placeholder split across chunks is
+            # never emitted raw and never shown as `[email]` to the client
+            # either — the tap rehydrates before the sink sees it.
+            tap = RehydratingTap(vault, on_token) if on_token is not None else None
+            res = await self._call_remote(
+                target.provider,
+                target.model,
+                delegation,
+                tap.push if tap is not None else None,
+                temperature,
+                budget.cap_with(max_tokens),
+            )
+            if tap is not None:
+                tap.flush()
             if res.success:
                 result = res
                 won = target
                 self.quota.record(target.provider, res.tokens_in + res.tokens_out)
                 break
+            spent_dollars += res.cost
             prev = target
 
         if not result:
-            quota_note = f" (quota-exhausted: {', '.join(skipped_quotas)})" if skipped_quotas else ""
+            notes = ""
+            if skipped_quotas:
+                notes += f" (quota-exhausted: {', '.join(skipped_quotas)})"
+            if skipped_budgets:
+                notes += f" (budget-exhausted: {', '.join(skipped_budgets)})"
             plural = "" if len(attempted) == 1 else "s"
             err = (
                 f"Delegation failed on all {len(attempted) or 'available'} target{plural}: "
-                f"{', '.join(attempted) or 'none'}{quota_note}."
+                f"{', '.join(attempted) or 'none'}{notes}."
             )
             track(create_event("error", {"error": err}))
             return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
@@ -826,7 +1413,7 @@ class Outfall:
                 latency_ms=result.latency_ms or 0,
             )
         )
-        self.request_log.record(
+        self._note_request(
             RequestLogEntry(
                 ts=_utc_now(),
                 kind="remote",
@@ -841,7 +1428,10 @@ class Outfall:
         )
         track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
 
-        text = result.details or result.summary
+        # The remote only ever saw placeholders; put the originals back before
+        # the client sees the answer. The `delegation_result` event above keeps
+        # the boundary view on purpose — what actually crossed.
+        text = vault.rehydrate(result.details or result.summary)
         display = text[:300] + "..." if len(text) > 300 else text
         track(create_event("text", {"text": f"Remote: {display}"}))
         return ChatResult(text=text, events=events, cost_tracker=self.cost_tracker)
@@ -1071,10 +1661,17 @@ class Outfall:
         # 3. canonical envelope + privacy gate
         env = canonical_envelope({"goal": goal, "tools": tools, "attempt": None, "errorClass": None})
         task_id = str(uuid.uuid4())
-        if self.sanitizer and not (self.config.legacy_delegation or False):
+        # Same reversible placeholders as the delegation path: the teacher only
+        # sees the generalised envelope, and its instruction is rehydrated
+        # before the worker (local) reads it.
+        vault = PlaceholderVault()
+        # The gate is unconditional while privacy is enabled — teaching is as
+        # outbound as delegating. `legacyDelegation` no longer skips it (policy.py).
+        if self.sanitizer:
             sres = await self.sanitizer.sanitize(
                 [{"role": "user", "content": env}],
                 SanitizeRequest(task_id=task_id, target_provider="teacher", target_model="ask"),
+                vault=vault,
             )
             if sres.outcome == "blocked":
                 self._ask_stats["rejected"] += 1
@@ -1166,7 +1763,7 @@ class Outfall:
             if not res.content.strip():
                 prev = target
                 continue
-            aid = res.content.strip()
+            aid = vault.rehydrate(res.content.strip())
 
             self.cost_tracker.record(
                 CallRecord(
@@ -1180,7 +1777,7 @@ class Outfall:
                     latency_ms=res.latency_ms or 0,
                 )
             )
-            self.request_log.record(
+            self._note_request(
                 RequestLogEntry(
                     ts=_utc_now(),
                     kind="remote",

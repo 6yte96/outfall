@@ -40,6 +40,10 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .vault import PlaceholderVault
 
 # ---------------------------------------------------------------------------
 # Rules
@@ -274,18 +278,46 @@ class GeneralisationResult:
         return ", ".join(f"{n} {k}" for k, n in sorted(self.removed.items()))
 
 
-def generalise(text: str) -> GeneralisationResult:
-    """Generalise `text` and report exactly what was removed."""
+def _sub_rule(
+    pattern: re.Pattern[str],
+    placeholder: str,
+    text: str,
+    vault: PlaceholderVault | None,
+) -> tuple[str, int]:
+    """Apply one rule; register each replacement in the vault when given.
+
+    The vault is what lets the answer side restore the original values — see
+    `privacy/vault.py`. Without it this is a plain `subn`, so callers that do
+    not want a reversible rewrite (the marketing-site tripwire, tests pinning
+    exact output) behave exactly as before.
+    """
+    if vault is None:
+        return pattern.subn(placeholder, text)
+
+    def _replace(m: re.Match[str]) -> str:
+        vault.register(placeholder, m.group(0))
+        return placeholder
+
+    return pattern.subn(_replace, text)
+
+
+def generalise(text: str, vault: PlaceholderVault | None = None) -> GeneralisationResult:
+    """Generalise `text` and report exactly what was removed.
+
+    With `vault`, every replacement is also recorded so the remote's answer can
+    be rehydrated before it reaches the client (`vault.rehydrate`). The vault
+    never leaves this process and is not part of the audit trail.
+    """
     out = text
     removed: dict[str, int] = {}
     for name, pattern, placeholder in _PLACEHOLDER_RULES:
-        out, n = pattern.subn(placeholder, out)
+        out, n = _sub_rule(pattern, placeholder, out, vault)
         if n:
             removed[name] = n
-    out, n = _VCS_RE.subn("[commit]", out)
+    out, n = _sub_rule(_VCS_RE, "[commit]", out, vault)
     if n:
         removed["commit"] = n
-    out, n = _ISSUE_RE.subn("[ref]", out)
+    out, n = _sub_rule(_ISSUE_RE, "[ref]", out, vault)
     if n:
         removed["ref"] = n
     before = out

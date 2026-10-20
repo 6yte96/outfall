@@ -16,7 +16,14 @@ import httpx
 import pytest
 
 from outfall.core.router import Outfall, RouterDeps
-from outfall.gateway.gateway import PUBLIC_PATHS, LlmGateway
+from outfall.gateway.gateway import (
+    PUBLIC_LANDING,
+    PUBLIC_PATHS,
+    SCOPE_LLM,
+    SCOPE_READ,
+    ApiKey,
+    LlmGateway,
+)
 
 from .helpers import FakeLocal
 
@@ -31,9 +38,9 @@ def _cfg_path(tmp_path) -> str:
     return p
 
 
-async def _start(tmp_path, *, token: str | None = TOKEN):
+async def _start(tmp_path, *, token: str | None = TOKEN, api_keys: list | None = None):
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
-    gw = LlmGateway(router, port=0, auth_token=token)
+    gw = LlmGateway(router, port=0, auth_token=token, api_keys=api_keys)
     await gw.start()
     return gw, router, gw.url
 
@@ -79,7 +86,10 @@ async def test_every_registered_route_is_either_public_or_gated(tmp_path) -> Non
                 else:
                     res = await client.request(method, url, json={})
 
-                is_public = any(path == p or path.startswith(p) for p in PUBLIC_PATHS)
+                is_public = (
+                    (path in PUBLIC_LANDING and method in ("GET", "HEAD"))
+                    or any(path == p or path.startswith(p) for p in PUBLIC_PATHS)
+                )
                 if is_public:
                     assert res.status_code != 401, f"{path} is public but returned 401"
                 else:
@@ -98,9 +108,10 @@ async def test_no_route_handler_contains_its_own_guard(tmp_path) -> None:
     try:
         src = Path(LlmGateway._build_app.__code__.co_filename)
         text = src.read_text(encoding="utf-8")
-        # Exactly one call site: the middleware. Any more means a handler still
-        # carries a hand-copied guard.
-        assert text.count("self.authorized(request)") == 1
+        # Exactly one call site for the auth decision: the middleware. Handlers
+        # may call `authorized` for the LLM-route double-check, but the single
+        # resolution of "who is this and what may they do" happens in one place.
+        assert text.count("scopes = self.scopes_for(request)") == 1
     finally:
         await gw.close()
         await router.stop()
@@ -188,6 +199,68 @@ async def test_anthropic_client_gets_anthropic_shaped_401(tmp_path) -> None:
             assert res.status_code == 401
             assert res.json()["type"] == "error"
             assert res.json()["error"]["type"] == "authentication_error"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# Scopes — one token used to authorise everything
+# ---------------------------------------------------------------------------
+
+
+async def test_llm_key_cannot_reach_the_control_plane(tmp_path) -> None:
+    """The key you paste into third-party code must not be able to edit config.
+
+    `--llm-key` grants the /v1 surface (chat + models) and nothing else. The
+    dashboard's /api/* plane — config, provider keys, runners, quit — answers
+    403 for it: valid token, out-of-scope request.
+    """
+    gw, router, base = await _start(tmp_path, api_keys=[ApiKey("llm-only", frozenset({SCOPE_LLM}))])
+    try:
+        async with httpx.AsyncClient() as client:
+            llm = {"Authorization": "Bearer llm-only"}
+            assert (await client.get(f"{base}/v1/models", headers=llm)).status_code == 200
+            assert (await client.get(f"{base}/api/status", headers=llm)).status_code == 403
+            assert (await client.post(f"{base}/api/config", headers=llm, json={})).status_code == 403
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_read_key_reads_but_cannot_mutate_or_chat(tmp_path) -> None:
+    gw, router, base = await _start(tmp_path, api_keys=[ApiKey("reader", frozenset({SCOPE_READ}))])
+    try:
+        async with httpx.AsyncClient() as client:
+            ro = {"Authorization": "Bearer reader"}
+            assert (await client.get(f"{base}/api/status", headers=ro)).status_code == 200
+            assert (await client.post(f"{base}/api/config", headers=ro, json={})).status_code == 403
+            assert (await client.get(f"{base}/v1/models", headers=ro)).status_code == 403
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_full_key_still_covers_everything(tmp_path) -> None:
+    """Back-compat: `--api-key` is a full-scope key, and the scoped one is additive."""
+    gw, router, base = await _start(tmp_path, api_keys=[ApiKey("llm-only", frozenset({SCOPE_LLM}))])
+    try:
+        async with httpx.AsyncClient() as client:
+            assert (await client.get(f"{base}/api/status", headers=AUTH)).status_code == 200
+            assert (await client.get(f"{base}/v1/models", headers=AUTH)).status_code == 200
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_scope_denial_answers_in_the_callers_dialect(tmp_path) -> None:
+    gw, router, base = await _start(tmp_path, api_keys=[ApiKey("llm-only", frozenset({SCOPE_LLM}))])
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.get(f"{base}/api/status", headers={"x-api-key": "llm-only"})
+            assert res.status_code == 403
+            assert res.json()["type"] == "error"
+            assert res.json()["error"]["type"] == "permission_error"
     finally:
         await gw.close()
         await router.stop()

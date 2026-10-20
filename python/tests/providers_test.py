@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -10,7 +12,11 @@ from outfall.contracts import ProviderConfig
 from outfall.providers.registry import RemoteProviderRegistry
 from outfall.providers.remote.anthropic import ANTHROPIC_BASE
 from outfall.providers.remote.base import ProviderCallOptions
-from outfall.providers.remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
+from outfall.providers.remote.openai_compat import (
+    CONNECT_TIMEOUT_SEC,
+    OpenAICompatConfig,
+    OpenAICompatProvider,
+)
 
 OPENAI_BASE = "https://api.openai.com/v1"
 
@@ -75,6 +81,104 @@ async def test_openai_stream() -> None:
     assert result.tokens_in == 7
     assert result.tokens_out == 2
     assert result.model == "m"
+
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "bash",
+            "description": "Run a shell command",
+            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+        },
+    }
+]
+
+
+def _tool_chunk(delta: dict) -> str:
+    return json.dumps({"id": "1", "model": "m", "choices": [{"delta": delta}]})
+
+
+OPENAI_TOOL_STREAM = _sse(
+    _tool_chunk(
+        {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "bash", "arguments": ""}}]}
+    ),
+    _tool_chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"command"'}}]}),
+    _tool_chunk({"tool_calls": [{"index": 0, "function": {"arguments": ': "ls"}'}}]}),
+    '{"id":"1","model":"m","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}',
+)
+
+
+@respx.mock
+async def test_openai_forwards_tools_and_returns_calls() -> None:
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "gpt-4o",
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_9",
+                                    "type": "function",
+                                    "function": {"name": "bash", "arguments": '{"command": "ls"}'},
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+    )
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k"))
+    try:
+        result = await p.call(
+            "gpt-4o",
+            [{"role": "user", "content": "list files"}],
+            ProviderCallOptions(tools=TOOLS, tool_choice="auto", max_tokens=100),
+        )
+    finally:
+        await p.aclose()
+    body = json.loads(route.calls.last.request.content)
+    assert body["tools"] == TOOLS
+    assert body["tool_choice"] == "auto"
+    assert result.content == ""
+    assert result.tool_calls == [
+        {
+            "id": "call_9",
+            "type": "function",
+            "function": {"name": "bash", "arguments": '{"command": "ls"}'},
+        }
+    ]
+
+
+@respx.mock
+async def test_openai_streams_tool_call_fragments_into_one_call() -> None:
+    """Streamed fragments reassemble into one complete call; nothing executes."""
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(200, text=OPENAI_TOOL_STREAM)
+    )
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k"))
+    try:
+        result = await p.call(
+            "m", [{"role": "user", "content": "list files"}], ProviderCallOptions(stream=True, tools=TOOLS)
+        )
+    finally:
+        await p.aclose()
+    assert route.called
+    assert result.content == ""
+    assert result.tool_calls == [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "bash", "arguments": '{"command": "ls"}'},
+        }
+    ]
 
 
 @respx.mock
@@ -223,3 +327,27 @@ async def test_registry_build_anthropic() -> None:
         await reg.call("claude", "claude-3", [{"role": "user", "content": "hi"}])
     finally:
         await reg.aclose()
+
+
+async def test_openai_compat_read_timeout_is_not_the_httpx_default() -> None:
+    """A worker hosted off-box must not be killed by httpx's 5s default.
+
+    This provider backs both remote providers and the remote-worker path
+    (`local.provider: "openai"`). A codespace-hosted or slow-CPU worker can
+    spend a minute on one turn, and a ReadTimeout there is indistinguishable
+    from the worker being down — the 500 it produces says nothing about cause.
+    """
+    p = OpenAICompatProvider(OpenAICompatConfig(name="slow-worker", api_key="k", base_url="http://127.0.0.1:9/v1"))
+    try:
+        assert p._client.timeout.read is None
+        assert p._client.timeout.connect == CONNECT_TIMEOUT_SEC
+    finally:
+        await p.aclose()
+
+
+async def test_openai_compat_read_timeout_is_configurable() -> None:
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k", timeout_sec=42.0))
+    try:
+        assert p._client.timeout.read == 42.0
+    finally:
+        await p.aclose()

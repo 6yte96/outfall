@@ -93,7 +93,7 @@ user request
 ```bash
 cd python
 uv sync                      # or: pip install -e ".[dev]"
-uv run pytest                # 349 tests, no network needed
+uv run pytest                # 418 tests, no network needed
 ```
 
 Copy `outfall.config.example.json` to `outfall.config.json` and fill in
@@ -106,7 +106,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 349 tests
+uv run pytest            # 522 tests
 uv run ruff check src tests
 uv run mypy src          # strict
 ```
@@ -118,6 +118,14 @@ served directly by the gateway. Edit it in place and reload the browser.
 Dependencies are kept minimal: `fastapi` + `uvicorn` + `httpx` + `pydantic` +
 `typer` + `anyio`. Ollama needs no install at all; `llama.cpp` models are managed
 by the dashboard control plane or `outfall setup`.
+
+## Documentation
+
+Everything lives in [`docs/`](docs/README.md) — that file is the index. The three to start
+with: [`STATUS.md`](docs/STATUS.md) (where the product is now),
+[`FAILURES.md`](docs/FAILURES.md) (what already went wrong on the training path, and the
+rule that now guards it), and [`WORKER-MODES.md`](docs/WORKER-MODES.md) (the product
+picture).
 
 ## Use
 
@@ -150,7 +158,7 @@ asyncio.run(main())
 ```jsonc
 {
   "local": {
-    "provider": "ollama",            // or "node-llama-cpp", or "openai" (hosted worker API)
+    "provider": "ollama",            // or "node-llama-cpp", "completions", "openai" (hosted worker API)
     "modelPath": "qwen2.5:3b",       // ollama model / path to GGUF / hosted model id
     "nCtx": 8192,
     "baseUrl": "http://localhost:11434",
@@ -190,7 +198,7 @@ asyncio.run(main())
     "fallback": [                    // last-resort chain (was a single object)
       { "provider": "glm", "model": "glm-4.7" }
     ],
-    "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }  // maxCost is advisory; the enforced bound is maxOutputTokens
+    "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }  // maxCost → hard output-token cap when provider pricing is set
   },
   "privacy": {
     "enabled": true,
@@ -201,7 +209,7 @@ asyncio.run(main())
     ],
     "auditLogPath": "/var/log/outfall/audit.jsonl"
   },
-  "legacyDelegation": false,         // true = old behavior: send raw conversation, no privacy gate
+  "legacyDelegation": false,         // accepted for compatibility; the gate turns off only with privacy.enabled=false
   "style": {                         // output-token savers (caveman / terse prompt directives)
     "worker": "none",                // "none" | "caveman" | "terse"
     "remote": "none"

@@ -1,0 +1,6 @@
+# Notebook cells run in one shared namespace, top to bottom. Linted as
+# standalone modules they report undefined names (worker_train, plan, scores)
+# that are undefined only if the cells are reordered -- which a notebook never
+# does. build.py assembles them into the .ipynb; the logic under test lives in
+# python/src, which is linted normally.
+extend-exclude = ["cell_*.py", "*.ipynb"]

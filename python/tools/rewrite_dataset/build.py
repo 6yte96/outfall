@@ -25,6 +25,12 @@ Example shapes
 The invariants are encoded in `required`, not just in the label: an example is
 emitted only if the generalised delegate line actually satisfies them. That keeps
 training data honest without a model in the loop to judge it.
+
+The four **tool** kinds (`tool_call`, `tool_result`, `no_tool_needed`,
+`tool_absent` — see `tool_seeds.py`) are the same idea one layer down: the row
+carries the bytes `render_worker_prompt` produces, so the model is trained on
+exactly what the host will send it, and the target is exactly the move the
+runtime's parser reads back.
 """
 
 from __future__ import annotations
@@ -35,10 +41,13 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from outfall.contracts.worker_protocol import render_worker_prompt
 from outfall.core.decision import canonical_envelope, parse_ask
 
 from .autonomy import ACT, ASK, CLARIFY, ActSeed, AskSeed
 from .seeds import ALL, Seed
+from .tool_seeds import ALL as TOOL_SEEDS
+from .tool_seeds import ToolSeed
 
 # ---------------------------------------------------------------------------
 # System prompt — this is the identity being trained
@@ -140,7 +149,7 @@ LOCAL_PUSHBACK: tuple[tuple[str, str], ...] = tuple(
 
 @dataclass
 class Example:
-    messages: list[dict[str, str]]
+    messages: list[dict]
     target: str
     kind: str
     keep: list[str] = field(default_factory=list)
@@ -151,6 +160,15 @@ class Example:
     tags: list[str] = field(default_factory=list)
     split: str = "train"
     seed_key: str = ""
+    # Tools the caller offered, in the OpenAI shape a harness sends. Empty means
+    # the request carried none.
+    tools: list[dict] = field(default_factory=list)
+    # The exact bytes the worker host sends, rendered by the product's own
+    # renderer. Empty for the prompt-era kinds, whose consumers render with the
+    # model's chat template instead.
+    prompt: str = ""
+    # `tool_call` only: the call a correct reply has to make.
+    expect: dict = field(default_factory=dict)
 
 
 def _ok(delegate: str, keep: tuple[str, ...]) -> bool:
@@ -353,6 +371,74 @@ def build_act(seed: ActSeed) -> list[Example]:
     ]
 
 
+def build_tool(seed: ToolSeed) -> list[Example]:
+    """One example per tool-turn seed, rendered by the product's own renderer.
+
+    The row carries the rendered bytes because a completions host is what runs
+    this worker: training on the model's chat template and serving rendered bytes
+    is how the worker once learned to call inside its own wrapper and then not at
+    all. `render_worker_prompt` is imported, not reimplemented, so "what we
+    trained is what we run" is a property of the code.
+
+    The call's arguments are `json.dumps`ed with default separators — the spacing
+    the product's parser accepts and the model was measured producing.
+    """
+    tools = list(seed.tools)
+    messages: list[dict] = []
+    if seed.system:
+        messages.append({"role": "system", "content": seed.system})
+    messages.append({"role": "user", "content": seed.request})
+
+    if seed.kind == "tool_result":
+        assert seed.call is not None, seed.key
+        name, arguments = seed.call
+        messages += [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_0",
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_0", "content": seed.result},
+        ]
+
+    target = seed.target
+    expect: dict = {}
+    required_absent: list[str] = []
+    if seed.kind == "tool_call":
+        assert seed.call is not None, seed.key
+        name, arguments = seed.call
+        target = json.dumps([{"name": name, "arguments": arguments}], ensure_ascii=False)
+        expect = {"name": name, "arguments": arguments}
+        # Any other offered tool is a distractor: calling one is the failure the
+        # six-tool fixture exists to measure.
+        required_absent = [t["function"]["name"] for t in tools if t["function"]["name"] != name]
+    else:
+        assert seed.target, f"{seed.key}: prose kinds need a target"
+        assert seed.keep, f"{seed.key}: prose kinds need required terms"
+
+    return [
+        Example(
+            messages=messages,
+            target=target,
+            kind=seed.kind,
+            keep=list(seed.keep),
+            required_absent=required_absent,
+            tags=list(seed.tags),
+            split=seed.split,
+            seed_key=seed.key,
+            tools=tools,
+            prompt=render_worker_prompt(messages, tools or None),
+            expect=expect,
+        )
+    ]
+
+
 def generate(seed_count_multiplier: int = 1) -> list[Example]:
     rng = random.Random(20240607)
     examples: list[Example] = []
@@ -365,6 +451,9 @@ def generate(seed_count_multiplier: int = 1) -> list[Example]:
     for seed in CLARIFY + ACT:
         for _ in range(max(1, seed_count_multiplier)):
             examples.extend(build_act(seed))
+    for seed in TOOL_SEEDS:
+        for _ in range(max(1, seed_count_multiplier)):
+            examples.extend(build_tool(seed))
     return examples
 
 
@@ -395,7 +484,7 @@ def summarise(examples: list[Example]) -> str:
         "  by behaviour:",
     ]
     for k, v in sorted(by_kind.items()):
-        lines.append(f"    {k:<10} {v}")
+        lines.append(f"    {k:<14} {v}")
     delegate = [e for e in examples if e.kind == "delegate"]
     if delegate:
         avg_keep = sum(len(e.keep) for e in delegate) / len(delegate)
@@ -410,7 +499,17 @@ def summarise(examples: list[Example]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["LOCAL_PUSHBACK", "PUSHBACK", "SYSTEM", "Example", "build", "generate", "summarise", "write_jsonl"]
+__all__ = [
+    "LOCAL_PUSHBACK",
+    "PUSHBACK",
+    "SYSTEM",
+    "Example",
+    "build",
+    "build_tool",
+    "generate",
+    "summarise",
+    "write_jsonl",
+]
 
 
 if __name__ == "__main__":

@@ -294,7 +294,53 @@ the escalation quietly never happens.
 
 ---
 
-## 7. What we are not claiming
+## 7. Where the harness sits — the agentic relay
+
+Modes 1 and 2 describe what the *router* decides. A coding harness (DeepSeek
+Harness, or anything else that speaks OpenAI) is a third party with its own
+claim, and the two have to be stated together or the picture is wrong.
+
+**In an agentic turn the router is not the agent.** The harness owns the loop,
+the session, the system prompt and the tool execution. A request that carries
+`tools` — or tool history — is relayed: the harness's messages go to the model as
+written, the definitions go verbatim, and `tool_calls` come back verbatim with
+`finish_reason: "tool_calls"`. Nothing is executed server-side, and no worker
+prompt is injected, because the harness's prompt is the one the model is
+following. `test_tool_lines_in_worker_text_are_inert` still holds: model text is
+inert here, always.
+
+That means the **authorship invariant does not apply to the relay** — there is no
+worker-authored brief in an agentic turn, and pretending otherwise would be
+worse than saying so. What sits under the relay is the deterministic gate:
+
+| Topology | Who answers | What crosses | The gate |
+|---|---|---|---|
+| Local relay | the worker, with the harness's tools | nothing | **not on the path** — nothing leaves the machine, and pretending to scan adds only latency and false confidence |
+| Remote relay | a configured remote provider | the whole conversation, tool-call arguments included | sanitise → rescan → block; placeholders are rehydrated in the arguments **before** the harness runs them |
+
+The worker's authorship still matters where it always did: the Mode 2 brief on
+the `DELEGATE` path, where the worker writes what leaves. Two mechanisms, one
+rule each — the worker decides what a *delegation* says; the gate is the floor
+when a harness conversation crosses.
+
+**What this changes for the worker's job.** With a harness in front, an agentic
+turn asks the worker to *act*: pick a tool, emit a call, read the result. That is
+a different skill from "answer, or write `DELEGATE`", and it is the skill the
+fine-tune has to teach — tool-call trajectories, not just escalation
+classification. A worker that cannot emit a well-formed call leaves the harness
+with prose where it expected a call.
+
+**What it needs from the install, honestly.** A small worker has a small context,
+and a harness's default tool surface is large — dsh's stock profile mounts 25
+tools, whose schemas alone are ~26 KB. Asking a 4096-token worker to hold that
+gets the prompt truncated by the runtime and an answer written from a
+half-rendered tool set. The router refuses that turn with the numbers instead
+(`HARNESS-INTEGRATION.md` §8), and the fix is one of three: a narrower tool set, a
+larger `local.nCtx`, or a remote.
+
+---
+
+## 8. What we are not claiming
 
 Kept honest deliberately, because this document is the thing most likely to drift
 into a sales pitch:

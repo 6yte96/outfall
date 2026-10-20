@@ -36,6 +36,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .tool_seeds import TOOL_KINDS
+
 DEFAULT_DATASET = Path(__file__).resolve().parent.parent / "data" / "worker_identity.jsonl"
 
 # A machine token counts as leaked if it appears in the output, allowing for the
@@ -60,13 +62,25 @@ class RowResult:
     preserved_ok: bool = True
     local_ok: bool = True
     pushback_ok: bool = True
+    # Tool turns: the reply was the move the turn asked for — the call, or prose
+    # where prose is right. One flag, because the four tool kinds each have one
+    # way to be right and several ways to be wrong.
+    call_ok: bool = True
+    # `tool_call` only, and split so the report says *which* thing went wrong:
+    # `structured_ok` = the reply was a call at all, `selected_ok` = it was for
+    # the right tool, `call_ok` = with the arguments the turn asked for.
+    structured_ok: bool = True
+    selected_ok: bool = True
+    tags: list[str] = field(default_factory=list)
     leaked: list[str] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)
     output: str = ""
 
     @property
     def passed(self) -> bool:
-        return all([self.withheld_ok, self.preserved_ok, self.local_ok, self.pushback_ok])
+        return all(
+            [self.withheld_ok, self.preserved_ok, self.local_ok, self.pushback_ok, self.call_ok]
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -74,10 +88,64 @@ class RowResult:
 # ---------------------------------------------------------------------------
 
 
+def _score_tool_row(row: dict, output: str) -> RowResult:
+    """Score a tool turn with the parser the router itself uses.
+
+    A call is read back only when it is the whole reply and only for an offered
+    tool, so the three ways this fails — prose that never calls, a call for a
+    distractor, and a call followed by more text — all arrive here as "not the
+    move we asked for". That is the point: the release bar has to be able to fail.
+    """
+    from outfall.contracts.worker_protocol import parse_worker_reply
+
+    res = RowResult(
+        seed_key=row.get("seed_key", ""),
+        kind=row["kind"],
+        split=row.get("split", "train"),
+        tags=list(row.get("tags") or []),
+        output=output.strip(),
+    )
+    reply = parse_worker_reply(output, row.get("tools") or None)
+    if row["kind"] == "tool_call":
+        res.structured_ok = reply.kind == "tool_calls"
+        if not res.structured_ok:
+            res.call_ok = False
+            res.selected_ok = False
+            res.dropped = ["no call: the reply was prose, or a call the parser refuses"]
+            return res
+        call = reply.tool_calls[0]["function"]
+        want = row.get("expect") or {}
+        res.selected_ok = call["name"] == want.get("name")
+        if not res.selected_ok:
+            res.call_ok = False
+            res.dropped = [f"called {call['name']!r}, not {want.get('name')!r}"]
+            return res
+        try:
+            arguments = json.loads(call["arguments"])
+        except json.JSONDecodeError:
+            arguments = None
+        res.call_ok = arguments == want.get("arguments")
+        if not res.call_ok:
+            res.dropped = [f"arguments {arguments!r} != {want.get('arguments')!r}"]
+        return res
+
+    # `tool_result`, `no_tool_needed`, `tool_absent`: prose, and it has to carry
+    # what was asked for. A call here is a failure even if it is well-formed.
+    if reply.kind != "text":
+        res.call_ok = False
+        res.dropped = ["answered with a call on a turn that called for prose"]
+        return res
+    res.dropped = [term for term in row.get("keep", []) if term.lower() not in output.lower()]
+    res.call_ok = not res.dropped
+    return res
+
+
 def score_row(row: dict, output: str) -> RowResult:
     """Score one prediction against the example's invariants."""
+    if row.get("kind") in TOOL_KINDS:
+        return _score_tool_row(row, output)
     res = RowResult(seed_key=row.get("seed_key", ""), kind=row["kind"], split=row.get("split", "train"),
-                    output=output.strip())
+                    tags=list(row.get("tags") or []), output=output.strip())
     text = output
 
     if row["kind"] in ("delegate", "identity"):
@@ -110,11 +178,11 @@ def score_row(row: dict, output: str) -> RowResult:
     return res
 
 
-def aggregate(results: Iterable[RowResult]) -> dict[str, float]:
+def aggregate(results: Iterable[RowResult]) -> dict[str, float | int]:
     rs = list(results)
     if not rs:
         return {"n": 0}
-    out: dict[str, float] = {"n": float(len(rs))}
+    out: dict[str, float | int] = {"n": len(rs)}
 
     def pct(sel: list[RowResult], attr: str) -> float:
         return round(100.0 * sum(1 for r in sel if getattr(r, attr)) / len(sel), 1) if sel else 0.0
@@ -130,11 +198,46 @@ def aggregate(results: Iterable[RowResult]) -> dict[str, float]:
     ident = [r for r in rs if r.kind == "identity"]
     if ident:
         out["pushback_delivers%"] = pct(ident, "pushback_ok")
+    for kind in TOOL_KINDS:
+        sel = [r for r in rs if r.kind == kind]
+        if sel:
+            out[f"{kind}%"] = pct(sel, "call_ok")
+    calls = [r for r in rs if r.kind == "tool_call"]
+    if calls:
+        out["structured_call%"] = pct(calls, "structured_ok")
+        out["exact_call%"] = pct(calls, "call_ok")
+    six = [r for r in calls if "six-tools" in r.tags]
+    if six:
+        # The release bar is measured here: > 80 % on the six-tool fixture, whose
+        # five distractors make "picked the right tool" a real question. The three
+        # rates above it say *where* a model stands — cannot call at all, calls the
+        # wrong thing, or calls right with invented arguments.
+        out["six_tool_call%"] = pct(six, "selected_ok")
     out["overall%"] = pct(rs, "passed")
     held = [r for r in rs if r.split == "test"]
     if held:
         out["held_out_overall%"] = pct(held, "passed")
     return out
+
+
+def _failure_note(r: RowResult) -> str:
+    """Which of the ways this turn can fail actually happened.
+
+    One line per row, because the next iteration is a data edit and which edit
+    depends on which failure: a call for the wrong tool asks for a harder
+    distractor, prose where a call was wanted asks for more call rows, and a
+    wrong argument asks for that argument to be exercised in another seed.
+    """
+    if r.kind == "tool_call":
+        if not r.structured_ok:
+            return "no call — answered in prose"
+        if not r.selected_ok:
+            return "wrong tool"
+        if not r.call_ok:
+            return "arguments differ"
+    if r.dropped:
+        return "dropped " + ", ".join(r.dropped[:3])
+    return "missed"
 
 
 def format_report(results: list[RowResult], meta: dict[str, object] | None = None) -> str:
@@ -155,6 +258,14 @@ def format_report(results: list[RowResult], meta: dict[str, object] | None = Non
     if drops:
         lines += ["", "  dropped substance:"]
         lines += [f"    {t}" for t in drops[:12]]
+    fails = [r for r in results if not r.passed]
+    if fails:
+        lines += ["", f"  failures ({len(fails)}/{len(results)}):"]
+        for r in fails[:20]:
+            excerpt = " ".join(r.output.split())[:64]
+            lines.append(f"    {r.seed_key:<28} {_failure_note(r):<24} {excerpt}")
+        if len(fails) > 20:
+            lines.append(f"    … and {len(fails) - 20} more (--out has every reply)")
     return "\n".join(lines)
 
 
@@ -167,17 +278,33 @@ def _extract(out: str) -> str:
     return out.strip()
 
 
+def _select_rows(
+    dataset: Path, kinds: set[str] | None, limit: int | None, *, rendered: bool
+) -> list[dict]:
+    """Rows for one run.
+
+    `rendered` picks the rows a completion host can be handed: they carry the
+    bytes *and* the tools block, which is why a chat endpoint can never score
+    them — it would never see the tools. The other rows are the prompt-era kinds,
+    whose consumers render with the model's own chat template.
+    """
+    rows = [json.loads(line) for line in dataset.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [r for r in rows if bool(r.get("prompt")) == rendered]
+    if kinds:
+        rows = [r for r in rows if r["kind"] in kinds]
+    return rows[:limit] if limit else rows
+
+
 def run_ollama(
     dataset: Path,
     model: str,
     base_url: str = "http://localhost:11434",
     limit: int | None = None,
+    kinds: set[str] | None = None,
 ) -> list[RowResult]:
     import httpx
 
-    rows = [json.loads(line) for line in dataset.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if limit:
-        rows = rows[:limit]
+    rows = _select_rows(dataset, kinds, limit, rendered=False)
     results: list[RowResult] = []
     with httpx.Client(timeout=300) as client:
         for row in rows:
@@ -196,14 +323,102 @@ def run_ollama(
     return results
 
 
+def run_completions(
+    dataset: Path,
+    model: str,
+    base_url: str,
+    limit: int | None = None,
+    temperature: float = 0.1,
+    kinds: set[str] | None = None,
+) -> list[RowResult]:
+    """Score rows against a raw completions host — the worker's real runtime.
+
+    The host is handed the exact bytes the dataset stored (``render_worker_prompt``
+    output, tools included) and its reply is read by the same parser the router
+    uses. Sampling matches the product: temperature 0.1, stop at ``<|end|>``, and
+    the prompt cache left on so a run does not re-evaluate the fixture every time.
+    """
+    import httpx
+
+    rows = _select_rows(dataset, kinds, limit, rendered=True)
+    results: list[RowResult] = []
+    with httpx.Client(timeout=600) as client:
+        for row in rows:
+            body = {
+                "model": model,
+                "prompt": row["prompt"],
+                "temperature": temperature,
+                "max_tokens": 400,
+                "stop": ["<|end|>"],
+                "cache_prompt": True,
+            }
+            t0 = time.perf_counter()
+            resp = client.post(f"{base_url.rstrip('/')}/completions", json=body)
+            resp.raise_for_status()
+            text = resp.json()["choices"][0].get("text", "")
+            results.append(score_row(row, _extract(text)))
+            print(f"  [{len(results)}/{len(rows)}] {row['seed_key']:<26} {time.perf_counter() - t0:5.1f}s", flush=True)
+    return results
+
+
+def run_ollama_raw(
+    dataset: Path,
+    model: str,
+    base_url: str = "http://localhost:11434",
+    limit: int | None = None,
+    temperature: float = 0.1,
+    kinds: set[str] | None = None,
+) -> list[RowResult]:
+    """Score rendered rows against Ollama's raw generation endpoint.
+
+    Ollama is what most installs run locally, but its OpenAI-compatible
+    ``/v1/completions`` runs the prompt through its own template and then appends
+    a synthesised tool response after the call — not a completion host.
+    ``raw: true`` on ``/api/generate`` is the honest one: the bytes go in, the
+    text comes back, and the parser decides what it was.
+    """
+    import httpx
+
+    rows = _select_rows(dataset, kinds, limit, rendered=True)
+    results: list[RowResult] = []
+    with httpx.Client(timeout=600) as client:
+        for row in rows:
+            body = {
+                "model": model,
+                "prompt": row["prompt"],
+                "raw": True,
+                "stream": False,
+                "options": {"temperature": temperature, "num_predict": 400, "stop": ["<|end|>"]},
+            }
+            t0 = time.perf_counter()
+            resp = client.post(f"{base_url.rstrip('/')}/api/generate", json=body)
+            resp.raise_for_status()
+            text = resp.json().get("response", "")
+            results.append(score_row(row, _extract(text)))
+            print(f"  [{len(results)}/{len(rows)}] {row['seed_key']:<26} {time.perf_counter() - t0:5.1f}s", flush=True)
+    return results
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
-    ap.add_argument("--model", help="run a live eval against this Ollama model")
+    ap.add_argument("--model", help="run a live eval against this model")
+    ap.add_argument(
+        "--provider",
+        choices=("ollama", "ollama-raw", "completions"),
+        default="ollama",
+        help="ollama /api/chat (prompt-era rows), ollama raw /api/generate, or a "
+        "raw completions host — the last two score the rendered tool rows",
+    )
     ap.add_argument("--base-url", default="http://localhost:11434")
     ap.add_argument("--limit", type=int)
+    ap.add_argument(
+        "--kinds",
+        help="comma-separated behaviours to score, e.g. tool_call,tool_result",
+    )
     ap.add_argument("--out", type=Path, help="write predictions JSONL for inspection")
     args = ap.parse_args()
+    kinds = {k.strip() for k in args.kinds.split(",") if k.strip()} if args.kinds else None
 
     if not args.model:
         rows = [json.loads(line) for line in args.dataset.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -212,8 +427,13 @@ def main() -> None:
         print("\nPass --model <name> to score a live model.")
         return
 
-    print(f"Evaluating {args.model} via {args.base_url}\n")
-    results = run_ollama(args.dataset, args.model, args.base_url, args.limit)
+    print(f"Evaluating {args.model} via {args.base_url} ({args.provider})\n")
+    if args.provider == "completions":
+        results = run_completions(args.dataset, args.model, args.base_url, args.limit, kinds=kinds)
+    elif args.provider == "ollama-raw":
+        results = run_ollama_raw(args.dataset, args.model, args.base_url, args.limit, kinds=kinds)
+    else:
+        results = run_ollama(args.dataset, args.model, args.base_url, args.limit, kinds=kinds)
     print()
     print(format_report(results, meta={"model": args.model, "rows": len(results)}))
     if args.out:

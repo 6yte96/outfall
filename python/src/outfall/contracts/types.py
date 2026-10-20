@@ -138,12 +138,15 @@ class DelegationTarget(BaseModel):
 class DelegationDefaults(BaseModel):
     """Bounds applied to a delegated call.
 
-    `max_cost` is **advisory only** and is not enforced. Enforcing a dollar bound
-    needs a real price table, and estimating spend from tokens × a hand-typed
-    rate produces a fabricated number. The enforceable bound is
-    `max_output_tokens` (via `TaskConstraints.maxOutputTokens`), which is passed
-    to the provider as a hard token cap. `max_cost` is kept so existing configs
-    validate, and so an operator's intent is recorded for a future real budget.
+    `max_cost` is enforced by conversion, not estimation: when the target
+    provider has pricing configured, the dollar bound becomes a hard output
+    token cap (`core/policy.py`), and a target whose input alone already
+    spends the budget is skipped before anything leaves. The cap passed to
+    the provider is the minimum of that conversion and the caller's own
+    `max_tokens`. Without pricing in config the plain token ceiling applies
+    and `max_cost` has nothing to convert — configure `pricing` per provider
+    to make the dollar bound bite, and watch `budget_skip` events for what it
+    turns away.
     """
 
     max_cost: float = Field(alias="maxCost")
@@ -167,7 +170,7 @@ class DelegationConfig(BaseModel):
 
 
 class LocalModelConfig(BaseModel):
-    provider: Literal["node-llama-cpp", "ollama", "openai"]
+    provider: Literal["node-llama-cpp", "ollama", "openai", "completions"]
     model_path: str = Field(alias="modelPath")
     n_ctx: int = Field(alias="nCtx")
     n_gpu_layers: int = Field(default=-1, alias="nGpuLayers")
@@ -210,6 +213,17 @@ class LocalModelConfig(BaseModel):
                     f'local.provider is "ollama" but modelPath {model!r} looks like a file path. '
                     'Ollama wants a model tag such as "qwen2.5:3b". Use provider "node-llama-cpp" '
                     "to load a GGUF file."
+                )
+        elif self.provider == "completions":
+            # A completion host is a URL. Outfall renders the prompt and parses
+            # the reply for this provider (contracts/worker_protocol.py), so the
+            # host does not template anything — which is exactly why it must be
+            # somewhere else than "the runtime will figure it out".
+            if not base:
+                raise ValueError(
+                    'local.provider is "completions" but baseUrl is empty. A completion host '
+                    "lives at a URL — e.g. a llama.cpp server at http://127.0.0.1:8080/v1, or a "
+                    "remote worker host forwarded to a local port. Set local.baseUrl."
                 )
         return self
 
@@ -321,6 +335,7 @@ EventType = Literal[
     "privacy_sanitized",
     "fallback",
     "quota_skip",
+    "budget_skip",
     "ask_sent",
     "ask_result",
     "ask_rejected",

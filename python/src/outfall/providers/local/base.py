@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
 
 from outfall.providers.remote.base import TokenCallback
 
@@ -15,6 +15,10 @@ class GenerateOptions:
     top_p: float | None = None
     stop: list[str] | None = None
     on_token: TokenCallback | None = None
+    # Tool definitions forwarded to the runtime verbatim (OpenAI `tools`
+    # schema). The worker may emit tool calls; the router relays them back to
+    # the harness and executes nothing.
+    tools: list[dict[str, Any]] | None = None
 
 
 @dataclass
@@ -24,6 +28,11 @@ class GenerateResult:
     tokens_out: int = 0
     latency_ms: int = 0
     model_id: str = ""
+    # Canonical OpenAI-shaped calls — see contracts/tool_calls.py.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    # Why generation ended, when the runtime says. `length` means the output cap
+    # was hit, which is not a stop and must not be reported as one.
+    finish_reason: str | None = None
 
 
 @dataclass

@@ -14,32 +14,20 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STAGE="${1:-/tmp/opencode/kgsrc}"
 SLUG="byte96/outfall-source"
-
-# Anything a build produces, not source. Kept as a list so the exclusions are
-# auditable instead of a scattershot of --exclude flags.
-EXCLUDES=(
-  "python/tools/rewrite_dataset/worker-t4/worker-identity-adapter.tgz"
-  "*.pyc" "__pycache__" ".DS_Store"
-)
+MAX_MB=25
 
 cd "$REPO_ROOT"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
-# Stage tracked files at the root of the payload. Two things this CLI will not
-# accept, both learned the hard way:
-#   - `resources: [{"path": "..."}]` pointing at a subdirectory. The CLI checks
-#     that path before uploading and reports "<path> does not exist" even when
-#     `ls` shows it, so the metadata carries no `resources` key at all.
-#   - A nested payload directory. Subdirectories are skipped with "use
-#     --dir-mode", which then uploads nothing.
+echo "staging tracked files only..."
 git ls-files -z | rsync -a --files-from=- --from0 ./ "$STAGE/"
 
 # Drop anything oversized even if tracked: a >25MB file makes Kaggle reject the
 # whole dataset, so one forgotten artefact should fail here, loudly, rather than
 # there, mysteriously.
-find "$STAGE" -type f -size +25M -print0 | while IFS= read -r -d '' f; do
-  echo "  excluded (${f#"$REPO_ROOT/"})"
+find "$STAGE" -type f -size +${MAX_MB}M -print0 | while IFS= read -r -d '' f; do
+  echo "  excluded (too large): ${f#"$STAGE"/}"
   rm -f "$f"
 done
 
@@ -52,6 +40,13 @@ cat > "$STAGE/dataset-metadata.json" <<'JSON'
 }
 JSON
 
+# --dir-mode tar is not optional. Without it the CLI prints "Skipping folder:
+# python" and uploads only the root files -- the dataset lands with 13 entries
+# and no source at all, which looks like a successful publish. Directories are
+# the entire payload here, so a silent skip is a silent empty upload.
+#
+# No `resources` key in the metadata: this CLI validates that path before upload
+# and reports "<path> does not exist" even when the directory is right there.
 echo
 echo "staged: $(find "$STAGE" -type f | wc -l) files, $(du -sh "$STAGE" | cut -f1)"
 
@@ -62,24 +57,71 @@ fi
 
 echo
 echo "publishing as $SLUG ..."
-# The slug comes from dataset-metadata.json's "id" field; there is no --slug
-# flag on this CLI, and `datasets version -d` does not take a bare slug either
-# (it is parsed as an unknown subcommand argument). Both read the id from the
-# metadata file, so the slug is declared once, above.
-if ! out=$(kaggle datasets create -p "$STAGE" 2>&1); then
-  if grep -qi "already exists\|404\|not found" <<<"$out"; then
-    echo "dataset exists -- publishing a new version"
-    kaggle datasets version -m "source snapshot" -p "$STAGE" || {
-      echo "$out" >&2
-      exit 1
-    }
-  else
-    echo "$out" >&2
-    exit 1
-  fi
-else
-  echo "$out"
-fi
 
-echo "done. Add this to the kernel's metadata:"
-echo '  "dataset_sources": ["byte96/outfall-source"]'
+# The create-or-version decision, and the exit-0 trap behind it, live in
+# _publish.sh — shared with publish_worker.sh so the next publisher cannot
+# re-learn the same lesson the hard way.
+source "$(dirname "${BASH_SOURCE[0]}")/_publish.sh"
+kaggle_publish "$STAGE" "source snapshot"
+
+# Verify by *downloading*, not by listing. `kaggle datasets files` paginates and
+# prints only page 1, so `| grep pyproject` reports nothing for a dataset that
+# uploaded perfectly -- which is how an hour went into "fixing" a dataset that
+# was never broken. Page 1 holds 20 entries; the source tree starts after it.
+#
+# And verify by *bytes*, not by a count: 71 source files is 71 in every version ever
+# published, so a stale download counted as ok and a whole kernel ran against last
+# week's code while the local tree was someone else's. Every file the kernel imports
+# is compared against the staged tree, and a new version is re-checked until it is
+# the one being served -- publishing returns before that is true.
+echo
+echo "verifying (downloads until the served version matches the staged tree):"
+CHECK=$(mktemp)
+cat > "$CHECK" <<'PY'
+import glob, hashlib, sys, zipfile
+from pathlib import Path
+
+tmp, stage = sys.argv[1], Path(sys.argv[2])
+zips = glob.glob(f"{tmp}/*.zip")
+if not zips:
+    print("  no archive downloaded")
+    raise SystemExit(1)
+
+with zipfile.ZipFile(zips[0]) as z:
+    names = [n for n in z.namelist() if n.startswith("python/src/outfall/") and not n.endswith("/")]
+    if len(names) < 20:
+        print(f"  only {len(names)} source files in the published dataset")
+        raise SystemExit(1)
+    checked = differ = 0
+    for name in sorted(names):
+        want = stage / name
+        if not want.is_file():
+            print(f"  not in the staged tree: {name}")
+            differ += 1
+            continue
+        checked += 1
+        if hashlib.sha256(z.read(name)).hexdigest() != hashlib.sha256(want.read_bytes()).hexdigest():
+            print(f"  differs: {name}")
+            differ += 1
+if differ:
+    print(f"  {differ} file(s) differ -- an older version is still being served")
+    raise SystemExit(1)
+print(f"  ok: {checked} source files byte-identical to the staged tree")
+PY
+
+ok=0
+tmp=$(mktemp -d)
+for _ in $(seq 1 30); do
+  if kaggle datasets download "$SLUG" -p "$tmp" --force >/dev/null 2>&1 && python3 "$CHECK" "$tmp" "$STAGE"; then
+    ok=1
+    break
+  fi
+  rm -rf "$tmp"
+  tmp=$(mktemp -d)
+  sleep 10
+done
+rm -rf "$tmp" "$CHECK"
+if [[ "$ok" != 1 ]]; then
+  echo "  FAILED: the served version never matched the staged tree" >&2
+  exit 1
+fi

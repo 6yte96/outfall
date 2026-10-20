@@ -49,7 +49,7 @@ def main() -> int:
     NOTEBOOK.write_text(json.dumps(nb, indent=1) + "\n")
     print(f"wrote {NOTEBOOK} ({len(cells)} cells)")
 
-    cmd = sys.argv[1:] or ["push", "-p", str(HERE)]
+    cmd = sys.argv[1:] or ["kernels", "push", "-p", str(HERE)]
     print("kaggle", " ".join(cmd))
     return subprocess.call(["kaggle", *cmd])
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -67,7 +69,11 @@ async def test_ollama_load_and_generate() -> None:
 
 @respx.mock
 async def test_ollama_coerces_unknown_roles_rather_than_dropping_them() -> None:
-    """A malformed history degrades to `user`, it does not vanish."""
+    """A malformed history degrades to `user`, it does not vanish.
+
+    `developer` is not malformed — it is OpenAI's instruction role, and maps to
+    `system` so the model treats it as one.
+    """
     respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(
         return_value=httpx.Response(200, json={"models": [{"name": "qwen2.5:3b"}]})
     )
@@ -76,12 +82,20 @@ async def test_ollama_coerces_unknown_roles_rather_than_dropping_them() -> None:
     p = OllamaProvider()
     await p.load("qwen2.5:3b")
     try:
-        await p.generate([{"role": "developer", "content": "note"}])
+        await p.generate(
+            [
+                {"role": "developer", "content": "note"},
+                {"role": "orchestrator", "content": "step"},
+            ]
+        )
     finally:
         await p.unload()
 
     sent = httpx.Response.json(route.calls.last.request)["messages"]
-    assert sent == [{"role": "user", "content": "note"}]
+    assert sent == [
+        {"role": "system", "content": "note"},
+        {"role": "user", "content": "step"},
+    ]
 
 
 @respx.mock
@@ -156,3 +170,188 @@ async def test_remote_worker_before_load_raises() -> None:
     p = RemoteWorkerProvider(FakeRemote("x"), "m")
     with pytest.raises(RuntimeError, match="not loaded"):
         await p.generate([{"role": "user", "content": "hi"}])
+
+
+OLLAMA_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "bash",
+            "description": "Run a shell command",
+            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+        },
+    }
+]
+
+
+@respx.mock
+async def test_ollama_forwards_tools_and_relays_calls_canonically() -> None:
+    """Tools travel as-is; calls come back in the OpenAI wire form.
+
+    Ollama answers with object arguments and an `index` inside `function` —
+    provider detail the rest of the stack must not need to know about.
+    """
+    respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": [{"name": "phi4-mini:latest"}]})
+    )
+    route = respx.post(f"{DEFAULT_OLLAMA_BASE}/api/chat").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "phi4-mini:latest",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_abc",
+                            "function": {"index": 0, "name": "bash", "arguments": {"command": "ls"}},
+                        }
+                    ],
+                },
+                "done": True,
+                "prompt_eval_count": 20,
+                "eval_count": 5,
+            },
+        )
+    )
+    p = OllamaProvider()
+    await p.load("phi4-mini:latest")
+    try:
+        res = await p.generate(
+            [{"role": "user", "content": "list files"}],
+            GenerateOptions(tools=OLLAMA_TOOLS),
+        )
+    finally:
+        await p.unload()
+
+    assert httpx.Response.json(route.calls.last.request)["tools"] == OLLAMA_TOOLS
+    assert res.tool_calls == [
+        {
+            "id": "call_abc",
+            "type": "function",
+            "function": {"name": "bash", "arguments": '{"command":"ls"}'},
+        }
+    ]
+
+
+@respx.mock
+async def test_ollama_replays_tool_history_in_its_own_shape() -> None:
+    """The worker sees the call it made and the result that answered it."""
+    respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": [{"name": "phi4-mini:latest"}]})
+    )
+    route = respx.post(f"{DEFAULT_OLLAMA_BASE}/api/chat").mock(side_effect=_model_body)
+    p = OllamaProvider()
+    await p.load("phi4-mini:latest")
+    try:
+        await p.generate(
+            [
+                {"role": "user", "content": "list"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "bash", "arguments": '{"command": "ls"}'},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "name": "bash", "content": "a.py"},
+            ]
+        )
+    finally:
+        await p.unload()
+
+    sent = httpx.Response.json(route.calls.last.request)["messages"]
+    assert sent[1]["tool_calls"] == [{"function": {"name": "bash", "arguments": {"command": "ls"}}}]
+    assert sent[2] == {"role": "tool", "content": "a.py", "tool_name": "bash"}
+
+
+def _ndjson(lines: list[dict]) -> httpx.Response:
+    return httpx.Response(
+        200,
+        content=("\n".join(json.dumps(line) for line in lines) + "\n").encode(),
+        headers={"content-type": "application/x-ndjson"},
+    )
+
+
+@respx.mock
+async def test_ollama_streams_when_the_caller_wants_tokens() -> None:
+    """Tokens leave the provider while the model is still generating.
+
+    A buffered turn is exactly what trips a harness's stream idle timeout on a
+    slow box, so asking for tokens switches `/api/chat` to its NDJSON stream and
+    the provider reassembles the answer — text, counts and all — for the callers
+    that need the whole thing.
+    """
+    respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": [{"name": "phi4-mini:latest"}]})
+    )
+    route = respx.post(f"{DEFAULT_OLLAMA_BASE}/api/chat").mock(
+        return_value=_ndjson(
+            [
+                {"message": {"role": "assistant", "content": "hel"}, "done": False},
+                {"message": {"role": "assistant", "content": "lo"}, "done": False},
+                {
+                    "message": {"role": "assistant", "content": ""},
+                    "done": True,
+                    "prompt_eval_count": 9,
+                    "eval_count": 2,
+                },
+            ]
+        )
+    )
+    seen: list[str] = []
+    p = OllamaProvider()
+    await p.load("phi4-mini:latest")
+    try:
+        res = await p.generate(
+            [{"role": "user", "content": "hi"}], GenerateOptions(on_token=seen.append)
+        )
+    finally:
+        await p.unload()
+
+    assert httpx.Response.json(route.calls.last.request)["stream"] is True
+    assert seen == ["hel", "lo"]
+    assert res.text == "hello"
+    assert (res.tokens_in, res.tokens_out) == (9, 2)
+
+
+@respx.mock
+async def test_ollama_stream_aggregates_tool_calls() -> None:
+    """Calls ride the stream in their own chunks and still arrive canonical."""
+    respx.get(f"{DEFAULT_OLLAMA_BASE}/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": [{"name": "phi4-mini:latest"}]})
+    )
+    call = {
+        "id": "call_1",
+        "function": {"index": 0, "name": "bash", "arguments": {"command": "ls"}},
+    }
+    respx.post(f"{DEFAULT_OLLAMA_BASE}/api/chat").mock(
+        return_value=_ndjson(
+            [
+                {"message": {"role": "assistant", "content": "", "tool_calls": [call]}, "done": False},
+                {"message": {"role": "assistant", "content": ""}, "done": True},
+            ]
+        )
+    )
+    p = OllamaProvider()
+    await p.load("phi4-mini:latest")
+    try:
+        res = await p.generate(
+            [{"role": "user", "content": "list files"}],
+            GenerateOptions(tools=OLLAMA_TOOLS, on_token=lambda _t: None),
+        )
+    finally:
+        await p.unload()
+
+    assert res.tool_calls == [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "bash", "arguments": '{"command":"ls"}'},
+        }
+    ]

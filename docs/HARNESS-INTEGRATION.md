@@ -1,9 +1,11 @@
 # Integrating an external agent harness
 
-outfall has **no agent loop and no tool surface**. It is a router: a local
+outfall has **no agent loop and no tool executor**. It is a router: a local
 worker answers what it can, and anything genuinely hard is delegated to a
 frontier model through a deterministic privacy gate. The agent loop — tool
-calling, retries, sessions — belongs to a harness you choose.
+calling, retries, sessions — belongs to a harness you choose. The router will
+**relay** a harness's tool definitions and tool calls to and from a model; it
+never acts on one.
 
 This document is the contract such a harness codes against. It is
 **harness-agnostic**: nothing here mentions any specific product.
@@ -24,7 +26,8 @@ model:    router
 ```
 
 `model: router` is the default and the recommended value: the local worker tries
-first, and escalation is automatic.
+first, and escalation is automatic. In an agentic turn (tools present) it picks
+the route that can actually run the loop — see §6.
 
 ### Auth
 
@@ -57,17 +60,17 @@ full OpenAI schema:
     "protocols": ["openai", "anthropic"],
     "streaming": true,
     "supports": ["max_completion_tokens", "max_tokens", "messages", "model",
-                 "stream", "temperature"],
+                 "stream", "temperature", "tool_choice", "tools"],
     "rejects_unknown_params": true,
     "unsupported": {
-      "tools": "this router has no tool surface — tool calls belong to the calling harness",
+      "function_call": "the legacy function_call spelling is not honoured; use tools/tool_choice",
       "stop": "the local worker has no stop-sequence support; ...",
       "seed": "generation is not seeded-deterministic",
       "top_p": "the worker runs at a fixed low temperature for predictable routing",
       "response_format": "the worker answers in prose; ..."
     }
   },
-  "tools": { "supported": false, "note": "..." },
+  "tools": { "supported": true, "relay": "...", "route": "...", "history": "..." },
   "models": { "router": "...", "local": "...", "provider/model": "..." },
   "privacy": { "redaction": "deterministic — detect, redact, rescan, block ...",
                "audit": "append-only JSONL of every outbound call" }
@@ -86,9 +89,9 @@ field and why:
 
 ```json
 { "error": {
-    "message": "Invalid request body: unsupported parameter(s): tools — tools (this router has no tool surface — tool calls belong to the calling harness)",
+    "message": "Invalid request body: unsupported parameter(s): stop — stop (the local worker has no stop-sequence support; generation ends at the turn boundary)",
     "type": "invalid_request_error",
-    "param": "tools"
+    "param": "stop"
 } }
 ```
 
@@ -97,9 +100,10 @@ ask for and no signal that you did not get it — the exact failure that produce
 the `num_ctx` bug, where Ollama quietly ignored a context size the client
 believed it had set.
 
-**What to do on a 400:** treat `error.param` as authoritative. If it is `tools` or
-`tool_choice`, that harness is configured to ask for tool calling; either disable
-that at the harness or route around this router for that session. Do not retry.
+**What to do on a 400:** treat `error.param` as authoritative. Turn the field off
+at the harness, map it to the listed equivalent (`function_call` →
+`tools`/`tool_choice`), or route around this router for that session. Do not
+retry.
 
 ---
 
@@ -108,18 +112,28 @@ that at the harness or route around this router for that session. Do not retry.
 | Field | Behaviour |
 |---|---|
 | `model` | `router` (default), `local`, a worker model id, `provider`, or `provider/model` |
-| `messages` | Standard roles. Client `system` messages are forwarded **untrusted** — they are wrapped and cannot act as router instructions. |
+| `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) the harness owns the prompt and the conversation is relayed as written. |
 | `stream` | SSE. Chunks are OpenAI `chat.completion.chunk`; terminates with `data: [DONE]`. |
+| `tools` | Forwarded to the model verbatim. Tool calls come back as `message.tool_calls` (or streamed `delta.tool_calls`). **Nothing executes server-side.** |
+| `tool_choice` | Forwarded. |
 | `temperature` | Accepted and applied on the delegation path. |
-| `max_tokens` / `max_completion_tokens` | **This is the real bound on a remote call.** Enforced as a hard provider limit, not a request. |
+| `max_tokens` / `max_completion_tokens` | **This is the real bound on a remote call.** Enforced as a hard provider limit, not a request. On the local route it is capped to the room the worker's context has left (and a `length` finish reason says if that cap was hit). |
+| `store` | `false` only. The router persists no completion, so `true` is refused — with the field named, not ignored. |
+| `stream_options.include_usage` | Honoured. Usage always rides the final chunk; any other key in the object is refused. |
+
+Message roles in an agentic turn: `system`, `developer` (mapped to `system`),
+`user`, `assistant` (with `tool_calls`), and `tool` (with `tool_call_id`, and an
+optional `name`). The legacy `function` role is rejected rather than dropped.
 
 ---
 
-## 5. No tools here — and that is the design
+## 5. Tools are relayed, never executed
 
-The router will not execute anything on your behalf. There is no allow-list
-because there is no executor: whatever the worker writes, the router does not act
-on it. Pinned by `test_tool_lines_in_worker_text_are_inert`.
+The router has no allow-list and no executor: whatever a model writes, the router
+does not act on it. Tool definitions travel to the model and tool calls travel
+back; the harness runs them. Pinned by
+`test_tool_lines_in_worker_text_are_inert` (model text is inert) and by
+`test_tools_reach_the_worker_and_calls_come_back` (relay, not execution).
 
 **Your harness keeps:**
 
@@ -131,13 +145,26 @@ on it. Pinned by `test_tool_lines_in_worker_text_are_inert`.
 **The router keeps:**
 
 - the local worker, and the decision to escalate
-- the privacy gate on every outbound call
+- the privacy gate on every outbound call — including, in an agentic turn, every
+  text message, tool result, and **tool-call argument**
 - quota windows, fallback chains, cost accounting
 - the audit log
 
-That split is the point. If a harness needs to bypass the gate, it cannot — there
-is no tool or flag that does it except `legacyDelegation`, which is
-deliberately visible and warned about.
+That split is the point. If a harness needs to bypass the gate, the only switch is
+`privacy.enabled: false` in the config — there is no tool, header, or per-request
+flag that does it. `legacyDelegation` is accepted for config compatibility and is
+deliberately visible: `/api/status` reports it as ignored, with a warning.
+
+### Two privacy topologies, stated honestly
+
+1. **Worker-authored delegation (prose turns).** The worker writes the brief and
+   that is what crosses; the harness conversation never leaves. The router's
+   strongest story.
+2. **Relayed agentic turns.** The harness's conversation *is* the request, so the
+   gate's deterministic generalise → redact → rescan → block pipeline runs over
+   the whole conversation, tool-call arguments included. That is a redaction
+   floor, not authorship: the value of routing an agent loop through outfall is
+   that nothing crosses without the gate, not that the worker wrote it.
 
 ---
 
@@ -145,7 +172,7 @@ deliberately visible and warned about.
 
 | Value | Behaviour |
 |---|---|
-| `router` | Local worker first; escalate when it cannot answer. **Default.** |
+| `router` | Local worker first; escalate when it cannot answer. **Default.** With tools present, prefers a configured remote (the loop needs a tool-capable model) and falls back to the local worker when no remote exists. |
 | `local` | Force the worker. No delegation, so nothing leaves the machine. |
 | `<worker model id>` | Same as `local`, matched against the loaded model. |
 | `<provider>` or `<provider/model>` | Force one remote. **Still privacy-gated.** |
@@ -158,10 +185,24 @@ through the router — a catalog entry you cannot call is worse than none.
 ## 7. Streaming and cancellation
 
 `stream: true` emits OpenAI-shaped chunks with `finish_reason: null` until the
-final chunk carries `finish_reason: "stop"`, then `[DONE]`.
+final chunk carries `finish_reason: "stop"` — or `"tool_calls"` when tool calls
+were relayed — then `[DONE]`. Tool calls arrive as `delta.tool_calls` with an
+`index`; a harness that concatenates `function.arguments` by index works
+unchanged.
 
 The router streams as it generates. Disconnecting cancels the upstream call
 rather than buffering to completion.
+
+The local route streams too: the worker runtime is asked for its own stream, so
+tokens are emitted as they are generated rather than at the end of a turn that
+may take minutes on a CPU box — which is exactly the silence a harness's stream
+idle timeout punishes. A runtime that cannot stream is still fine; the answer is
+emitted when it arrives.
+
+`finish_reason` is the runtime's own reason, not a polite default. `"length"`
+means the model ran out of room — which the worker's context can decide well
+below the `max_tokens` you asked for. `/v1/messages` reports the same thing as
+`stop_reason: "max_tokens"`.
 
 When a request escalates, the local worker's short decision turn happens first;
 the streamed text you receive is the **remote's** answer, not the worker's.
@@ -180,10 +221,46 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
      -d '{"model":"router","messages":[{"role":"user","content":"mail alice@corp.com"}]}' \
      http://127.0.0.1:8787/v1/chat/completions | jq -r '.choices[0].message.content'
 
-# 3. the audit log records WHAT was found (locally), not what was sent
+# 3. tool relay: a definition goes in, a call comes out, nothing runs
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"model":"router","messages":[{"role":"user","content":"What is the weather in Paris?"}],
+          "tools":[{"type":"function","function":{"name":"get_current_weather",
+            "parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]}' \
+     http://127.0.0.1:8787/v1/chat/completions | jq '.choices[0].message.tool_calls'
+
+# 4. the audit log records WHAT was found (locally), not what was sent
 jq -r 'select(.kind=="privacy") | "\(.outcome) \(.hits[].label)"' \
    ~/.outfall/audit.jsonl
+
+# 5. a turn the worker's context cannot hold is refused, with numbers
+python3 - <<'PY'
+import json, urllib.request
+body = json.dumps({
+    "model": "router",
+    "messages": [{"role": "user", "content": "x" * 20000}],
+    "tools": [{"type": "function", "function": {"name": "bash", "parameters": {}}}],
+}).encode()
+req = urllib.request.Request("http://127.0.0.1:8787/v1/chat/completions", body,
+                             {"content-type": "application/json",
+                              "authorization": "Bearer $TOKEN"})
+try:
+    urllib.request.urlopen(req)
+except urllib.error.HTTPError as e:      # 400, message names ctx and estimate
+    print(e.code, json.load(e)["error"]["message"])
+PY
 ```
+
+**A worker with a small context will otherwise lie to you.** Ollama (and every
+runtime like it) drops whatever does not fit, so the prompt arrives with its tool
+definitions half-rendered and the model answers from a damaged context. The
+router refuses that turn instead: `400`, `error.message` naming both the context
+and the estimate, and `outfall.contextTokens` / `neededTokens` in the event log.
+Nothing was sent, so there is nothing to retry — narrow the tool set, raise
+`local.nCtx`, or route the turn to a remote.
+
+An output request larger than the room left is *capped* rather than refused
+(a worker's context can be much smaller than a harness's `max_completion_tokens`
+default), and reaching that cap is reported as `finish_reason: "length"`.
 
 **On the audit log:** it records the detector's *matches* — the raw value, as
 evidence of what was caught. That file is local and is itself sensitive data. It
@@ -206,8 +283,85 @@ moved your data past the gate is worse than no integration.
 ## 9. The contract in tests
 
 `python/tests/harness_surface_test.py` pins all of the above: the capability
-document, rejection of every unhonoured field, that tools are refused, that the
-privacy gate applies on the harness-driven path, and that every advertised model
-id actually routes.
+document, rejection of every unhonoured field, that tools are relayed without
+being executed, that tool history survives the gate, that a turn too big for the
+worker's context is refused rather than truncated, and that the local route
+streams tokens as they are generated. `python/tests/privacy_test.py`
+(`test_tool_calls_survive_the_gate_with_arguments_sanitized`) pins the gate's
+behaviour on tool-call arguments specifically.
+`python/tests/gateway_test.py`
+(`test_a_capped_answer_is_reported_as_length_not_stop`) pins the honest
+`finish_reason` / `stop_reason: max_tokens` mapping.
+
+---
+
+## 10. Worked example: DeepSeek Harness (dsh)
+
+dsh speaks OpenAI to a configured provider, so outfall is a **provider entry**,
+not an integration: the harness is not forked, vendored, or copied from, and the
+SDK (`deepseek-harness-sdk`) runs it in-process — no Node in the product.
+
+A dsh patch points its `llm-pi-ai` provider at the router. The credential is an
+env-var *reference*, so no key is written into the config:
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      outfall:
+        apiKeyEnv: OUTFALL_API_KEY
+        displayName: Outfall router
+        api: openai-completions
+        baseURL: http://127.0.0.1:8788/v1
+        models:
+          - id: router
+            name: Outfall router
+        compat:
+          supportsDeveloperRole: false
+        # CPU inference: a turn can take minutes, and a buffered stream would
+        # trip the idle timeout.
+        timeoutMs: 900000
+        streamIdleTimeoutMs: 900000
+```
+
+```python
+from deepseek_harness import DeepSeekHarness
+
+with DeepSeekHarness(
+    provider="outfall",
+    model="router",
+    cwd="/path/to/workspace",
+    dsh_home="/path/to/dsh-home",
+    patches=("/path/to/outfall.patch.yml",),
+    env={"OUTFALL_API_KEY": "<gateway token>"},
+) as harness:
+    result = harness.run("Read hello.txt and tell me exactly what it says.")
+    print(result.finish_reason, result.final_response)
+```
+
+What the router receives on the first turn is the whole harness: its system
+prompt, its runtime-context message, its tool definitions, `store: false`,
+`stream_options: {include_usage: true}` and `max_completion_tokens` — all of which
+it accepts and relays. What comes back is text, or `tool_calls` with
+`finish_reason: "tool_calls"`. dsh runs the call itself; the router sees the
+result only as the next turn's `role: "tool"` message, relayed like any other.
+
+### The two things that decide whether this works
+
+**1. Tool-surface size against the worker's context.** dsh's stock profile mounts
+25 tools — ~26 KB of schemas, roughly 8 K tokens before the system prompt. A
+4096-token worker cannot hold that, and a runtime truncates rather than complains,
+which is why the router refuses that turn with the numbers (§8, test 5). Two config
+answers: narrow the surface (`- id: tool-web` + `disabled: true`, and the other
+`tool-*` rows) or raise `local.nCtx`. With six tools the same turn is ~1450 tokens
+and fits an 8192 window with room to answer.
+
+**2. Tool-call competence belongs to the model.** A worker that answers a tool turn
+with prose — or with a JSON blob inside its text — is not a wire problem: the
+definitions were relayed verbatim and nothing structured came back to relay. What
+a harness needs from a local worker is a well-formed call in the structured field.
+An untrained worker in front of a harness looks like an agent that talks about its
+tools instead of using them; that gap is the fine-tune's job, and it is measurable
+(`python/tools/rewrite_dataset/`).
 
 If you fork this, that file is the specification.

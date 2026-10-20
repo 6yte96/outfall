@@ -48,6 +48,7 @@ class RemoteWorkerProvider(ILocalProvider):
                 temperature=opts.temperature,
                 stream=opts.on_token is not None,
                 on_token=opts.on_token,
+                tools=opts.tools,
             ),
         )
         self._total_tokens += res.tokens_out
@@ -59,6 +60,7 @@ class RemoteWorkerProvider(ILocalProvider):
             tokens_out=res.tokens_out,
             latency_ms=res.latency_ms,
             model_id=self.model_id,
+            tool_calls=res.tool_calls,
         )
 
     def stats(self) -> ModelStats:

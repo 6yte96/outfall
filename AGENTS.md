@@ -3,9 +3,10 @@
 Quick orientation for coding agents. **Read this before exploring.** Most questions are
 answered here; only dig into files when a task requires detail.
 
-> **Start with [`docs/HANDOFF.md`](docs/HANDOFF.md).** It records what has been done,
-> what is currently in flight, what is
-> uncommitted, and the agreed roadmap. This file is the *map*; HANDOFF is the *state*.
+> **Start with [`docs/STATUS.md`](docs/STATUS.md).** It is the current state: what the
+> product is, what is verified, the number that decides the fine-tune, and what happens
+> next. This file is the *map*; STATUS is the *state*; [`docs/HANDOFF.md`](docs/HANDOFF.md)
+> is the *history* — why each decision was made.
 
 ---
 
@@ -14,7 +15,7 @@ answered here; only dig into files when a task requires detail.
 A local-first AI router: a small worker model answers every request first, and only delegates
 hard work to frontier LLMs — through a privacy gate that redacts outbound conversations and
 audits everything. The agent loop and tool calls come from the harness that drives this router,
-so the router has no tool surface of its own. Ships as a library, an
+so the router relays tools but never executes one. Ships as a library, an
 OpenAI/Anthropic-compatible gateway, a CLI, and a dashboard control plane.
 
 ## Stack — one language, no exceptions
@@ -26,7 +27,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 349 pytest tests. |
+| `python/tests/` | 521 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -68,7 +69,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 349 passed
+uv run pytest              # 521 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -83,6 +84,10 @@ POST /v1/chat/completions (or /v1/messages)
   → gateway/openai.py or anthropic.py   (parse, auth, SSE stream)
   → gateway/resolve.py                   (model field → target: router|worker|provider)
   → core/router.py  → chat_messages()
+       request carries tools / tool history  → agentic relay (harness owns the loop)
+         → remote if configured (privacy gate over the whole conversation)
+           else local worker — both with tools passed through
+         → tool_calls relayed back verbatim; nothing executed
        worker answers directly                    → streamed back to the client
        worker emits DELEGATE <reason>
          → privacy/ (detector + sanitizer) redacts/rescans outbound context
@@ -93,7 +98,8 @@ POST /v1/chat/completions (or /v1/messages)
 
 The worker takes a **single turn**. Tool invocation and the agent loop belong to
 the external harness driving this router — the router never executes a tool call
-it found in model text.
+it found in model text, and in an agentic relay turn it only moves tool calls
+between the harness and the model.
 
 Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask_sent`,
 `delegation_sent`, `privacy_sanitized`, `fallback`, `error`, … These feed
@@ -106,19 +112,21 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `contracts/types.py` | All pydantic models: `RouterConfig`, `Delegation`, `DelegationResult`, `RouterEvent`, `DelegationTarget`, `PrivacyConfig`, `LocalModelConfig`, … |
 | `protocol.py` | Event creation helper. |
 | `core/decision.py` | **Pure** routing decisions — `DELEGATE`/`ASK` parsing. No I/O, trivially testable. |
+| `contracts/worker_protocol.py` | The worker's wire format: `render_worker_prompt()` / `parse_worker_reply()`, pure. One module for inference *and* the dataset builder — `tests/worker_protocol_test.py` pins the exact bytes. See `docs/WORKER-CONTRACT.md` §3. |
+| `core/policy.py` | **Pure** outbound policy — `maxCost` → hard token cap when pricing exists, `budget_skip` arithmetic, gate warnings. No I/O. |
 | `core/router.py` | `Outfall` — worker-first routing, single-turn worker, delegation chain, quota skips, fallbacks, cost/request accounting. The core. |
 | `core/config.py` | `ConfigManager` — config file search, deep-merge, `update()`/`apply_config()` patch semantics, save. |
 | `core/quota.py` | Provider quota windows (5h/daily/monthly), atomic file persistence. |
 | `core/cost.py` | Cost tracker per provider tier (pricing `$ per M-token`). |
 | `core/knowledge.py` | Knowledge notes / caching for repeated asks. |
 | `core/request_log.py` | JSONL request log. |
-| `core/runners/` | **Dashboard control-plane layer** (not in TS): `hardware.py` (nvidia-smi/CPU probe), `ollama.py` (daemon boot/pull), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `manager.py` (snapshot + task ledger + smart launch). |
+| `core/runners/` | **Dashboard control-plane layer** (not in TS): `hardware.py` (nvidia-smi/CPU probe), `ollama.py` (daemon boot/pull), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
 | `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
 | `providers/catalog.py` | Curated registry of ~28 common remote providers (kind, baseUrl, default models) — "just add an API key". |
-| `providers/local/` | `base.py` (interface), `ollama.py`, `llama_cpp.py`, `remote_worker.py` (wraps a remote provider as a local worker). |
-| `privacy/` | `detector.py` (12 built-in PII/secret patterns), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `audit.py` (append-only JSONL). The differentiator. |
+| `providers/local/` | `base.py` (interface), `ollama.py`, `llama_cpp.py`, `completion_host.py` (a host that is *only* a completion engine — Outfall renders the prompt and parses the reply), `remote_worker.py` (wraps a remote provider as a local worker). |
+| `privacy/` | `detector.py` (12 built-in PII/secret patterns), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `vault.py` (reversible placeholders + stream-safe rehydration of remote answers), `audit.py` (append-only JSONL). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
 | `gateway/openai.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/messages` (streaming SSE via async generators). |
 | `gateway/api.py` | Dashboard control-plane endpoints + static dashboard serving (the `site/` SPA, no build step). |
@@ -134,10 +142,13 @@ LLM: `POST /v1/chat/completions` (OpenAI), `POST /v1/messages` (Anthropic), `GET
 Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|events(SSE)|setup|providers`,
 `POST /api/models/pull|download|download-url|convert|upload|register`, `/api/runner/launch|stop`, `/api/runners/boot`,
 `POST /api/worker/connect`, `POST /api/providers/key|test`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
-`POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only). 
+`POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only).
+Codespace worker host: `GET /api/codespace`, `POST /api/codespace/up|down`, `GET /api/codespace/log`
+(`up` is a task; `down` stops the codespace unless told otherwise; deleting needs `x-confirm-danger`). 
 Auth: `Authorization: Bearer <token>` / `x-api-key` / `?token=`; the
 dashboard HTML itself is public (no secrets inside) — every data endpoint still requires the
-token. Dashboard `/api/*` POSTs return 403 when the gateway is read-only; provider removal
+token. Keys are scoped: `--api-key` is full scope, `--llm-key` covers `/v1/*` only (chat +
+models, not the control plane). Dashboard `/api/*` POSTs return 403 when the gateway is read-only; provider removal
 and config-zone edits need the `x-confirm-danger: true` header (409 otherwise).
 
 ## Config
@@ -145,7 +156,7 @@ and config-zone edits need the `x-confirm-danger: true` header (409 otherwise).
 `outfall.config.json` (see `outfall.config.example.json`) — `local` (worker
 model), `providers[]` (remote accounts), `delegation` (targets: taskPattern→provider/model,
 fallbacks, maxCost/maxIterations/timeoutSec), `privacy` (enabled/mode/auditLogPath),
-`style`, `legacyDelegation`, `requestLog`.
+`style`, `legacyDelegation` (accepted for compatibility; no longer bypasses the gate), `requestLog`.
 Config path search order: `--config` arg → `outfall.config.json` → `~/.outfall/config.json`.
 
 ## Wire protocol (worker ↔ router)
@@ -157,15 +168,34 @@ The worker takes one turn and has exactly two moves:
   that escalates. A bare `DELEGATE`, `DELEGATE:`, or `DELEGATE {"reason": "…"}`
   all count; the reason is unwrapped for logs and the dashboard.
 
-**There is no tool surface at all.** No line protocol, no registry, no executors,
-no allow-list, no `tools` config key. The router used to scrape `TOOL <name>
+**There is no tool executor at all.** No line protocol, no registry, no
+allow-list, no `tools` config key. The router used to scrape `TOOL <name>
 <json>` out of model prose and execute it, which meant a small model had to emit
 exact syntax and guessed argument names when it didn't. Tool invocation is the
 external harness's job now. Model text is inert here — see
 `test_tool_lines_in_worker_text_are_inert`.
 
+What the router **does** do is **relay** tools for a harness-owned loop: a
+request carrying `tools` (or tool history) is an agentic turn. The definitions go
+to the model verbatim, `tool_calls` come back verbatim (`finish_reason:
+"tool_calls"`), the harness's system prompt and `tool`/`assistant.tool_calls`
+history are preserved, and nothing is executed server-side. The privacy gate
+covers the whole conversation in that mode — tool-call arguments included — and
+rehydrates placeholders in the arguments before the harness runs them
+(`contracts/tool_calls.py` is the one place that knows the shape).
+
 A legacy `tools` block in an existing config file is **accepted and ignored**, so
 upgrading does not break a working install.
+
+**A worker can also be run as a bare completion engine.** With
+`local.provider: "completions"` Outfall renders the prompt itself
+(`contracts/worker_protocol.py`) and parses the reply, because both Ollama and
+llama.cpp render tool definitions in OpenAI's wrapper shape — which a small model
+then mimics — and both hide generated special tokens from returned text. The
+parser only reports a call when the *whole* reply is a call for a tool the caller
+offered. `docs/WORKER-CONTRACT.md` §3 has the measurements;
+`harness_surface_test.py::test_a_completion_host_worker_returns_a_structured_call`
+pins the path end to end.
 
 `ASK {"goal": "..."}` remains for the **user-triggered** teacher path (`?ask`, or
 target `{mode: "ask"}`) with knowledge-note recall. The worker no longer emits ASK
@@ -197,7 +227,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 349 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 521 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
@@ -228,17 +258,27 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   `gateway_test.py`/`dashboard_test.py`/`router_test.py` etc. and check failure cause before
   assuming a regression.
 - Env vars: `OUTFALL_MODELS_DIR`, `OUTFALL_OLLAMA_URL`, `OUTFALL_LLAMACPP_BIN`,
-  `OUTFALL_UNSLOTH_PYTHON`, `OUTFALL_DASHBOARD_DIR`.
+  `OUTFALL_UNSLOTH_PYTHON`, `OUTFALL_DASHBOARD_DIR`, `OUTFALL_BASE_MODEL` (train
+  from a local checkpoint or a model mounted read-only, instead of an HF id).
 - `dashboard_file()` serves from `gateway/site/`. The old React `dashboard/dist` fallback is
   gone from the repo — `site/` is the only dashboard.
 - Dashboard SPA is vanilla JS (`site/app.js` + `styles.css`) — no build step; static updates
   serve immediately, no restart needed. Relative asset URLs break (page is at `/dashboard`,
   use `/dashboard/...` absolute paths).
 - Ollama local generation uses `timeout=None` on its httpx client (slow CPU inference).
+- **A worker's context changes the worker.** phi4-mini only keeps emitting tool calls inside
+  its original window: above `nCtx` 4096 llama.cpp swaps Phi's long-rope factors in and the
+  same prompt comes back as prose (measured 15/15 at 4096 vs 0/20 at 8192 — `docs/MODEL-RUNNERS.md`).
+  The codespace runner defaults to 4096 and says so in the task ledger if asked for more.
 - Ports/state: quota + audit + request-log are single-process file-based; OK for one gateway.
 
 ## Docs worth reading
 
+- `docs/FAILURES.md` — **read this before touching the Kaggle train/publish path.** The
+  ledger of every trap that path has already paid for: the verbatim symptom, what it cost,
+  the cause, and the probe or helper that now stands in front of it — plus the method
+  failures behind them (documenting a cause before measuring it, piping away the one line
+  that mattered, verifying a listing instead of the artifact).
 - `docs/HARNESS-INTEGRATION.md` — **start here for harness work.** The
   harness-agnostic contract: `GET /v1/capabilities`, which request fields are
   honoured, why the others 400 instead of being dropped, and how to prove the
@@ -253,3 +293,9 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
 - `docs/PYTHON-MIGRATION.md` — migration status; **M12** (agent-to-agent layer, message bus,
   MCP) is the planned next milestone. M0–M10 complete.
 - `README.md` — full user-facing docs + design rationale.
+
+The full index is [`docs/README.md`](docs/README.md). It also lists the training/setup docs
+(`QUICK-TRAIN.md`, `SETUP-TRAINING.md`), the dataset tooling (`REWRITE-DATASET.md`,
+`COLAB.md`, `WORKER-T4.md`), `PRODUCT.md` (historical: STATUS wins) and `CHANGELOG.md`.
+**Nothing in `docs/` is duplicated elsewhere** — the root keeps only `README.md`,
+`AGENTS.md`, and `python/README.md` (named by `pyproject.toml` as its `readme`).

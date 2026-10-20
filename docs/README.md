@@ -1,0 +1,43 @@
+# docs/
+
+Every document in this repository lives here, except the three that have to be at the root
+for tools to find them: [`../README.md`](../README.md) (the front door),
+[`../AGENTS.md`](../AGENTS.md) (the map an agent reads first), and
+[`../python/README.md`](../python/README.md) (the package's long description, which
+`pyproject.toml` names as `readme`).
+
+## Start here
+
+| doc | what it answers |
+|---|---|
+| [`STATUS.md`](STATUS.md) | **where the product is now** — what works, what is verified, the number that decides the fine-tune, what happens next |
+| [`FAILURES.md`](FAILURES.md) | **what already went wrong and how not to repeat it** — read before touching the Kaggle train/publish path |
+| [`HANDOFF.md`](HANDOFF.md) | **how it got here** — the decision history; §7k is the fine-tune |
+| [`WORKER-MODES.md`](WORKER-MODES.md) | the product picture: the two modes, and the invariant that the worker authors everything that leaves |
+| [`HARNESS-INTEGRATION.md`](HARNESS-INTEGRATION.md) | the harness contract: `/v1/capabilities`, which fields are honoured, how to prove the gate is on the path |
+
+## Reference
+
+| doc | what it covers |
+|---|---|
+| [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) | the worker's wire format and the dataset contract; §3 carries the measurements |
+| [`ASK-SPEC.md`](ASK-SPEC.md) | the ask/envelope protocol (Mode 1) |
+| [`MODEL-RUNNERS.md`](MODEL-RUNNERS.md) | the dashboard runner layer — ollama, llama.cpp, unsloth, codespaces — and the nCtx window |
+| [`PYTHON-MIGRATION.md`](PYTHON-MIGRATION.md) | the TS→Python migration map and milestone status |
+
+## Training and setup
+
+| doc | what it covers |
+|---|---|
+| [`QUICK-TRAIN.md`](QUICK-TRAIN.md) | the shortest path to `outfall train` |
+| [`SETUP-TRAINING.md`](SETUP-TRAINING.md) | glibc, codespace and Docker environments for training |
+| [`REWRITE-DATASET.md`](REWRITE-DATASET.md) | the dataset builder, validator and evaluator — code in `python/tools/rewrite_dataset/` |
+| [`COLAB.md`](COLAB.md) | the Colab/T4 training narrative, serving path, troubleshooting |
+| [`WORKER-T4.md`](WORKER-T4.md) | the 2026-10-10 T4 run and its scores |
+| [`PRODUCT.md`](PRODUCT.md) | the original product description — historical; STATUS wins where they disagree |
+
+## History
+
+| doc | what it covers |
+|---|---|
+| [`CHANGELOG.md`](CHANGELOG.md) | released versions, Keep a Changelog format |

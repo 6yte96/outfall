@@ -86,6 +86,7 @@
   </nav>
 
   <div class="top-right">
+    <button class="task-pill hidden" id="task-pill" title=""></button>
     <div class="chips" id="header-chips"></div>
     <button class="btn ghost" id="setup-btn" title="Install a local runner and pick a model">Setup</button>
     <button class="btn ghost quit" id="quit-btn" title="Stop the gateway process">Quit</button>
@@ -330,7 +331,7 @@
     <div class="page-head">
       <div>
         <h1>Chat</h1>
-        <p class="page-sub" id="chat-meta">Send a request the way a client would. Events shows the route it took.</p>
+        <p class="page-sub" id="chat-meta">Send a request the way a client would — every answer reports the route it took.</p>
       </div>
       <div class="row gap">
         <label class="field inline">
@@ -343,7 +344,7 @@
     <article class="workspace chat-card">
       <div class="chat-log" id="chat-log"></div>
       <div class="chat-composer">
-        <textarea id="chat-input" rows="2" placeholder="Ask something — then open Events to see worker / remote" spellcheck="false"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Ask something — the answer shows worker / remote, the gate outcome, and cost" spellcheck="false"></textarea>
         <button class="btn primary" id="chat-send">Send</button>
       </div>
     </article>
@@ -355,12 +356,16 @@
         <h1>Events</h1>
         <p class="page-sub">Live router trace: asks, privacy, delegation.</p>
       </div>
-      <div class="filters" id="ev-filters">
-        <button data-f="all" class="chip on">All</button>
-        <button data-f="ask" class="chip">Ask</button>
-        <button data-f="delegate" class="chip">Delegate</button>
-        <button data-f="privacy" class="chip">Privacy</button>
-        <button data-f="error" class="chip">Error</button>
+      <div class="row gap wrap">
+        <div class="filters" id="ev-filters">
+          <button data-f="all" class="chip on">All</button>
+          <button data-f="ask" class="chip">Ask</button>
+          <button data-f="delegate" class="chip">Delegate</button>
+          <button data-f="privacy" class="chip">Privacy</button>
+          <button data-f="error" class="chip">Error</button>
+        </div>
+        <button class="btn ghost sm" id="ev-pause" title="keep collecting events without scrolling the console">pause</button>
+        <button class="btn ghost sm" id="ev-clear">clear</button>
       </div>
     </div>
     <article class="workspace console-card">
@@ -372,16 +377,17 @@
     <div class="page-head">
       <div>
         <h1>Privacy audit</h1>
-        <p class="page-sub">What left the machine, and whether it was rewritten, redacted, or blocked.</p>
+        <p class="page-sub">What left the machine, and whether it was generalised, redacted, or blocked.</p>
       </div>
       <div class="row gap wrap">
         <input id="audit-q" class="search" placeholder="Search task / provider / model" spellcheck="false">
         <div class="filters" id="audit-outcomes">
           <button data-o="" class="chip on">All</button>
           <button data-o="pass" class="chip">Pass</button>
-          <button data-o="rewritten" class="chip">Rewritten</button>
+          <button data-o="generalised" class="chip">Generalised</button>
           <button data-o="redacted" class="chip">Redacted</button>
           <button data-o="blocked" class="chip">Blocked</button>
+          <button data-o="ask" class="chip">Ask</button>
         </div>
       </div>
     </div>
@@ -448,6 +454,19 @@
   <div class="hw" id="hw"></div>
   <div class="ro" id="ro"></div>
 </footer>
+
+<div id="log-drawer" class="log-drawer hidden">
+  <div class="ld-card">
+    <div class="ld-head">
+      <h3 id="ld-title">daemon log</h3>
+      <div class="row gap">
+        <button class="btn ghost sm" id="ld-refresh">refresh</button>
+        <button class="btn ghost sm" id="ld-close">close</button>
+      </div>
+    </div>
+    <pre class="ld-body" id="ld-body"></pre>
+  </div>
+</div>
 
 <script src="/dashboard/app.js"></script>
 </body>

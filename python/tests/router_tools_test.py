@@ -215,12 +215,12 @@ async def test_critical_info_never_reaches_the_remote_on_delegation(tmp_path) ->
     assert any(e.type == "privacy_sanitized" for e in res.events)
 
 
-async def test_skips_privacy_gate_in_legacy_mode(tmp_path) -> None:
-    """`legacyDelegation` is the only way to turn the gate off, so prove it works.
+async def test_legacy_delegation_no_longer_skips_the_gate(tmp_path) -> None:
+    """`legacyDelegation` is accepted, but it must not bypass the gate any more.
 
-    The brief carries the email so that, with the gate skipped, a raw value is
-    demonstrably forwarded. Without it there would be nothing to observe and the
-    test could not tell "gate disabled" from "nothing to redact".
+    It used to turn the gate off outright — at two independent call sites. The
+    only switch now is `privacy.enabled: false`. This pins that flipping the
+    legacy flag leaves the floor running and the raw email stay on the machine.
     """
     local = FakeLocal(["DELEGATE research needed — the user wants to reach alice@corp.com"])
     remote = FakeRemote("claude")
@@ -232,6 +232,125 @@ async def test_skips_privacy_gate_in_legacy_mode(tmp_path) -> None:
     res = await router.chat("analyze this: contact alice@corp.com")
 
     assert res.text == "fake remote answer"
+    assert any(e.type == "privacy_sanitized" for e in res.events)
+    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
+    assert "alice@corp.com" not in sent
+
+
+async def test_explicit_privacy_disabled_is_the_only_bypass(tmp_path) -> None:
+    """The one switch that turns the gate off is `privacy.enabled: false`.
+
+    Not a legacy flag, not a mode string — the key that names the gate itself.
+    When an operator sets it, the raw value demonstrably forwards (otherwise the
+    test could not tell "gate off" from "nothing to redact").
+    """
+    local = FakeLocal(["DELEGATE research needed — the user wants to reach alice@corp.com"])
+    remote = FakeRemote("claude")
+    config = _cfg_path(tmp_path)
+    with open(config, "w") as f:
+        json.dump({"privacy": {"enabled": False}}, f)
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat("analyze this: contact alice@corp.com")
+
+    assert res.text == "fake remote answer"
     assert not any(e.type == "privacy_sanitized" for e in res.events)
     sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
     assert "alice@corp.com" in sent
+
+
+async def test_remote_answer_is_rehydrated_for_the_client(tmp_path) -> None:
+    """The gate is one-way by construction; the vault makes it round-trip.
+
+    The remote only ever sees `[email]`, so its answer comes back quoting
+    `[email]`. Without rehydration every answer that mentions the user's own
+    context loses fidelity. The client gets the original back; what crossed
+    stays placeholders — both properties in one test.
+    """
+    local = FakeLocal(["DELEGATE research needed — the user wants to reach alice@corp.com"])
+    remote = FakeRemote("claude", result="I have emailed [email] about the plan.")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat("analyze this: contact alice@corp.com")
+
+    assert res.text == "I have emailed alice@corp.com about the plan."
+    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
+    assert "alice@corp.com" not in sent
+    assert "[email]" in sent
+
+
+async def test_max_cost_becomes_a_hard_output_token_cap(tmp_path) -> None:
+    """A dollar budget is enforced by conversion, not by prose.
+
+    With pricing configured, `maxCost` converts into the hard token cap passed
+    to the provider: $0.006 at $3/Mtok output allows 2000 tokens, which is what
+    the provider call must carry — not the 4096 default, and not a sentence in
+    the prompt asking the model to be careful.
+    """
+    local = FakeLocal(["DELEGATE write a short summary of the plan"])
+    remote = FakeRemote("claude")
+    config = _cfg_path(tmp_path)
+    with open(config, "w") as f:
+        json.dump(
+            {
+                "providers": [
+                    {
+                        "name": "claude",
+                        "type": "anthropic",
+                        "models": ["claude-3"],
+                        "apiKey": "test-key",
+                        "pricing": {"inputPerMtok": 3, "outputPerMtok": 3},
+                    }
+                ],
+                "delegation": {"defaults": {"maxCost": 0.006, "maxIterations": 3, "timeoutSec": 120}},
+            },
+            f,
+        )
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
+
+    await router.chat("summarise the plan")
+
+    assert len(remote.calls) == 1
+    opts = remote.options[0]
+    assert opts is not None
+    # $0.006 at $3/Mtok allows 2000 output tokens, and the brief's own input
+    # cost is deducted first — so the cap lands just under 2000 rather than at
+    # the 4096 default. `policy_test.py` pins the exact arithmetic; this pins
+    # that the cap the provider actually sees comes from the budget.
+    assert 1900 < opts.max_tokens < 2000
+
+
+async def test_budget_skip_when_input_alone_exceeds_max_cost(tmp_path) -> None:
+    """A target the budget cannot afford is skipped before anything leaves.
+
+    Input costs count too: with $1000/Mtok input pricing, the brief alone spends
+    more than a $0.001 budget. The right outcome is no call at all — plus a
+    `budget_skip` event and an honest error — not a request that is over budget
+    before the model writes a token.
+    """
+    local = FakeLocal(["DELEGATE write a short summary of the plan"])
+    remote = FakeRemote("claude")
+    config = _cfg_path(tmp_path)
+    with open(config, "w") as f:
+        json.dump(
+            {
+                "providers": [
+                    {
+                        "name": "claude",
+                        "type": "anthropic",
+                        "models": ["claude-3"],
+                        "apiKey": "test-key",
+                        "pricing": {"inputPerMtok": 1000, "outputPerMtok": 1000},
+                    }
+                ],
+                "delegation": {"defaults": {"maxCost": 0.001, "maxIterations": 3, "timeoutSec": 120}},
+            },
+            f,
+        )
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat("summarise the plan")
+
+    assert remote.calls == []
+    assert any(e.type == "budget_skip" for e in res.events)
+    assert "budget-exhausted" in res.text

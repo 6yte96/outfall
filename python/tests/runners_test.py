@@ -590,6 +590,46 @@ def test_register_model_file_links_and_validates(tmp_path) -> None:  # noqa: ANN
     asyncio.run(close())
 
 
+def test_delete_model_removes_link_not_target(tmp_path) -> None:  # noqa: ANN001
+    """Deleting a registered GGUF must free the managed-dir entry, never the
+    original file it points at — a web UI deleting the user's weights elsewhere
+    on disk would be an unforgivable side effect."""
+    import asyncio
+
+    src = tmp_path / "weights" / "precious.gguf"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"x" * 32)
+    models_dir = tmp_path / "lib"
+    models_dir.mkdir()
+
+    class StubRouter:  # noqa: D401
+        local = None
+        config = None
+
+        async def apply_config(self, patch: dict) -> None:
+            pass
+
+    m = RunnerManager(StubRouter())  # type: ignore[arg-type]
+    m.llamacpp = LlamaCppRunner(str(models_dir))  # type: ignore[assignment]  # noqa: ERA001
+
+    out = m.register_model_file(str(src))
+    assert out["ok"] is True
+    res = asyncio.run(m.delete_model("precious.gguf", "llama.cpp"))
+    assert res["ok"] is True
+    assert not (models_dir / "precious.gguf").exists()
+    assert src.exists(), "the original weights outside the models dir must survive"
+
+    (models_dir / "junk.gguf").write_bytes(b"y" * 64)
+    res2 = asyncio.run(m.delete_model("junk.gguf", "llama.cpp"))
+    assert res2["ok"] is True and res2["freedBytes"] == 64
+    assert not (models_dir / "junk.gguf").exists()
+
+    res3 = asyncio.run(m.delete_model("nope.gguf", "llama.cpp"))
+    assert res3["ok"] is False
+
+    asyncio.run(m.llamacpp.aclose())
+
+
 def test_connect_endpoint_applies_openai_patch() -> None:  # noqa: ANN001
     """connecting an openai-compatible endpoint patches local→openai with the
     given base URL and model; no network is touched."""
@@ -676,3 +716,56 @@ def test_quit_endpoint_invokes_callback(tmp_path) -> None:  # noqa: ANN001
         assert r.status_code == 400
 
     asyncio.run(router.stop())
+
+
+# ---------------------------------------------------------------------------
+# Task ledger durability
+# ---------------------------------------------------------------------------
+
+
+def test_task_ledger_survives_a_restart_as_interrupted(tmp_path) -> None:  # noqa: ANN001
+    """A restart must not silently vaporise an in-flight transfer.
+
+    Only active tasks are persisted — those are the ones a restart can strand.
+    On the next boot they surface as `interrupted` so the dashboard can say
+    what happened instead of showing an empty list.
+    """
+
+    class _R:
+        local = None
+        config = SimpleNamespace(local=None)
+
+    state = str(tmp_path / "runner-tasks.json")
+    m1 = RunnerManager(_R(), state_path=state)  # type: ignore[arg-type]
+    m1._task("download:model.gguf", 42, "downloading", detail="1.2 GB / 2.8 GB")
+
+    m2 = RunnerManager(_R(), state_path=state)  # type: ignore[arg-type]
+    task = m2.tasks["download:model.gguf"]
+    assert task["status"] == "interrupted"
+    assert task["done"] is True
+    assert "gateway restarted" in task["detail"]
+
+
+def test_finished_tasks_are_not_persisted(tmp_path) -> None:  # noqa: ANN001
+    """The ledger is for recovery, not history: done tasks are UI, not state."""
+
+    class _R:
+        local = None
+        config = SimpleNamespace(local=None)
+
+    state = str(tmp_path / "runner-tasks.json")
+    m1 = RunnerManager(_R(), state_path=state)  # type: ignore[arg-type]
+    m1._task("pull:phi", 100, "done", detail="ok", done=True)
+    assert RunnerManager(_R(), state_path=state).tasks == {}  # type: ignore[arg-type]
+
+
+def test_task_ledger_is_off_without_a_state_path(tmp_path) -> None:  # noqa: ANN001
+    """Persistence is opt-in — tests and library constructions stay in-memory."""
+
+    class _R:
+        local = None
+        config = SimpleNamespace(local=None)
+
+    m = RunnerManager(_R())  # type: ignore[arg-type]
+    m._task("download:x", 1, "downloading")
+    assert not list(tmp_path.glob("*.json"))

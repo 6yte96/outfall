@@ -8,7 +8,8 @@ compatible endpoints. These tests pin the contract it relies on:
 - parameters the router cannot honour are **rejected**, not silently dropped —
   the same failure class as the `num_ctx` bug, where a client asked for
   something and got different behaviour with no error;
-- tools are refused, because the router has no tool surface;
+- tools are **relayed**, never executed: definitions and history go through,
+  calls come back, and nothing runs server-side;
 - the privacy gate still applies on the path a harness actually uses.
 """
 
@@ -18,14 +19,44 @@ import json
 
 import httpx
 import pytest
+import respx
 
 from outfall.core.router import Outfall, RouterDeps
 from outfall.gateway.gateway import LlmGateway
-from outfall.gateway.openai import IGNORED_FIELD_NOTES, SUPPORTED_PARAMS, unsupported_params
+from outfall.gateway.openai import (
+    IGNORED_FIELD_NOTES,
+    SUPPORTED_PARAMS,
+    relay_messages_from_openai,
+    unsupported_params,
+    validate_stream_options,
+    validate_tools,
+)
+from outfall.providers.local.base import GenerateResult
+from outfall.providers.local.base import LoadOptions as LocalLoadOptions
+from outfall.providers.local.completion_host import CompletionHostProvider
 
 from .helpers import FakeLocal, FakeRemote
 
 AUTH = {"Authorization": "Bearer test-token", "Content-Type": "application/json"}
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "bash",
+            "description": "Run a shell command",
+            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+        },
+    }
+]
+
+
+def _call(call_id: str = "call_1", command: str = "ls") -> dict:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": "bash", "arguments": f'{{"command": "{command}"}}'},
+    }
 
 
 def _cfg_path(tmp_path, extra: dict | None = None) -> str:
@@ -85,7 +116,8 @@ async def test_capabilities_describe_the_real_surface(tmp_path) -> None:
         for name in chat["supports"]:
             assert name not in IGNORED_FIELD_NOTES, f"{name} is claimed supported but listed unsupported"
 
-        assert data["tools"]["supported"] is False
+        assert data["tools"]["supported"] is True
+        assert "executes nothing" in data["tools"]["relay"]
         assert "deterministic" in data["privacy"]["redaction"]
         assert "router" in data["models"]
     finally:
@@ -100,12 +132,43 @@ async def test_capabilities_describe_the_real_surface(tmp_path) -> None:
 
 def test_unsupported_params_detects_unknown_fields() -> None:
     assert unsupported_params({"model": "router", "messages": []}) == []
-    assert unsupported_params({"tools": []}) == ["tools"]
+    # tools/tool_choice are honoured now: relayed, not rejected.
+    assert unsupported_params({"tools": [], "tool_choice": "auto"}) == []
     assert unsupported_params({"stop": ["x"], "seed": 1}) == ["seed", "stop"]
 
 
-async def test_tools_are_rejected_not_ignored(tmp_path) -> None:
-    """The single most important rejection: no silent tool passthrough."""
+def test_validate_tools_names_the_problem() -> None:
+    assert validate_tools(TOOLS) is None
+    assert validate_tools([]) is None
+    assert "array" in (validate_tools("nope") or "")
+    assert "type" in (validate_tools([{"type": "web_search"}]) or "")
+    assert "name" in (validate_tools([{"type": "function", "function": {}}]) or "")
+
+
+def test_relay_messages_preserve_tool_history() -> None:
+    """Assistant tool_calls and tool results survive the flatten, unlike the
+    prose flatten, which exists to strip a chat down to text."""
+    out = relay_messages_from_openai(
+        [
+            {"role": "system", "content": "be terse"},
+            {"role": "user", "content": "list files"},
+            {"role": "assistant", "content": "", "tool_calls": [_call()]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "a.py\nb.py"},
+        ]
+    )
+    assert out[0] == {"role": "system", "content": "be terse"}
+    assert out[2]["content"] == ""
+    assert out[2]["tool_calls"][0]["function"]["name"] == "bash"
+    assert out[2]["tool_calls"][0]["function"]["arguments"] == '{"command": "ls"}'
+    assert out[3] == {"role": "tool", "tool_call_id": "call_1", "content": "a.py\nb.py"}
+
+
+def test_relay_messages_reject_unknown_roles() -> None:
+    with pytest.raises(ValueError, match="function"):
+        relay_messages_from_openai([{"role": "function", "name": "x", "content": "y"}])
+
+
+async def test_bad_tools_are_rejected_with_the_reason(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["ok"]))
     try:
         res = await _post(
@@ -113,14 +176,296 @@ async def test_tools_are_rejected_not_ignored(tmp_path) -> None:
             {
                 "model": "router",
                 "messages": [{"role": "user", "content": "hi"}],
-                "tools": [{"type": "function", "function": {"name": "x"}}],
+                "tools": [{"type": "function", "function": {}}],
             },
         )
         assert res.status_code == 400
         err = res.json()["error"]
-        assert "tools" in err["message"]
         assert err["param"] == "tools"
-        assert "no tool surface" in err["message"]
+        assert "name" in err["message"]
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_tools_reach_the_worker_and_calls_come_back(tmp_path) -> None:
+    """The harness owns the loop: definitions go in, calls come out, nothing runs."""
+    local = FakeLocal([GenerateResult(text="", tool_calls=[_call()])])
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        res = await _post(
+            base,
+            {"model": "router", "messages": [{"role": "user", "content": "list files"}], "tools": TOOLS},
+        )
+        assert res.status_code == 200
+        choice = res.json()["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        assert choice["message"]["tool_calls"] == [_call()]
+        # The definition reached the model unchanged…
+        assert local.last_options is not None
+        assert local.last_options.tools == TOOLS
+        # …and the router did not become an executor: the call is relayed.
+        assert local.prompt_history[-1][0]["role"] == "user"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_a_completion_host_worker_returns_a_structured_call(tmp_path) -> None:
+    """A host that only completes still yields tool calls.
+
+    This is the arrangement the product runs on: the worker host renders nothing
+    and parses nothing, outfall sends the protocol bytes and reads the reply, and
+    the harness receives a normal OpenAI-shaped call. The host here is a real
+    `CompletionHostProvider` talking to a mocked llama.cpp-style endpoint — the
+    fake is the *network*, not the worker. respx is scoped to that one route
+    because this test also makes real requests to its own gateway.
+    """
+    worker_response = httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "text": '[{"name": "bash", "arguments": {"command": "ls"}}]',
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 18},
+        },
+    )
+    host = CompletionHostProvider("http://worker.test/v1", "phi4-mini")
+    await host.load("phi4-mini", LocalLoadOptions(n_ctx=8192))
+    with respx.mock(assert_all_mocked=False) as mock:
+        mock.post("http://worker.test/v1/completions").mock(return_value=worker_response)
+        gw, router, base = await _start(tmp_path, local=host)
+        # respx auto-mocks *unmatched* requests with an empty 200 when
+        # assert_all_mocked is off, so this test's own calls to its gateway need
+        # an explicit pass-through: the fake here is one host, not the network.
+        mock.route(url__startswith=base).pass_through()
+        try:
+            res = await _post(
+                base,
+                {
+                    "model": "router",
+                    "messages": [{"role": "user", "content": "list files"}],
+                    "tools": TOOLS,
+                },
+            )
+            assert res.status_code == 200
+            choice = res.json()["choices"][0]
+            assert choice["finish_reason"] == "tool_calls"
+            calls = choice["message"]["tool_calls"]
+            assert calls[0]["function"]["name"] == "bash"
+            assert json.loads(calls[0]["function"]["arguments"]) == {"command": "ls"}
+            # The call is not also prose the harness would have to parse.
+            assert choice["message"].get("content") in (None, "")
+        finally:
+            await gw.close()
+            await router.stop()
+
+
+async def test_tool_history_is_preserved_for_the_worker(tmp_path) -> None:
+    """A continuation turn carries the assistant's call and the tool result."""
+    history = [
+        {"role": "user", "content": "list files"},
+        {"role": "assistant", "content": "", "tool_calls": [_call()]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "a.py\nb.py"},
+    ]
+    local = FakeLocal(["Two files: a.py and b.py."])
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        res = await _post(base, {"model": "router", "messages": history, "tools": TOOLS})
+        assert res.status_code == 200
+        sent = local.prompt_history[-1]
+        assert sent[-1]["role"] == "tool"
+        assert sent[-1]["tool_call_id"] == "call_1"
+        assert sent[-2]["tool_calls"][0]["function"]["name"] == "bash"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_streaming_relays_tool_calls_and_finishes_with_tool_calls(tmp_path) -> None:
+    local = FakeLocal([GenerateResult(text="", tool_calls=[_call()])])
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        chunks: list[dict] = []
+        async with httpx.AsyncClient(timeout=30) as client, client.stream(
+            "POST",
+            f"{base}/v1/chat/completions",
+            headers=AUTH,
+            content=json.dumps(
+                {
+                    "model": "router",
+                    "messages": [{"role": "user", "content": "list files"}],
+                    "tools": TOOLS,
+                    "stream": True,
+                }
+            ),
+        ) as res:
+            assert res.status_code == 200
+            async for line in res.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                chunks.append(json.loads(payload))
+        tool_deltas = [
+            c["choices"][0]["delta"]["tool_calls"]
+            for c in chunks
+            if c["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_deltas, "tool calls must be relayed on the stream"
+        assert tool_deltas[-1][0]["index"] == 0
+        assert tool_deltas[-1][0]["function"]["name"] == "bash"
+        final = [c for c in chunks if "outfall" in c]
+        assert final[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_relay_refuses_a_turn_the_worker_context_cannot_hold(tmp_path) -> None:
+    """No silent truncation.
+
+    A runtime that cannot hold the prompt drops part of it, and the model then
+    answers from a half-rendered tool set — the `num_ctx` failure class. The turn
+    is refused with the numbers in it, and nothing reaches the runtime.
+    """
+    local = FakeLocal(["should never run"], context_max=1024)
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        res = await _post(
+            base,
+            {
+                "model": "router",
+                "messages": [{"role": "user", "content": "x" * 8000}],
+                "tools": TOOLS,
+            },
+        )
+        assert res.status_code == 400
+        err = res.json()["error"]
+        assert err["type"] == "invalid_request_error"
+        assert "1024" in err["message"]
+        assert local.prompt_history == []
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_relay_serves_a_turn_that_fits_the_worker_context(tmp_path) -> None:
+    """The guard is a fit check, not a blanket refusal."""
+    local = FakeLocal(["fine"])
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        res = await _post(
+            base,
+            {
+                "model": "router",
+                "messages": [{"role": "user", "content": "list files"}],
+                "tools": TOOLS,
+            },
+        )
+        assert res.status_code == 200
+        assert len(local.prompt_history) == 1
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_relay_caps_output_to_the_room_the_context_has_left(tmp_path) -> None:
+    """A 32K output request is trimmed to the window, not passed through.
+
+    Nothing is invented: the cap is the honest maximum the worker's context can
+    hold after the prompt, and reaching it is reported as `length`.
+    """
+    local = FakeLocal([GenerateResult(text="partial", finish_reason="length")])
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        res = await _post(
+            base,
+            {
+                "model": "router",
+                "messages": [{"role": "user", "content": "list files"}],
+                "max_tokens": 32768,
+            },
+        )
+        assert res.status_code == 200
+        assert local.last_options is not None
+        assert local.last_options.max_tokens < 32768
+        assert res.json()["choices"][0]["finish_reason"] == "length"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_local_relay_streams_tokens_as_they_are_generated(tmp_path) -> None:
+    """A CPU-bound turn must not sit silent.
+
+    The provider streams into `on_token`, so the SSE carries deltas while the
+    model is still generating instead of one blob at the end.
+    """
+    local = FakeLocal(["hello there friend"])
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        deltas: list[str] = []
+        async with httpx.AsyncClient(timeout=30) as client, client.stream(
+            "POST",
+            f"{base}/v1/chat/completions",
+            headers=AUTH,
+            content=json.dumps(
+                {
+                    "model": "router",
+                    "messages": [{"role": "user", "content": "greet me"}],
+                    "tools": TOOLS,
+                    "stream": True,
+                }
+            ),
+        ) as res:
+            assert res.status_code == 200
+            async for line in res.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                delta = json.loads(payload)["choices"][0]["delta"].get("content")
+                if delta:
+                    deltas.append(delta)
+        assert "".join(deltas) == "hello there friend"
+        assert len(deltas) > 1, "tokens should arrive as they are generated"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_remote_relay_forwards_tools_and_gates_the_whole_conversation(tmp_path) -> None:
+    """On the remote route the harness conversation crosses, so the gate covers
+    all of it — tool results included — and tool calls come back rehydrated."""
+    remote = FakeRemote("openai", result="done", tool_calls=[_call()])
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["unused"]), remotes=[remote])
+    try:
+        res = await _post(
+            base,
+            {
+                "model": "router",
+                "messages": [
+                    {"role": "user", "content": "mail alice@corp.com the listing"},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "copied alice@corp.com"},
+                ],
+                "tools": TOOLS,
+            },
+        )
+        assert res.status_code == 200
+        assert len(remote.calls) == 1
+        sent = json.dumps(remote.calls[0]["messages"])
+        assert "alice@corp.com" not in sent
+        assert "[email]" in sent
+        assert remote.options[-1] is not None
+        assert remote.options[-1].tools == TOOLS
+        choice = res.json()["choices"][0]
+        assert choice["message"]["tool_calls"][0]["function"]["name"] == "bash"
     finally:
         await gw.close()
         await router.stop()
@@ -134,6 +479,51 @@ async def test_other_unhonoured_fields_are_rejected(tmp_path, field: str) -> Non
         res = await _post(base, payload)
         assert res.status_code == 400, f"{field} should be rejected"
         assert field in res.json()["error"]["message"]
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+def test_stream_options_validator() -> None:
+    assert validate_stream_options({"include_usage": True}) is None
+    assert "key" in (validate_stream_options({"include_usage": True, "chunk_size": 1}) or "")
+    assert "boolean" in (validate_stream_options({"include_usage": "yes"}) or "")
+    assert "object" in (validate_stream_options(True) or "")
+
+
+async def test_store_false_and_include_usage_are_accepted(tmp_path) -> None:
+    """A harness that sends OpenAI's housekeeping fields is not punished.
+
+    Both are honoured by construction: nothing is persisted, and usage rides
+    the final chunk — so neither is a silent lie.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["ok"]))
+    try:
+        res = await _post(
+            base,
+            {
+                "model": "router",
+                "messages": [{"role": "user", "content": "hi"}],
+                "store": False,
+                "stream_options": {"include_usage": True},
+            },
+        )
+        assert res.status_code == 200
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_store_true_is_refused_not_ignored(tmp_path) -> None:
+    """`store: true` asks for something that does not exist here."""
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["ok"]))
+    try:
+        res = await _post(
+            base,
+            {"model": "router", "messages": [{"role": "user", "content": "hi"}], "store": True},
+        )
+        assert res.status_code == 400
+        assert res.json()["error"]["param"] == "store"
     finally:
         await gw.close()
         await router.stop()
@@ -190,7 +580,11 @@ async def test_anthropic_surface_rejects_unsupported_too(tmp_path) -> None:
             path="/v1/messages",
         )
         assert res.status_code == 400
-        assert "tools" in res.json()["error"]["message"]
+        message = res.json()["error"]["message"]
+        assert "tools" in message
+        # The OpenAI surface relays tools now; this endpoint says where they live
+        # instead of borrowing the old "no tool surface" reason.
+        assert "chat/completions" in message
     finally:
         await gw.close()
         await router.stop()
@@ -266,6 +660,86 @@ async def test_model_catalog_advertises_the_worker_and_remotes(tmp_path) -> None
         for mid in ids:
             r = await _post(base, {"model": mid, "messages": [{"role": "user", "content": "hi"}]})
             assert r.status_code == 200, f"model id {mid} was advertised but not routable"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# The response says which route it took
+# ---------------------------------------------------------------------------
+
+
+async def test_response_reports_the_route_it_took_when_the_worker_answers(tmp_path) -> None:
+    """A client should not have to correlate the event stream to learn the route.
+
+    Without this, the dashboard (or any harness) has to guess from timing which
+    of its requests produced which events — wrong the moment two overlap.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["Paris"]))
+    try:
+        res = await _post(base, {"model": "router", "messages": [{"role": "user", "content": "hi"}]})
+        assert res.status_code == 200
+        outfall = res.json()["outfall"]
+        assert outfall["route"] == "worker"
+        assert outfall["model"] == "fake-1.5b"
+        assert outfall["provider"] is None
+        assert outfall["privacy"] is None
+        assert outfall["gated"] is True
+        assert outfall["cost"] == 0
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_delegated_response_reports_provider_and_privacy_outcome(tmp_path) -> None:
+    local = FakeLocal(["DELEGATE need help — mail alice@corp.com about it"])
+    remote = FakeRemote("openai")
+    gw, router, base = await _start(tmp_path, local=local, remotes=[remote])
+    try:
+        res = await _post(base, {"model": "router", "messages": [{"role": "user", "content": "hi"}]})
+        assert res.status_code == 200
+        data = res.json()
+        outfall = data["outfall"]
+        assert outfall["route"] == "remote"
+        assert outfall["provider"] == "openai"
+        assert isinstance(outfall["model"], str)
+        assert outfall["privacy"]["outcome"] in ("generalised", "redacted")
+        # The gate generalised the email away before the detector ever saw it,
+        # so the evidence is in `generalised` — and the raw value in neither.
+        assert outfall["privacy"]["generalised"]["email"] == 1
+        assert outfall["cost"] > 0
+        assert "alice@corp.com" not in json.dumps(outfall)
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_streaming_final_chunk_reports_the_route(tmp_path) -> None:
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["Paris"]))
+    try:
+        chunks: list[dict] = []
+        async with httpx.AsyncClient(timeout=30) as client, client.stream(
+            "POST",
+            f"{base}/v1/chat/completions",
+            headers=AUTH,
+            content=json.dumps(
+                {"model": "router", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+            ),
+        ) as res:
+            assert res.status_code == 200
+            async for line in res.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                chunks.append(json.loads(payload))
+        assert chunks, "no SSE chunks arrived"
+        final = [c for c in chunks if "outfall" in c]
+        assert final, "final chunk must carry the route summary"
+        assert final[-1]["outfall"]["route"] == "worker"
+        assert final[-1]["choices"][0]["finish_reason"] == "stop"
     finally:
         await gw.close()
         await router.stop()

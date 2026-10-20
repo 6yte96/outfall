@@ -6,13 +6,15 @@ import asyncio
 import contextlib
 import hmac
 import inspect
+import os
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from outfall.core.router import ChatMessagesOptions, TargetHint
 
@@ -39,6 +41,10 @@ from .providers_api import (
 )
 from .runners_api import (
     handle_api_setup,
+    handle_codespace_down,
+    handle_codespace_log,
+    handle_codespace_status,
+    handle_codespace_up,
     handle_models_convert,
     handle_models_delete,
     handle_models_download,
@@ -62,6 +68,29 @@ from .util import anthropic_error, cors_headers_for, oai_error
 _BEARER_RE = re.compile(r"^Bearer\s+(.+)$", re.IGNORECASE)
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
+# Scopes. One token used to authorise everything at once — the dashboard's
+# control plane and the LLM surface. That is fine on loopback and too coarse as
+# soon as the gateway is reachable from a tailnet or LAN, where a key pasted
+# into third-party code should not be able to edit config or quit the process.
+SCOPE_LLM = "llm"
+SCOPE_READ = "read"
+SCOPE_CONTROL = "control"
+FULL_SCOPES = frozenset({SCOPE_LLM, SCOPE_READ, SCOPE_CONTROL})
+
+
+@dataclass(frozen=True)
+class ApiKey:
+    """A token with the scopes it may exercise.
+
+    `llm` covers `/v1/*` (chat, models, capabilities). `read` covers GET
+    `/api/*` (status, runners, models, audit, events). `control` covers
+    everything that mutates: config, runner ops, provider keys, quit.
+    """
+
+    token: str
+    scopes: frozenset[str] = FULL_SCOPES
+
+
 # Routes reachable without a token. Everything else is gated by the auth
 # middleware. The dashboard HTML is public because it contains no secrets and no
 # data — every `/api/*` and `/v1/*` endpoint it calls still requires the token.
@@ -71,6 +100,12 @@ PUBLIC_PATHS = (
     "/healthz",
     "/dashboard",
 )
+
+# Public by exact match, read methods only. The bare root lands a human on the
+# dashboard instead of a JSON 401 that reads as "the gateway is down". It
+# cannot live in PUBLIC_PATHS: the prefix match there would make every path
+# public. GET/HEAD only, so a future POST / never inherits the exemption.
+PUBLIC_LANDING = ("/",)
 
 
 def _tokens_equal(got: str, expected: str) -> bool:
@@ -91,18 +126,30 @@ class LlmGateway:
         auth_token: str | None = None,
         read_only: bool = False,
         on_quit: Callable[[], Any] | None = None,
+        api_keys: list[ApiKey] | None = None,
     ) -> None:
         self.router = router
         self.port = port
         self.host = host
         self.auth_token = auth_token
+        # `auth_token` is the shorthand for a full-scope key (back-compat with
+        # every existing serve invocation and test); `api_keys` adds scoped
+        # ones on top.
+        self.api_keys: list[ApiKey] = list(api_keys or [])
+        if auth_token:
+            self.api_keys.insert(0, ApiKey(auth_token, FULL_SCOPES))
         self.read_only = read_only
         self.on_quit = on_quit
         self._server: uvicorn.Server | None = None
         self._serve_task: asyncio.Task | None = None
         from outfall.core.runners.manager import RunnerManager
 
-        self.runners = RunnerManager(router)
+        # Persist the runner task ledger so a restart does not silently vaporise
+        # an in-flight multi-GB download — it shows as `interrupted` instead.
+        self.runners = RunnerManager(
+            router,
+            state_path=os.environ.get("OUTFALL_TASKS_PATH") or "~/.outfall/runner-tasks.json",
+        )
         from outfall.core.runners.setup import SetupManager
 
         self.setup = SetupManager(self.runners)
@@ -133,21 +180,43 @@ class LlmGateway:
         # guard, which meant a new route that forgot it was silently public.
         # Anything not in PUBLIC_PATHS must present the token; there is no
         # per-route opt-out, so forgetting is not possible.
+        #
+        # Scopes are enforced here too: `llm` for /v1/*, `read` for GET /api/*,
+        # `control` for everything mutating. A scoped key that reaches for
+        # something outside its surface gets 403 — the token is valid, the
+        # request is not.
         @app.middleware("http")
         async def _auth(request: Request, call_next: Callable) -> Any:
             path = request.url.path
-            gated = not any(path == p or path.startswith(p) for p in PUBLIC_PATHS)
-            if gated and not self.authorized(request):
-                # Answer in the caller's dialect: a client using x-api-key
-                # expects Anthropic's error shape.
-                if "x-api-key" in request.headers:
+            # The bare root is a human landing spot, not an API surface — see
+            # PUBLIC_LANDING. Opening `http://host:8787/` (or the tailnet name
+            # with no path) used to answer a JSON 401, which reads as "the
+            # gateway is down". Everything else stays gated.
+            landing = path in PUBLIC_LANDING and request.method in ("GET", "HEAD")
+            gated = not landing and not any(path == p or path.startswith(p) for p in PUBLIC_PATHS)
+            if gated:
+                scopes = self.scopes_for(request)
+                anthropic_style = "x-api-key" in request.headers
+                if scopes is None:
+                    # Answer in the caller's dialect: a client using x-api-key
+                    # expects Anthropic's error shape.
+                    if anthropic_style:
+                        return JSONResponse(
+                            anthropic_error(401, "Invalid API key provided", "authentication_error"),
+                            status_code=401,
+                        )
                     return JSONResponse(
-                        anthropic_error(401, "Invalid API key provided", "authentication_error"),
-                        status_code=401,
+                        oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401
                     )
-                return JSONResponse(
-                    oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401
-                )
+                needed = self._required_scope(request)
+                if needed is not None and needed not in scopes:
+                    msg = f"This key lacks the '{needed}' scope required for {request.method} {path}"
+                    if anthropic_style:
+                        return JSONResponse(
+                            anthropic_error(403, msg, "permission_error"),
+                            status_code=403,
+                        )
+                    return JSONResponse(oai_error(403, msg, "permission_error"), status_code=403)
             return await call_next(request)
 
         @app.get("/health")
@@ -157,6 +226,16 @@ class LlmGateway:
         @app.get("/healthz")
         async def healthz() -> Any:
             return {"ok": True, "service": "outfall"}
+
+        @app.get("/")
+        async def root(request: Request) -> Any:
+            """Land a bare-host visit on the dashboard.
+
+            The query string rides along, so the one-link login
+            (`http://host:8787/?token=…`) still authenticates after the hop.
+            """
+            query = f"?{request.url.query}" if request.url.query else ""
+            return RedirectResponse(url=f"/dashboard{query}", status_code=307)
 
         @app.get("/v1/capabilities")
         async def capabilities(request: Request) -> Any:
@@ -180,20 +259,33 @@ class LlmGateway:
                     "unsupported": dict(sorted(IGNORED_FIELD_NOTES.items())),
                 },
                 "tools": {
-                    "supported": False,
-                    "note": "the router executes nothing on the caller's behalf; "
-                    "the calling harness owns the tool loop and the agent loop",
+                    "supported": True,
+                    "path": "/v1/chat/completions (OpenAI protocol; /v1/messages rejects tools)",
+                    "relay": "tool definitions are forwarded to the model and its tool calls are "
+                    "relayed back verbatim; the router executes nothing",
+                    "route": "with tools present, model 'router' prefers a configured remote "
+                    "(privacy-gated) and falls back to the local worker when no remote exists",
+                    "history": "assistant.tool_calls and role 'tool' messages are preserved through "
+                    "the gate, including the arguments the gate rewrites",
+                },
+                "wire_notes": {
+                    "store": "always false — outfall persists no completion; `store: true` is rejected",
+                    "stream_options": {
+                        "include_usage": "always honoured; usage rides the final chunk"
+                    },
                 },
                 "models": {
                     "router": "worker-first: the local worker answers what it can, "
-                    "escalates the rest through the privacy gate",
+                    "escalates the rest through the privacy gate. In an agentic turn "
+                    "(tools present) 'router' prefers the remote and the gate covers the "
+                    "whole conversation — the harness authors it, not the worker",
                     "local": "force the local worker; no delegation",
                     "provider/model": "force one remote provider, still privacy-gated",
                 },
                 "privacy": {
                     "redaction": "deterministic — detect, redact, rescan, block if still critical",
-                    "applies_to": "every outbound delegation; nothing reaches a remote ungated "
-                    "unless legacyDelegation is enabled",
+                    "applies_to": "every outbound delegation and teacher ask; the gate runs "
+                    "whenever privacy.enabled is true — legacyDelegation no longer bypasses it",
                     "audit": "append-only JSONL of every outbound call",
                 },
                 "auth": ["Authorization: Bearer <token>", "x-api-key: <token>"],
@@ -292,6 +384,22 @@ class LlmGateway:
         async def api_worker_connect(request: Request) -> Any:
             return await handle_worker_connect(self, request)
 
+        @app.get("/api/codespace")
+        async def api_codespace(request: Request) -> Any:
+            return await handle_codespace_status(self)
+
+        @app.post("/api/codespace/up")
+        async def api_codespace_up(request: Request) -> Any:
+            return await handle_codespace_up(self, request)
+
+        @app.post("/api/codespace/down")
+        async def api_codespace_down(request: Request) -> Any:
+            return await handle_codespace_down(self, request)
+
+        @app.get("/api/codespace/log")
+        async def api_codespace_log(request: Request) -> Any:
+            return await handle_codespace_log(self, request)
+
         @app.get("/api/setup")
         async def api_setup(request: Request) -> Any:
             return await handle_api_setup(self, request)
@@ -383,22 +491,53 @@ class LlmGateway:
         temperature: float | None = None,
         max_tokens: int | None = None,
         on_token: Callable[[str], None] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any = None,
     ) -> ChatMessagesOptions:
-        return ChatMessagesOptions(target=target, temperature=temperature, max_tokens=max_tokens, on_token=on_token)
+        return ChatMessagesOptions(
+            target=target,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            on_token=on_token,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
 
     def authorized(self, request: Request) -> bool:
-        token = self.auth_token
-        if not token:
-            return True
+        """Back-compat helper: does any configured key authenticate this request?"""
+        return self.scopes_for(request) is not None
+
+    def scopes_for(self, request: Request) -> frozenset[str] | None:
+        """The scopes of the key on this request, or None when it has none.
+
+        No keys configured means auth is off entirely (loopback-only binding is
+        enforced in `start()`), so every scope is granted.
+        """
+        if not self.api_keys:
+            return FULL_SCOPES
+        candidates: list[str] = []
         key = request.headers.get("x-api-key")
-        if key is not None and _tokens_equal(key, token):
-            return True
+        if key is not None:
+            candidates.append(key)
         auth = request.headers.get("authorization")
         if auth:
             m = _BEARER_RE.match(auth)
-            if m and _tokens_equal(m.group(1), token):
-                return True
-        return False
+            if m:
+                candidates.append(m.group(1))
+        for api_key in self.api_keys:
+            for candidate in candidates:
+                if _tokens_equal(candidate, api_key.token):
+                    return api_key.scopes
+        return None
+
+    def _required_scope(self, request: Request) -> str | None:
+        """Which scope this request needs, or None when none is required."""
+        path = request.url.path
+        if path.startswith("/v1/"):
+            return SCOPE_LLM
+        if path.startswith("/api/"):
+            return SCOPE_READ if request.method in ("GET", "HEAD") else SCOPE_CONTROL
+        return None
 
     def model_catalog(self) -> list[dict]:
         out: list[dict] = [{"id": "router", "provider": "router", "local": False}]
@@ -416,7 +555,7 @@ class LlmGateway:
     async def start(self) -> int:
         if self._server:
             return self._bound_port()
-        if not self.auth_token and self.host not in _LOOPBACK_HOSTS:
+        if not self.api_keys and self.host not in _LOOPBACK_HOSTS:
             raise ValueError("auth_token is required when binding to a non-loopback address; pass --api-key")
         config = uvicorn.Config(
             self.app,

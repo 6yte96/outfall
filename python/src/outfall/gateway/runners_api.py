@@ -326,8 +326,128 @@ async def handle_runner_log(gw: Any, request: Request) -> Any:
     return JSONResponse({"runner": "ollama", "lines": _rm(gw).ollama.tail_log(max(1, min(lines, 2000)))})
 
 
+# ---------------------------------------------------------------------------
+# Codespace worker host — the four endpoints behind the "run the worker in the
+# cloud" panel. Status and log are read-only; up/down are not.
+# ---------------------------------------------------------------------------
+
+#: Exact accepted fields. Unknown keys are refused rather than dropped: a
+#: misspelled `modelUrl` silently training nothing is the kind of failure this
+#: codebase refuses to have.
+_CODESPACE_UP_KEYS: dict[str, type] = {
+    "codespace": str,
+    "repo": str,
+    "machine": str,
+    "idleTimeout": str,
+    "modelUrl": str,
+    "modelId": str,
+    "llamaBuild": str,
+    "llamaTarball": str,
+    "nCtx": int,
+    "remotePort": int,
+    "localPort": int,
+    "create": bool,
+}
+
+
+def _codespace_field_error(key: str, expected: type) -> str:
+    if expected is bool:
+        want = "a boolean"
+    elif expected is int:
+        want = "a positive integer"
+    else:
+        want = "a non-empty string"
+    return f"'{key}' must be {want}"
+
+
+async def handle_codespace_status(gw: Any) -> Any:
+    """Live codespace inventory: `gh`, the codespaces it can see, the tunnel.
+
+    Deliberately not part of the runners snapshot: this is a round trip to
+    GitHub, and the snapshot is polled every couple of seconds.
+    """
+    out = await _rm(gw).codespace_status(fresh=True)
+    out["readOnly"] = bool(gw.read_only)
+    return JSONResponse(out)
+
+
+async def handle_codespace_up(gw: Any, request: Request) -> Any:
+    """Start (or reuse) a codespace worker host. Minutes, so: a task + ledger."""
+    ro = _read_only(gw)
+    if ro:
+        return ro
+    body = await _body_json(request)
+    if body is None:
+        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
+    unknown = sorted(set(body) - set(_CODESPACE_UP_KEYS))
+    if unknown:
+        allowed = ", ".join(sorted(_CODESPACE_UP_KEYS))
+        return JSONResponse(
+            oai_error(400, f"unknown field(s): {', '.join(unknown)} (allowed: {allowed})"),
+            status_code=400,
+        )
+    for key, value in body.items():
+        expected = _CODESPACE_UP_KEYS[key]
+        if expected is bool:
+            valid = type(value) is bool
+        elif expected is int:
+            valid = type(value) is int and value > 0
+        else:
+            valid = isinstance(value, str) and bool(value.strip())
+        if not valid:
+            return JSONResponse(oai_error(400, _codespace_field_error(key, expected)), status_code=400)
+    if "modelUrl" in body and not body["modelUrl"].startswith(("http://", "https://")):
+        return JSONResponse(oai_error(400, "modelUrl must be http:// or https://"), status_code=400)
+    if "llamaTarball" in body and not body["llamaTarball"].startswith(("http://", "https://")):
+        # The URL is fetched *inside* the codespace, so it is not a local path.
+        return JSONResponse(oai_error(400, "llamaTarball must be http:// or https://"), status_code=400)
+    asyncio.create_task(_rm(gw).codespace_up(body))
+    return JSONResponse({"ok": True, "task": "codespace"})
+
+
+async def handle_codespace_down(gw: Any, request: Request) -> Any:
+    """Tear the tunnel down and, unless told otherwise, stop the codespace.
+
+    Stopping is not destructive (the model stays in `$HOME` and the next `up`
+    is a restart), so it needs no confirmation. Deleting does, and it is the
+    only thing here that can lose the 2.4 GB that was downloaded.
+    """
+    ro = _read_only(gw)
+    if ro:
+        return ro
+    body = await _body_json(request)
+    if body is None:
+        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
+    unknown = sorted(set(body) - {"stop", "delete"})
+    if unknown:
+        return JSONResponse(oai_error(400, f"unknown field(s): {', '.join(unknown)}"), status_code=400)
+    for key in ("stop", "delete"):
+        if key in body and type(body[key]) is not bool:
+            return JSONResponse(oai_error(400, f"'{key}' must be a boolean"), status_code=400)
+    if body.get("delete") and request.headers.get("x-confirm-danger") != "true":
+        return JSONResponse(
+            oai_error(409, "deleting the codespace cannot be undone — resend with x-confirm-danger: true"),
+            status_code=409,
+        )
+    out = await _rm(gw).codespace_down(body)
+    return JSONResponse(out, status_code=200 if out.get("ok") else 400)
+
+
+async def handle_codespace_log(gw: Any, request: Request) -> Any:
+    """The codespace's llama-server log plus the runner's own command trace."""
+    try:
+        lines = int(request.query_params.get("lines") or 120)
+    except ValueError:
+        lines = 120
+    return JSONResponse(await _rm(gw).codespace_logs(max(1, min(lines, 2000))))
+
+
 __all__ = [
     "handle_api_setup",
+    "handle_codespace_down",
+    "handle_codespace_log",
+    "handle_codespace_status",
+    "handle_codespace_up",
     "handle_models_convert",
     "handle_models_delete",
     "handle_models_download",

@@ -57,8 +57,8 @@ The current environment uses Alpine musl, which lacks glibc needed for PyTorch. 
 
 - `python/src/outfall/cli/train.py` – `outfall train` command
 - `python/src/outfall/core/worker_train.py` – training pipeline
-- `tools/rewrite_dataset/demo_autoask.py` – demo of auto‑ASK end‑to‑end
-- `SETUP_TRAINING.md` – detailed setup instructions
+- `python/tools/rewrite_dataset/demo_autoask.py` – demo of auto‑ASK end‑to‑end
+- `SETUP-TRAINING.md` – detailed setup instructions
 - `.devcontainer/devcontainer.json` – recommended devcontainer config
 
 ## 🚀 Once training is done
