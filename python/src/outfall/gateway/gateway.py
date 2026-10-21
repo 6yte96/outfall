@@ -8,6 +8,7 @@ import hmac
 import inspect
 import os
 import re
+import socket
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -63,10 +64,27 @@ from .runners_api import (
     handle_setup_install,
     handle_worker_connect,
 )
-from .util import anthropic_error, cors_headers_for, oai_error
+from .util import anthropic_error, cors_headers_for, is_local_origin, oai_error, origin_hostname
 
 _BEARER_RE = re.compile(r"^Bearer\s+(.+)$", re.IGNORECASE)
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+_WILDCARD_HOSTS = {"0.0.0.0", "::", ""}
+_JSON_CONTENT_TYPES = {"application/json"}
+
+
+def _host_only(value: str | None) -> str:
+    """Lowercase hostname from a Host header, dropping an optional port."""
+    if not value:
+        return ""
+    v = value.strip().lower()
+    if v.startswith("["):
+        end = v.find("]")
+        return v[1:end] if end != -1 else v
+    if ":" in v:
+        name, _, port = v.rpartition(":")
+        if port.isdigit():
+            v = name
+    return v.rstrip(".")
 
 # Scopes. One token used to authorise everything at once — the dashboard's
 # control plane and the LLM surface. That is fine on loopback and too coarse as
@@ -142,6 +160,23 @@ class LlmGateway:
         self.on_quit = on_quit
         self._server: uvicorn.Server | None = None
         self._serve_task: asyncio.Task | None = None
+        # Host allow-list: loopback names plus this machine's own names. A
+        # browser page on another origin cannot choose the Host header, so
+        # rejecting anything else stops DNS rebinding from reaching the
+        # control plane even when no token is configured.
+        self._allowed_hosts: set[str] = set(_LOOPBACK_HOSTS) | {"testserver"}
+        configured = _host_only(host)
+        if configured not in _WILDCARD_HOSTS:
+            self._allowed_hosts.add(configured)
+        for name in (socket.gethostname(), socket.getfqdn()):
+            name = _host_only(name)
+            if name:
+                self._allowed_hosts.add(name)
+        if configured in _WILDCARD_HOSTS:
+            with contextlib.suppress(OSError):
+                self._allowed_hosts.update(
+                    address.lower() for address in socket.gethostbyname_ex(socket.gethostname())[2]
+                )
         from outfall.core.runners.manager import RunnerManager
 
         # Persist the runner task ledger so a restart does not silently vaporise
@@ -166,6 +201,49 @@ class LlmGateway:
             return int(sock.getsockname()[1])
         return self.port
 
+    def _host_allowed(self, header: str | None) -> bool:
+        return _host_only(header) in self._allowed_hosts
+
+    def _origin_allowed(self, origin: str | None, request: Request) -> bool:
+        """Reject cross-origin writes from a page this gateway did not serve.
+
+        CORS only stops a page from *reading* the response; the browser still
+        sends a simple cross-origin POST. Comparing Origin to the (already
+        validated) Host is what closes that, and it leaves same-origin LAN
+        dashboards working.
+        """
+        if not origin:
+            return True
+        if is_local_origin(origin):
+            return True
+        host = origin_hostname(origin)
+        if host is None:
+            return False
+        return host == _host_only(request.headers.get("host")) or host in self._allowed_hosts
+
+    def _content_type_ok(self, request: Request) -> bool:
+        """Mutating API calls must be JSON (or the upload endpoint's form).
+
+        A browser cannot send `application/json` cross-origin without a
+        preflight, and the preflight already fails, so this alone stops the
+        `text/plain` CSRF trick. It also makes a mis-typed client fail loudly
+        instead of being parsed by a handler that assumes JSON.
+        """
+        if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+            return True
+        path = request.url.path
+        if not (path.startswith("/api/") or path.startswith("/v1/")):
+            return True
+        main = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if path == "/api/models/upload":
+            return main in ("multipart/form-data", "")
+        if main in _JSON_CONTENT_TYPES or main.endswith("+json"):
+            return True
+        if not main:
+            # A body-less DELETE is legitimate; the handler answers 400.
+            return request.headers.get("content-length") in (None, "0")
+        return False
+
     def _build_app(self) -> FastAPI:
         app = FastAPI(title="outfall", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -188,6 +266,17 @@ class LlmGateway:
         @app.middleware("http")
         async def _auth(request: Request, call_next: Callable) -> Any:
             path = request.url.path
+            if not self._host_allowed(request.headers.get("host")):
+                return JSONResponse(
+                    oai_error(403, "Invalid Host header — this gateway only answers its own names", "forbidden"),
+                    status_code=403,
+                )
+            origin = request.headers.get("origin")
+            if origin and not self._origin_allowed(origin, request):
+                return JSONResponse(
+                    oai_error(403, "Cross-origin requests are not allowed", "forbidden"),
+                    status_code=403,
+                )
             # The bare root is a human landing spot, not an API surface — see
             # PUBLIC_LANDING. Opening `http://host:8787/` (or the tailnet name
             # with no path) used to answer a JSON 401, which reads as "the
@@ -217,6 +306,15 @@ class LlmGateway:
                             status_code=403,
                         )
                     return JSONResponse(oai_error(403, msg, "permission_error"), status_code=403)
+                if not self._content_type_ok(request):
+                    return JSONResponse(
+                        oai_error(
+                            415,
+                            "Content-Type must be application/json for this endpoint",
+                            "unsupported_media_type",
+                        ),
+                        status_code=415,
+                    )
             return await call_next(request)
 
         @app.get("/health")

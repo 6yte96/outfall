@@ -87,6 +87,10 @@ class RehydratingTap:
         self._vault = vault
         self._sink = sink
         self._pending = ""
+        # How many characters this attempt has already delivered upstream. Once
+        # this is non-zero the response is committed: SSE cannot unsend a delta,
+        # so the router must not append another provider's answer to it.
+        self.emitted = 0
 
     def push(self, chunk: str) -> None:
         if not chunk:
@@ -95,6 +99,7 @@ class RehydratingTap:
         safe, self._pending = _split_safe(self._pending)
         out = self._vault.rehydrate(safe)
         if out:
+            self.emitted += len(out)
             self._sink(out)
 
     def flush(self) -> None:
@@ -103,6 +108,7 @@ class RehydratingTap:
         out = self._vault.rehydrate(self._pending)
         self._pending = ""
         if out:
+            self.emitted += len(out)
             self._sink(out)
 
 

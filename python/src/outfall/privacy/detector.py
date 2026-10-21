@@ -19,6 +19,9 @@ class _Builtin:
     label: str
     re: re.Pattern[str]
     severity: Severity
+    # Which capture group holds the value to redact. 0 means the whole match.
+    # `password=hunter2` must keep the key name and redact only the value.
+    value_group: int = 0
 
 
 BUILTIN_PATTERNS: list[_Builtin] = [
@@ -104,6 +107,37 @@ BUILTIN_PATTERNS: list[_Builtin] = [
         re.compile(r"\bhttps?:\/\/[^\s\"'`]*:[^\s\"'`@]*@[^\s\"'`]+\b"),
         "critical",
     ),
+    # Plain-text credentials. A password is not key-shaped, so the rules above
+    # never saw `password=Sup3rS3cret!` and "block on critical" never fired.
+    # Keep the key name; redact only the value (value_group=1).
+    _Builtin(
+        "password",
+        re.compile(
+            r"\b(?:password|passwd|pass|pwd|secret|token|api[_-]?key)\s*[:=]\s*"
+            r"(\"[^\"]+\"|'[^']+'|\S+)",
+            re.IGNORECASE,
+        ),
+        "high",
+        value_group=1,
+    ),
+    # Prose: "user admin pass hunter2". The negative lookahead keeps ordinary
+    # instructions ("pass the tests", "pass it along") out. The value must also
+    # look credential-shaped — contain a digit or a symbol — because otherwise
+    # normal prose ("the tests pass alone and fail together") reads as a
+    # password and the gate over-redacts every review comment. A purely
+    # alphabetic password is still caught in its explicit form
+    # (`password=correcthorse`), which is the shape that actually appears.
+    _Builtin(
+        "password",
+        re.compile(
+            r"\bpass(?:word)?\s+(?!the\b|a\b|an\b|it\b|this\b|that\b|your\b|my\b|"
+            r"all\b|tests?\b|through\b|along\b|over\b|on\b|back\b)"
+            r"(?=\S*[0-9!@#$%^&*_+=~-])(\S{4,})",
+            re.IGNORECASE,
+        ),
+        "high",
+        value_group=1,
+    ),
 ]
 
 
@@ -127,10 +161,14 @@ def _luhn_ok(raw: str) -> bool:
     return total % 10 == 0
 
 
-def _collect(pattern: re.Pattern[str], text: str, *, luhn: bool = False) -> list[str]:
+def _collect(
+    pattern: re.Pattern[str], text: str, *, luhn: bool = False, group: int = 0
+) -> list[str]:
     out: list[str] = []
     for m in pattern.finditer(text):
-        value = m.group(0)
+        value = m.group(group)
+        if not value:
+            continue
         if luhn and not _luhn_ok(value):
             continue
         out.append(value)
@@ -174,7 +212,7 @@ def _merge_hits(hits: list[DetectorHit]) -> list[DetectorHit]:
 def detect_critical_info(text: str, opts: DetectOptions | None = None) -> list[DetectorHit]:
     hits: list[DetectorHit] = []
     for p in BUILTIN_PATTERNS:
-        matches = _collect(p.re, text, luhn=p.label == "credit-card")
+        matches = _collect(p.re, text, luhn=p.label == "credit-card", group=p.value_group)
         if matches:
             hits.append(DetectorHit(severity=p.severity, label=p.label, matches=matches))
     for c in opts.custom if opts and opts.custom else []:

@@ -195,6 +195,42 @@ async def test_a_capped_answer_is_reported_as_length_not_stop(tmp_path) -> None:
         await gw.close()
 
 
+async def test_v1_messages_rejects_block_types_it_cannot_relay(tmp_path) -> None:
+    """A tool result must not vanish silently.
+
+    `/v1/messages` has no Anthropic-native tool relay. Keeping only the text
+    blocks meant a client's tool result was dropped and the model answered a
+    conversation it never saw — plausible, wrong, and with no error.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["should not run"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await _post(
+                client,
+                base,
+                "/v1/messages",
+                {
+                    "model": "router",
+                    "max_tokens": 256,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "run it"},
+                                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+                            ],
+                        }
+                    ],
+                },
+                {"x-api-key": "test", "anthropic-version": "2023-06-01"},
+            )
+        assert res.status_code == 400
+        assert "tool_result" in res.json()["error"]["message"]
+        assert "/v1/chat/completions" in res.json()["error"]["message"]
+    finally:
+        await gw.close()
+
+
 async def test_streams_v1_messages_with_anthropic_events(tmp_path) -> None:
     remote = FakeRemote("deepseek")
     gw, router, base = await _start(tmp_path, local=FakeLocal(["DELEGATE complex"]), remotes=[remote])
@@ -301,6 +337,79 @@ async def test_requires_the_configured_api_key(tmp_path) -> None:
                 content=body,
             )
             assert query.status_code == 401
+    finally:
+        await gw.close()
+
+
+async def test_mutating_api_calls_must_be_json(tmp_path) -> None:
+    """The CSRF content-type boundary, with auth off and on.
+
+    A browser can send a cross-origin `text/plain` POST without a preflight.
+    Requiring JSON (and rejecting a foreign Origin/Host) is what stops another
+    page from driving the control plane on a loopback gateway.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["ok"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            plain = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "text/plain"},
+                content=json.dumps({"privacy": {"enabled": False}}),
+            )
+            assert plain.status_code == 415
+            evil_origin = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "origin": "https://evil.example"},
+                content=json.dumps({"privacy": {"enabled": False}}),
+            )
+            assert evil_origin.status_code == 403
+            evil_host = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "host": "evil.example"},
+                content=json.dumps({"privacy": {"enabled": False}}),
+            )
+            assert evil_host.status_code == 403
+            # A loopback dashboard origin is the one browser origin allowed.
+            same_origin = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "origin": base},
+                content=json.dumps({}),
+            )
+            assert same_origin.status_code == 200
+    finally:
+        await gw.close()
+
+
+async def test_provider_and_delegation_changes_need_confirmation(tmp_path) -> None:
+    gw, router, base = await _start(
+        tmp_path, local=FakeLocal(["ok"]), auth_token="secret"
+    )
+    auth = {"authorization": "Bearer secret", "content-type": "application/json"}
+    try:
+        async with httpx.AsyncClient() as client:
+            add = await client.post(
+                f"{base}/api/providers/key",
+                headers=auth,
+                content=json.dumps({"providerId": "openai", "apiKey": "sk-test-123456"}),
+            )
+            assert add.status_code == 409
+            assert "outbound destination" in add.json()["error"]["dangerous_changes"][0]
+            confirmed = await client.post(
+                f"{base}/api/providers/key",
+                headers={**auth, "x-confirm-danger": "true"},
+                content=json.dumps({"providerId": "openai", "apiKey": "sk-test-123456"}),
+            )
+            assert confirmed.status_code == 200
+
+            redirect = await client.post(
+                f"{base}/api/config",
+                headers=auth,
+                content=json.dumps(
+                    {"delegation": {"targets": [{"provider": "openai", "model": "gpt-4o-mini"}]}}
+                ),
+            )
+            assert redirect.status_code == 409
+            assert "delegation" in json.dumps(redirect.json()["error"]["dangerous_changes"])
     finally:
         await gw.close()
 

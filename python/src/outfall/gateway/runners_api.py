@@ -179,9 +179,9 @@ async def handle_api_setup(gw: Any, request: Request | None = None) -> Any:
     if request is not None:
         candidate = request.query_params.get("model")
         if candidate:
-            from outfall.core.runners.hardware import advise, probe
+            from outfall.core.runners.hardware import advise, probe_async
 
-            hw = probe()
+            hw = await probe_async()
             st["advisory"] = advise(hw, candidate)
             st["hardware"] = hw.to_dict()
     return JSONResponse(st)
@@ -198,6 +198,20 @@ async def handle_setup_install(gw: Any, request: Request) -> Any:
     provider = body.get("provider")
     if not isinstance(provider, str) or provider not in ("ollama", "llama.cpp", "unsloth"):
         return JSONResponse(oai_error(400, "provider must be ollama, llama.cpp, or unsloth"), status_code=400)
+    # The installer downloads and runs a vendor script as this user. It is
+    # reachable from the same control plane as config, so it gets the same
+    # explicit confirmation — a cross-origin page must not be able to start it.
+    if request.headers.get("x-confirm-danger") != "true":
+        return JSONResponse(
+            {
+                "error": {
+                    "message": "Installing a runner runs a vendor script on this machine. Confirm to apply.",
+                    "type": "danger_zone_required",
+                    "dangerous_changes": [f"installs the {provider} runner and its dependencies"],
+                }
+            },
+            status_code=409,
+        )
     asyncio.create_task(gw.setup.install(provider))
     return JSONResponse({"ok": True, "task": f"setup::{provider}", "provider": provider})
 

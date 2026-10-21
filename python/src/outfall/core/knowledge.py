@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from outfall.core.secure_io import write_private
+
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
 
@@ -99,6 +101,13 @@ class KnowledgeStore:
             return False
         return note.get("uses", 0) > 0 and age_days > staleness_days
 
+    def _ensure_dir(self) -> None:
+        Path(self._dir).mkdir(parents=True, exist_ok=True, mode=0o700)
+        # The note *filenames* are derived from the goal text, so a listing is
+        # already machine context. The store is private or it is not private.
+        with suppress(OSError):
+            os.chmod(self._dir, 0o700)
+
     def _touch(self, signature: str) -> None:
         note = self._read(signature)
         if not note:
@@ -107,7 +116,7 @@ class KnowledgeStore:
         note["uses"] = note.get("uses", 0) + 1
         note["last_used"] = now
         with suppress(OSError):
-            Path(self._note_path(signature)).write_text(json.dumps(note, indent=2) + "\n", encoding="utf-8")
+            write_private(self._note_path(signature), json.dumps(note, indent=2) + "\n")
 
     def recall(self, goal: str, tools: list[str], touch: bool = True) -> list[dict]:
         """Top-K notes matching the goal, best score first. Falls back to a
@@ -157,9 +166,9 @@ class KnowledgeStore:
             "uses": (prev or {}).get("uses", 0) + 1,
             "last_used": now,
         }
-        os.makedirs(self._dir, exist_ok=True)
         try:
-            Path(self._note_path(sig)).write_text(json.dumps(note, indent=2) + "\n", encoding="utf-8")
+            self._ensure_dir()
+            write_private(self._note_path(sig), json.dumps(note, indent=2) + "\n")
         except OSError:
             return ""
         self._rotate()

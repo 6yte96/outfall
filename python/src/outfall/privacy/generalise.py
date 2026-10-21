@@ -40,6 +40,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -95,6 +96,12 @@ _DIR_RE = re.compile(
 
 # Absolute URLs — hostnames identify the deployment and often the org.
 _URL_RE = re.compile(r"\b(?:https?|ftp|ssh|git)://[^\s'\"`<>]+", re.IGNORECASE)
+
+# SCP-style git remotes: `git@github.com:org/repo.git`. Every coding
+# conversation has them, and the email rule used to leave `[email]:org/repo.git`
+# — exactly the org and repository the product promises to hide. Ordered before
+# the email rule so the whole remote is consumed first.
+_SCP_REMOTE_RE = re.compile(r"\b[\w.-]+@[\w.-]+:[\w.-]+/[\w.-]+(?:\.git)?\b")
 
 # Email addresses (also caught by the detector, but the rewrite should not need
 # a second pass to notice them).
@@ -215,10 +222,142 @@ def _local_host_pattern(names: set[str] | None = None) -> re.Pattern[str] | None
 
 _LOCAL_HOST_RE = _local_host_pattern()
 
+# Words that are also common prose. Exact-redacting these would corrupt every
+# sentence ("alone" is a word as well as a repo name), and the shape rules
+# already cover the identifying forms. The user can still add one deliberately
+# through `privacy.denyList`.
+_IDENTITY_SKIP = {
+    "admin", "administrator", "alone", "api", "app", "build", "client", "code",
+    "codespace", "common", "core", "data", "dev", "docker", "docs", "file",
+    "guest", "home", "host", "local", "main", "master", "node", "public",
+    "outfall", "python", "pytest", "redacted", "root", "runner", "server",
+    "shared", "site", "source", "src", "system", "test", "tests", "tools",
+    "ubuntu", "user", "users", "utils", "web", "worker", "workspace",
+}
+
+
+def _git_dir(start: Path) -> Path | None:
+    """The `.git` directory governing `start`, including worktree files."""
+    for parent in [start, *start.parents]:
+        marker = parent / ".git"
+        if marker.is_dir():
+            return marker
+        if marker.is_file():
+            try:
+                line = marker.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if line.startswith("gitdir:"):
+                target = Path(line.split(":", 1)[1].strip())
+                return target if target.is_absolute() else parent / target
+    return None
+
+
+def _git_identifiers(start: Path) -> set[str]:
+    """Org, repo and configured user name from the checkout around `start`."""
+    names: set[str] = set()
+    gitdir = _git_dir(start)
+    if gitdir is None:
+        return names
+    config = gitdir / "config"
+    try:
+        text = config.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return names
+    in_user = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            in_user = line.lower().startswith("[user]")
+            continue
+        if not line or "=" not in line:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if in_user and key.lower() == "name" and value:
+            names.add(value)
+            names.update(part for part in re.split(r"\s+", value) if len(part) >= 5)
+        if key.lower() != "url" or not value:
+            continue
+        tail = value.rstrip("/")
+        parts = re.split(r"[:/]", tail)
+        tail_parts = [p for p in parts if p and p not in ("https", "http", "ssh", "git")]
+        if len(tail_parts) >= 2:
+            repo = tail_parts[-1]
+            if repo.endswith(".git"):
+                repo = repo[:-4]
+            names.add(tail_parts[-2])
+            names.add(repo)
+    return names
+
+
+def machine_identifiers(deny_list: list[str] | None = None) -> list[str]:
+    """This machine's own names, for exact (not shape-based) redaction.
+
+    Regex shapes guess. The OS username, home directory, hostname, the checkout
+    around the process and the user's git identity are facts, and they are the
+    identifiers most likely to appear in a coding conversation. Anything shorter
+    than five characters, or a word that is also common prose, is left out:
+    over-redacting every sentence is worse than missing a three-letter login.
+    """
+    names: set[str] = set()
+    for raw in (
+        os.environ.get("USER"),
+        os.environ.get("LOGNAME"),
+        os.path.basename(os.path.expanduser("~")),
+        Path.cwd().name,
+    ):
+        if raw:
+            names.add(raw)
+    try:
+        import getpass
+
+        names.add(getpass.getuser())
+    except Exception:
+        pass
+    try:
+        import platform
+        import socket
+
+        for raw in (socket.gethostname(), socket.getfqdn(), platform.node()):
+            if raw:
+                names.add(raw)
+                names.add(raw.split(".")[0])
+    except Exception:
+        pass
+    try:
+        import pwd
+
+        entry = pwd.getpwuid(os.getuid())
+        if entry.pw_gecos:
+            full = entry.pw_gecos.split(",")[0].strip()
+            if full:
+                names.add(full)
+                names.update(part for part in re.split(r"\s+", full) if len(part) >= 5)
+    except (ImportError, KeyError, OSError):
+        pass
+    names.update(_git_identifiers(Path.cwd()))
+    names.update(deny_list or [])
+
+    usable = {
+        name.strip()
+        for name in names
+        if len(name.strip()) >= 5 and name.strip().lower() not in _IDENTITY_SKIP
+    }
+    return sorted(usable, key=len, reverse=True)
+
+
+def _identity_pattern(identifiers: list[str] | None) -> re.Pattern[str] | None:
+    if not identifiers:
+        return None
+    alt = "|".join(re.escape(name) for name in sorted(set(identifiers), key=len, reverse=True))
+    return re.compile(rf"(?<![\w\[])(?:{alt})(?![\w\]])", re.IGNORECASE)
+
+
 _PLACEHOLDER_RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("path", _PATH_RE, "[file]"),
     ("dir", _DIR_RE, "[path]"),
     ("url", _URL_RE, "[url]"),
+    ("repo", _SCP_REMOTE_RE, "[repo]"),
     ("email", _EMAIL_RE, "[email]"),
     ("env", _ENV_RE, "[ENV]"),
     ("winpath", _WINPATH_RE, "[path]"),
@@ -246,7 +385,7 @@ def _dedupe_spacing(text: str) -> str:
     return text.strip()
 
 
-def generalise_text(text: str) -> str:
+def generalise_text(text: str, identifiers: list[str] | None = None) -> str:
     """Remove machine-specific references. Deterministic; no model involved."""
     if not text:
         return text
@@ -255,6 +394,9 @@ def generalise_text(text: str) -> str:
         out = pattern.sub(placeholder, out)
     out = _VCS_RE.sub("[commit]", out)
     out = _ISSUE_RE.sub("[ref]", out)
+    identity = _identity_pattern(identifiers)
+    if identity is not None:
+        out = identity.sub("[identity]", out)
     out = _HOME_RE.sub(" ", out)
     return _dedupe_spacing(out)
 
@@ -301,7 +443,11 @@ def _sub_rule(
     return pattern.subn(_replace, text)
 
 
-def generalise(text: str, vault: PlaceholderVault | None = None) -> GeneralisationResult:
+def generalise(
+    text: str,
+    vault: PlaceholderVault | None = None,
+    identifiers: list[str] | None = None,
+) -> GeneralisationResult:
     """Generalise `text` and report exactly what was removed.
 
     With `vault`, every replacement is also recorded so the remote's answer can
@@ -320,6 +466,11 @@ def generalise(text: str, vault: PlaceholderVault | None = None) -> Generalisati
     out, n = _sub_rule(_ISSUE_RE, "[ref]", out, vault)
     if n:
         removed["ref"] = n
+    identity = _identity_pattern(identifiers)
+    if identity is not None:
+        out, n = _sub_rule(identity, "[identity]", out, vault)
+        if n:
+            removed["identity"] = n
     before = out
     out = _HOME_RE.sub(" ", out)
     if out != before:
@@ -338,7 +489,7 @@ _BRANDED_RE = re.compile(
 _REPO_SUFFIX_RE = re.compile(r"\b[\w\-]+-(?:portal|platform|service|api|app|system|suite|monorepo)\b", re.IGNORECASE)
 
 
-def needs_generalisation(text: str) -> bool:
+def needs_generalisation(text: str, identifiers: list[str] | None = None) -> bool:
     """Cheap pre-check: is there anything machine-specific worth removing?
 
     Lets a trivial question skip the whole step. Deliberately conservative —
@@ -346,9 +497,15 @@ def needs_generalisation(text: str) -> bool:
     """
     if not text:
         return False
-    return any(p.search(text) for _n, p, _ph in _PLACEHOLDER_RULES) or bool(
-        _VCS_RE.search(text) or _ISSUE_RE.search(text) or _HOME_RE.search(text)
-    )
+    if (
+        any(p.search(text) for _n, p, _ph in _PLACEHOLDER_RULES)
+        or _VCS_RE.search(text)
+        or _ISSUE_RE.search(text)
+        or _HOME_RE.search(text)
+    ):
+        return True
+    identity = _identity_pattern(identifiers)
+    return bool(identity is not None and identity.search(text))
 
 
 def describe_surface(machine_dir: str | None) -> dict[str, object]:

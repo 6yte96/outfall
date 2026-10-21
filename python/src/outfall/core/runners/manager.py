@@ -16,7 +16,7 @@ import httpx
 
 from outfall.core.router import Outfall
 from outfall.core.runners.codespace import DEFAULT_N_CTX, CodespaceRunner, strip_markers
-from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe
+from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe_async
 from outfall.core.runners.llamacpp import LlamaCppRunner
 from outfall.core.runners.ollama import DEFAULT_URL, OllamaRunner
 from outfall.core.runners.unsloth import UnslothRunner
@@ -157,11 +157,11 @@ class RunnerManager:
     async def snapshot_async(self) -> dict:
         """Full control-plane snapshot. Async → runner health checks are live
         but cached (ollama 3s, hardware probe computed lazily below)."""
-        hw = probe()
+        hw = await probe_async()
         ollama_up = await self.ollama.is_up()
         ollama_models = await self.ollama.list_models() if ollama_up else []
         gguf_models = self.llamacpp.list_models()
-        unsloth_ok = self.unsloth.available()
+        unsloth_ok = await self.unsloth.available_async()
 
         # `running` alone is not enough to trust the worker. A daemon can answer
         # /api/version in milliseconds and then take minutes on /api/chat, and
@@ -335,7 +335,7 @@ class RunnerManager:
         n_ctx: int | None = None,
         n_gpu_layers: int | None = None,
     ) -> dict:
-        hw = probe()
+        hw = await probe_async()
         runner = self._resolve_runner(model_id, runner_hint)
         ctx = n_ctx or default_n_ctx(hw)
         layers = n_gpu_layers if n_gpu_layers is not None else default_n_gpu_layers(hw)
@@ -631,7 +631,7 @@ class RunnerManager:
             return {"ok": False, "error": "base URL must start with http:// or https://"}
         if not isinstance(model, str) or not model.strip():
             return {"ok": False, "error": "model is required"}
-        hw = probe()
+        hw = await probe_async()
         patch = {
             "local": {
                 "provider": "openai",

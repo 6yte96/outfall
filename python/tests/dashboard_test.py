@@ -262,7 +262,10 @@ async def test_adds_removes_providers(tmp_path) -> None:
         async with httpx.AsyncClient() as client:
             res = await client.post(
                 f"{base}/api/config",
-                headers={"content-type": "application/json"},
+                headers={
+                    "content-type": "application/json",
+                    "x-confirm-danger": "true",
+                },
                 content=json.dumps(add),
             )
         assert res.status_code == 200
@@ -271,7 +274,10 @@ async def test_adds_removes_providers(tmp_path) -> None:
         async with httpx.AsyncClient() as client:
             res2 = await client.post(
                 f"{base}/api/config",
-                headers={"content-type": "application/json"},
+                headers={
+                    "content-type": "application/json",
+                    "x-confirm-danger": "true",
+                },
                 content=json.dumps({"providers": []}),
             )
         assert res2.status_code == 200
@@ -503,3 +509,56 @@ async def test_events_since_zero_replays_everything_buffered(tmp_path) -> None:
     finally:
         await gw.close()
         await router.stop()
+
+
+async def test_event_stream_drops_instead_of_growing_without_bound(monkeypatch) -> None:
+    """A slow dashboard tab must not accumulate events forever.
+
+    The per-connection queue is bounded; overflow increments a dropped counter
+    and the stream tells the client about the hole so it can resume from its
+    last event id. This drives the handler directly so the assertion does not
+    depend on socket backpressure timing.
+    """
+    from outfall.gateway import api as api_module
+    from outfall.protocol import create_event
+
+    monkeypatch.setattr(api_module, "SSE_QUEUE_MAX", 2)
+    monkeypatch.setattr(api_module, "status_snapshot", lambda _router: {})
+
+    class _Router:
+        event_seq = 0
+
+        def __init__(self) -> None:
+            self.callback = None
+
+        def on_event(self, cb):
+            self.callback = cb
+            return lambda: None
+
+        def events_since(self, seq):
+            return []
+
+    class _GW:
+        def __init__(self) -> None:
+            self.router = _Router()
+
+    class _Request:
+        headers: dict = {}
+        query_params: dict = {}
+
+    gw = _GW()
+    response = api_module.handle_api_events(gw, _Request())
+    assert gw.router.callback is not None
+    for i in range(5):
+        gw.router.event_seq += 1
+        gw.router.callback(create_event("text", {"text": str(i)}))
+
+    iterator = response.body_iterator
+    assert "retry" in await anext(iterator)
+    assert "snapshot" in await anext(iterator)
+    first = await anext(iterator)
+    assert '"kind":"event"' in first
+    gap = await anext(iterator)
+    assert '"kind":"gap"' in gap
+    assert '"dropped":3' in gap
+    await iterator.aclose()

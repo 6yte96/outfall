@@ -54,6 +54,23 @@ class QuotaState:
 
 
 @dataclass
+class QuotaReservation:
+    """A hold placed before an outbound call, settled after it.
+
+    The check in `state()` and the `record()` after the response are seconds
+    apart. Five parallel harness requests against room for one all passed the
+    check and all called the provider. `reserve()` is synchronous, so on the
+    single event loop check-and-hold cannot interleave.
+    """
+
+    provider: str
+    tokens: int
+    start_at: int
+    tracked: bool = True
+    settled: bool = False
+
+
+@dataclass
 class StoredWindow:
     start_at: int
     used: int
@@ -194,6 +211,61 @@ class QuotaTracker:
         self._dirty = True
         self._persist_now()
 
+    def reserve(self, provider: str, estimated: int) -> QuotaReservation | None:
+        """Hold `estimated` tokens for an in-flight call.
+
+        Returns `None` when the hold does not fit, which is the caller's signal
+        to skip this target *before* the network call. A provider with no
+        configured quota gets an untracked reservation so `settle()` still
+        records actual usage (a no-op at the quota layer, but one code path).
+        """
+        tokens = max(0, int(estimated))
+        q = self._configured.get(provider)
+        if not q:
+            return QuotaReservation(provider=provider, tokens=tokens, start_at=0, tracked=False)
+        w = self._window(provider)
+        if w is None:
+            return QuotaReservation(provider=provider, tokens=tokens, start_at=0, tracked=False)
+        if tokens and w.used + tokens > q.token_limit:
+            return None
+        w.used += tokens
+        self._dirty = True
+        self._persist_now()
+        return QuotaReservation(provider=provider, tokens=tokens, start_at=w.start_at)
+
+    def settle(self, reservation: QuotaReservation, actual: int) -> None:
+        """Replace the hold with real usage; refund the difference."""
+        if reservation.settled:
+            return
+        reservation.settled = True
+        used = max(0, int(actual))
+        if not reservation.tracked:
+            self.record(reservation.provider, used)
+            return
+        w = self._window(reservation.provider)
+        # The window may have rolled over while the call was in flight. The
+        # hold belongs to the old window; refunding it into the new one would
+        # hand the provider free tokens.
+        if w is None or w.start_at != reservation.start_at:
+            return
+        w.used = max(0, w.used - reservation.tokens + used)
+        self._dirty = True
+        self._persist_now()
+
+    def release(self, reservation: QuotaReservation) -> None:
+        """Drop a hold when the call never reached the provider."""
+        if reservation.settled:
+            return
+        reservation.settled = True
+        if not reservation.tracked:
+            return
+        w = self._window(reservation.provider)
+        if w is None or w.start_at != reservation.start_at:
+            return
+        w.used = max(0, w.used - reservation.tokens)
+        self._dirty = True
+        self._persist_now()
+
     def _persist_now(self) -> None:
         if self._saving is not None and not self._saving.done():
             return
@@ -238,4 +310,4 @@ class QuotaTracker:
                 await self._saving
 
 
-__all__ = ["QuotaState", "QuotaTracker", "next_reset", "window_start"]
+__all__ = ["QuotaReservation", "QuotaState", "QuotaTracker", "next_reset", "window_start"]

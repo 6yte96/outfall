@@ -33,7 +33,9 @@ def _gw(tmp_path, **kw) -> LlmGateway:  # noqa: ANN001
 
 
 def _h() -> dict:  # noqa: ANN001
-    return {"Authorization": "Bearer t"}
+    # Adding/redirecting a provider is a dangerous change; the dashboard's
+    # explicit "save" click sends this header. Tests use the same confirmation.
+    return {"Authorization": "Bearer t", "x-confirm-danger": "true"}
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +173,8 @@ def test_delete_key_danger_confirm(tmp_path) -> None:  # noqa: ANN001
             headers=_h(),
         )
         before = len(gw.router.config.providers)
-        r = client.request("DELETE", "/api/providers/key", json={"providerId": "groq"}, headers=_h())
+        unconfirmed = {"Authorization": "Bearer t"}
+        r = client.request("DELETE", "/api/providers/key", json={"providerId": "groq"}, headers=unconfirmed)
         assert r.status_code == 409
         danger = r.json()["error"]
         assert danger["type"] == "danger_zone_required" and "groq" in danger["dangerous_changes"][0]

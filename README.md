@@ -106,7 +106,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 522 tests
+uv run pytest            # 552 tests
 uv run ruff check src tests
 uv run mypy src          # strict
 ```

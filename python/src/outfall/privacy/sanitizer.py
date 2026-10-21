@@ -36,7 +36,7 @@ from outfall.providers.local.base import ILocalProvider
 
 from .audit import AuditLogger
 from .detector import DetectOptions, detect_critical_info, redact_text
-from .generalise import generalise, needs_generalisation
+from .generalise import generalise, machine_identifiers, needs_generalisation
 from .types import AuditEntry, DetectorHit, SanitizeOutcome, SanitizeRequest, SanitizeResult
 
 if TYPE_CHECKING:
@@ -69,8 +69,81 @@ def _message_texts(m: Message) -> list[str]:
     return texts
 
 
-def _chars(messages: list[Message]) -> int:
-    return sum(len(text) for m in messages for text in _message_texts(m))
+def _chars(messages: list[Message], tools: list[dict[str, Any]] | None = None) -> int:
+    return sum(len(text) for m in messages for text in _message_texts(m)) + sum(
+        len(text) for text in _tool_texts(tools)
+    )
+
+
+# Tool definitions are outbound content too. Harness schemas routinely carry a
+# repo path in a description, an enum of internal hostnames, or a default URL —
+# none of it is scanned if only `content` is. Names and JSON-schema keywords are
+# NOT touched: the model must call the tool by the name the harness offered.
+_TOOL_TEXT_KEYS = {"description", "title"}
+_TOOL_VALUE_KEYS = {"enum", "default"}
+
+
+def _transform_tool_node(value: Any, fn: Callable[[str], str]) -> Any:
+    """Sanitize the textual values of one tool definition, never its names.
+
+    `description` / `title` are prose. `enum` and `default` values are data the
+    model may echo, so a path or host there profiles the machine exactly like
+    prose does. Dict keys — tool name, parameter names, schema keywords — are
+    copied verbatim.
+    """
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in _TOOL_TEXT_KEYS and isinstance(item, str):
+                out[key] = fn(item)
+            elif key in _TOOL_VALUE_KEYS and isinstance(item, (str, list, dict)):
+                out[key] = _transform_leaves(item, fn)
+            else:
+                out[key] = _transform_tool_node(item, fn)
+        return out
+    if isinstance(value, list):
+        return [_transform_tool_node(item, fn) for item in value]
+    return value
+
+
+def _transform_tools(tools: list[dict[str, Any]] | None, fn: Callable[[str], str]) -> list[dict[str, Any]] | None:
+    if not tools:
+        return tools
+    return [_transform_tool_node(tool, fn) for tool in tools]
+
+
+def _tool_texts(tools: list[dict[str, Any]] | None) -> list[str]:
+    """Every string in a tool definition the gate should look at."""
+    if not tools:
+        return []
+    out: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in _TOOL_TEXT_KEYS and isinstance(item, str):
+                    out.append(item)
+                elif key in _TOOL_VALUE_KEYS:
+                    collect(item)
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    def collect(value: Any) -> None:
+        if isinstance(value, str):
+            out.append(value)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+
+    for tool in tools:
+        walk(tool)
+    return out
 
 
 def _transform_leaves(value: Any, fn: Callable[[str], str]) -> Any:
@@ -133,6 +206,8 @@ def _make_audit(
     hits: list[DetectorHit],
     messages_in: list[Message],
     messages_out: list[Message],
+    tools_in: list[dict[str, Any]] | None = None,
+    tools_out: list[dict[str, Any]] | None = None,
 ) -> AuditEntry:
     return AuditEntry(
         timestamp=_utc_now(),
@@ -143,8 +218,9 @@ def _make_audit(
         hits=hits,
         messages_in=len(messages_in),
         messages_out=len(messages_out),
-        chars_in=_chars(messages_in),
-        chars_out=_chars(messages_out),
+        chars_in=_chars(messages_in, tools_in),
+        chars_out=_chars(messages_out, tools_out),
+        definitions=len(tools_in or []),
     )
 
 
@@ -162,7 +238,10 @@ class PrivacySanitizer:
         existing callers (`Outfall._rebuild_privacy`, tests) do not change.
         """
         self._config = config
-        self._audit = audit or AuditLogger(config.audit_log_path)
+        self._identifiers = machine_identifiers(config.deny_list)
+        self._audit = audit or AuditLogger(
+            config.audit_log_path, raw_matches=bool(config.audit_raw_matches)
+        )
 
     @property
     def config(self) -> PrivacyConfig:
@@ -175,16 +254,19 @@ class PrivacySanitizer:
     def reconfigure(self, config: PrivacyConfig, worker: ILocalProvider | None = None) -> None:
         """`worker` is accepted for compatibility and ignored — see `__init__`."""
         self._config = config
+        self._identifiers = machine_identifiers(config.deny_list)
+        self._audit.set_raw_matches(bool(config.audit_raw_matches))
 
     @property
     def _block_on_critical(self) -> bool:
         return self._config.block_on_critical is not False
 
-    def _scan(self, messages: list[Message]) -> list[DetectorHit]:
+    def _scan(self, messages: list[Message], tools: list[dict[str, Any]] | None = None) -> list[DetectorHit]:
         all_hits: list[DetectorHit] = []
-        for m in messages:
-            for text in _message_texts(m):
-                all_hits.extend(detect_critical_info(text, DetectOptions(custom=self._config.patterns)))
+        texts = [text for m in messages for text in _message_texts(m)]
+        texts.extend(_tool_texts(tools))
+        for text in texts:
+            all_hits.extend(detect_critical_info(text, DetectOptions(custom=self._config.patterns)))
         return all_hits
 
     async def sanitize(
@@ -192,6 +274,7 @@ class PrivacySanitizer:
         messages: list[Message],
         req: SanitizeRequest,
         vault: PlaceholderVault | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> SanitizeResult:
         """Generalise machine context, redact credentials, block what survives.
 
@@ -213,56 +296,70 @@ class PrivacySanitizer:
         Neither step involves a model, so untrusted content cannot influence the
         verdict, and a model that "refuses to sanitise" changes nothing.
         """
-        chars_in = _chars(messages)
+        chars_in = _chars(messages, tools)
+        tool_defs = tools or None
 
         # --- 1. generalise machine context -------------------------------
         removed: dict[str, int] = {}
 
         def _generalise(text: str) -> str:
-            if not needs_generalisation(text):
+            if not needs_generalisation(text, self._identifiers):
                 return text
-            res = generalise(text, vault)
+            res = generalise(text, vault, identifiers=self._identifiers)
             for kind, n in res.removed.items():
                 removed[kind] = removed.get(kind, 0) + n
             return res.text
 
         out: list[Message] = [_transform_message(m, _generalise) for m in messages]
+        out_tools = _transform_tools(tool_defs, _generalise)
 
         # --- 2. detect + redact credentials ------------------------------
-        all_hits = self._scan(out)
+        all_hits = self._scan(out, out_tools)
 
         if not all_hits:
             outcome: SanitizeOutcome = "generalised" if removed else "pass"
-            audit = _make_audit(req, outcome, [], messages, out)
+            audit = _make_audit(req, outcome, [], messages, out, tool_defs, out_tools)
             await self._audit.record(audit)
             return SanitizeResult(
-                messages=out, outcome=outcome, hits=[], audit=audit, generalised=removed
+                messages=out,
+                outcome=outcome,
+                hits=[],
+                audit=audit,
+                generalised=removed,
+                tools=out_tools,
             )
 
         def _redact(text: str) -> str:
             return redact_text(text, all_hits)
 
         out = [_transform_message(m, _redact) for m in out]
+        out_tools = _transform_tools(out_tools, _redact)
 
         # Rescan what actually survived redaction. A hit here means the detector
         # found something the first pass did not fully cover, so redact again and
         # re-verify rather than assuming the first pass was complete.
-        remaining = self._scan(out)
+        remaining = self._scan(out, out_tools)
         if remaining:
 
             def _redact_remaining(text: str) -> str:
                 return redact_text(text, remaining)
 
             out = [_transform_message(m, _redact_remaining) for m in out]
+            out_tools = _transform_tools(out_tools, _redact_remaining)
 
-        still_critical = self._scan(out)
+        still_critical = self._scan(out, out_tools)
         if any(h.severity == "critical" for h in still_critical) and self._block_on_critical:
-            return await self._block(messages, remaining or all_hits, req, chars_in)
+            return await self._block(messages, remaining or all_hits, req, chars_in, len(tool_defs or []))
 
-        audit = _make_audit(req, "redacted", all_hits, messages, out)
+        audit = _make_audit(req, "redacted", all_hits, messages, out, tool_defs, out_tools)
         await self._audit.record(audit)
         return SanitizeResult(
-            messages=out, outcome="redacted", hits=all_hits, audit=audit, generalised=removed
+            messages=out,
+            outcome="redacted",
+            hits=all_hits,
+            audit=audit,
+            generalised=removed,
+            tools=out_tools,
         )
 
     async def _block(
@@ -271,6 +368,7 @@ class PrivacySanitizer:
         hits: list[DetectorHit],
         req: SanitizeRequest,
         chars_in: int,
+        definitions: int = 0,
     ) -> SanitizeResult:
         audit = AuditEntry(
             timestamp=_utc_now(),
@@ -283,6 +381,7 @@ class PrivacySanitizer:
             messages_out=0,
             chars_in=chars_in,
             chars_out=0,
+            definitions=definitions,
         )
         await self._audit.record(audit)
         return SanitizeResult(messages=[], outcome="blocked", hits=hits, audit=audit)

@@ -15,6 +15,7 @@ for tools to find them: [`../README.md`](../README.md) (the front door),
 | [`HANDOFF.md`](HANDOFF.md) | **how it got here** — the decision history; §7k is the fine-tune |
 | [`WORKER-MODES.md`](WORKER-MODES.md) | the product picture: the two modes, and the invariant that the worker authors everything that leaves |
 | [`HARNESS-INTEGRATION.md`](HARNESS-INTEGRATION.md) | the harness contract: `/v1/capabilities`, which fields are honoured, how to prove the gate is on the path |
+| [`REVIEW-SUGGESTIONS.md`](REVIEW-SUGGESTIONS.md) | the 2026-10-21 review findings, their resolution, and the one deferred refactor |
 
 ## Reference
 

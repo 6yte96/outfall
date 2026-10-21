@@ -255,8 +255,24 @@ class PrivacyConfig(BaseModel):
     enabled: bool = True
     mode: Literal["redact", "rewrite"] = "redact"
     patterns: list[PrivacyPatternConfig] | None = None
+    # Exact identifiers to remove in addition to the ones Outfall discovers
+    # (OS user, home, hostname, git org/repo). Useful for a customer or project
+    # name the shape rules cannot know.
+    deny_list: list[str] = Field(default_factory=list, alias="denyList")
     block_on_critical: bool | None = Field(default=None, alias="blockOnCritical")
     audit_log_path: str | None = Field(default=None, alias="auditLogPath")
+    # Off by default: the audit log keeps fingerprints, not the secrets. Set
+    # this only when full values are needed as evidence; they are written
+    # owner-only and `/api/audit` still masks them on read.
+    audit_raw_matches: bool = Field(default=False, alias="auditRawMatches")
+    # What to do with placeholders the remote put into tool-call arguments.
+    # `always` (the historical behaviour) restores them before the harness
+    # executes the call; `never` leaves the placeholder in place; `safe-tools`
+    # restores only calls whose function name is in `rehydrateSafeTools`.
+    rehydrate_tool_args: Literal["always", "never", "safe-tools"] = Field(
+        default="always", alias="rehydrateToolArgs"
+    )
+    rehydrate_safe_tools: list[str] = Field(default_factory=list, alias="rehydrateSafeTools")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
@@ -340,6 +356,7 @@ EventType = Literal[
     "ask_result",
     "ask_rejected",
     "knowledge_hit",
+    "tool_args_rehydrated",
 ]
 
 

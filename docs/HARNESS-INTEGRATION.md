@@ -114,7 +114,7 @@ retry.
 | `model` | `router` (default), `local`, a worker model id, `provider`, or `provider/model` |
 | `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) the harness owns the prompt and the conversation is relayed as written. |
 | `stream` | SSE. Chunks are OpenAI `chat.completion.chunk`; terminates with `data: [DONE]`. |
-| `tools` | Forwarded to the model verbatim. Tool calls come back as `message.tool_calls` (or streamed `delta.tool_calls`). **Nothing executes server-side.** |
+| `tools` | Forwarded to the model verbatim. Tool calls come back as `message.tool_calls` (or streamed `delta.tool_calls`). **Nothing executes server-side.** Definitions are still scanned by the privacy gate: descriptions, enum values and defaults are generalised/redacted, while tool and parameter names are preserved. |
 | `tool_choice` | Forwarded. |
 | `temperature` | Accepted and applied on the delegation path. |
 | `max_tokens` / `max_completion_tokens` | **This is the real bound on a remote call.** Enforced as a hard provider limit, not a request. On the local route it is capped to the room the worker's context has left (and a `length` finish reason says if that cap was hit). |
@@ -166,6 +166,41 @@ deliberately visible: `/api/status` reports it as ignored, with a warning.
    floor, not authorship: the value of routing an agent loop through outfall is
    that nothing crosses without the gate, not that the worker wrote it.
 
+### Rehydrated tool arguments
+
+A remote model only ever sees placeholders (`[path]`, `[identity]`, `[email]`).
+By default the router restores the real values in a tool call *before* the
+harness sees it, because a literal `[path]/file.py` would be executed as that
+literal. The remote never sees the value, but the restored call now names a real
+local target — so a prompt-injected remote could build a destructive command
+out of values it never had to know.
+
+Only the router knows which argument values came from this machine. Every
+response therefore carries that fact:
+
+- `outfall.rehydratedToolArgs` — `[{callId, tool, path}, …]`, one entry per
+  restored argument;
+- `outfall.withheldToolArgs` — `[{callId, tool, argument, path, reason}, …]`,
+  when a policy kept the placeholder;
+- a `tool_args_rehydrated` event carrying the same two lists plus `mode`.
+
+The keys are on the non-streaming response body and on the final streaming
+chunk (the Anthropic `message_delta`) under `outfall`. A harness that executes
+tool calls should treat a call named in `rehydratedToolArgs` as requiring
+approval, exactly as it would treat any call from a remote model.
+
+The policy is `privacy.rehydrateToolArgs`:
+
+| value | behaviour |
+|---|---|
+| `"always"` | restore every placeholder in every call — the default, and the historical behaviour |
+| `"never"` | leave placeholders in place; the call is reported in `withheldToolArgs` |
+| `"safe-tools"` | restore only calls whose function name is in `privacy.rehydrateSafeTools`; everything else is withheld |
+
+`"never"` and a non-matching `"safe-tools"` call return the model's placeholder
+text unchanged. That is safe, and usually means the call will fail locally — it
+is there for a harness that wants to inspect or rewrite the arguments itself.
+
 ---
 
 ## 6. Model selection
@@ -206,6 +241,26 @@ below the `max_tokens` you asked for. `/v1/messages` reports the same thing as
 
 When a request escalates, the local worker's short decision turn happens first;
 the streamed text you receive is the **remote's** answer, not the worker's.
+
+### A provider that fails mid-stream
+
+Failover is only invisible while nothing has been sent. If a provider fails
+**before its first token**, the router falls back normally: the client sees the
+next provider's answer and a `fallback` event records the failed attempt and its
+error class.
+
+If it fails **after** a token, the response cannot be taken back. The router
+does not append another provider's answer to the partial one. It ends the
+stream with an explicit error frame:
+
+- OpenAI: `data: {"error": {"message": …, "type": "server_error", …}}`, then
+  `data: [DONE]`.
+- Anthropic: `event: error` with an `error` object, then `event: message_stop`.
+
+A harness must treat that as an incomplete turn even though text arrived: retry
+the request, and never execute a tool call assembled from a partial response
+(the router sends none after a mid-stream failure). The matching `error` event
+carries `midStream: true`, `errorClass`, a redacted `detail` and `tokensOut`.
 
 ---
 
@@ -262,16 +317,26 @@ An output request larger than the room left is *capped* rather than refused
 (a worker's context can be much smaller than a harness's `max_completion_tokens`
 default), and reaching that cap is reported as `finish_reason: "length"`.
 
-**On the audit log:** it records the detector's *matches* — the raw value, as
-evidence of what was caught. That file is local and is itself sensitive data. It
-is **not** the outbound payload. To check what was actually sent, read the
-outbound text (`charsOut`, or the provider's request log) — the placeholder form
-is what leaves:
+**On the audit log:** it records *what* the gate caught without keeping the
+secret. A hit carries its label and a fingerprint — first and last four
+characters, length, and a salted SHA-256 prefix — so "same key as last time?"
+still has an answer:
 
 ```json
 { "outcome": "redacted",
-  "hits": [{ "severity": "high", "label": "email", "matches": ["alice@corp.com"] }] }
+  "hits": [{ "severity": "high", "label": "email",
+             "matches": ["alic…p.com (len 14, sha 4f9c2a1b7d30)"],
+             "fingerprinted": true }] }
 ```
+
+The audit file and the salt beside it are owner-only (`0600`). `/api/audit`
+masks on read as well, so even a log written by an older version cannot serve a
+raw value over HTTP. Full values are available only with
+`privacy.auditRawMatches: true`, which writes them to that owner-only file for
+evidence — they are still never served by the API. The log is **not** the
+outbound payload either way; to check what was actually sent, read the outbound
+text (`charsOut`, or the provider's request log) — the placeholder form is what
+leaves.
 
 Treat `audit.jsonl` with the same care as the secrets it describes.
 
@@ -288,7 +353,12 @@ being executed, that tool history survives the gate, that a turn too big for the
 worker's context is refused rather than truncated, and that the local route
 streams tokens as they are generated. `python/tests/privacy_test.py`
 (`test_tool_calls_survive_the_gate_with_arguments_sanitized`) pins the gate's
-behaviour on tool-call arguments specifically.
+behaviour on tool-call arguments specifically;
+`privacy_corpus_test.py` pins the measured leak and over-redaction rates.
+`harness_surface_test.py::test_mid_stream_failure_emits_an_error_frame_not_the_fallback`
+pins the no-second-answer rule, and
+`test_rehydrated_tool_arguments_are_reported_to_the_harness`, `…_never_keeps_the_placeholder`
+and `…_safe_tools_modes` pin the rehydration policy.
 `python/tests/gateway_test.py`
 (`test_a_capped_answer_is_reported_as_length_not_stop`) pins the honest
 `finish_reason` / `stop_reason: max_tokens` mapping.

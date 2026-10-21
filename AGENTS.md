@@ -27,7 +27,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 521 pytest tests. |
+| `python/tests/` | 552 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -69,7 +69,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 521 passed
+uv run pytest              # 552 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -145,8 +145,10 @@ Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|aud
 `POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only).
 Codespace worker host: `GET /api/codespace`, `POST /api/codespace/up|down`, `GET /api/codespace/log`
 (`up` is a task; `down` stops the codespace unless told otherwise; deleting needs `x-confirm-danger`). 
-Auth: `Authorization: Bearer <token>` / `x-api-key` / `?token=`; the
-dashboard HTML itself is public (no secrets inside) — every data endpoint still requires the
+Auth for API clients: `Authorization: Bearer <token>` or `x-api-key`. `?token=` is **not** an
+API auth method — the public dashboard page reads it, moves it into a header and strips it from
+the URL. Do not add server-side query tokens: they end up in logs, shell history and `Referer`.
+The dashboard HTML itself is public (no secrets inside) — every data endpoint still requires the
 token. Keys are scoped: `--api-key` is full scope, `--llm-key` covers `/v1/*` only (chat +
 models, not the control plane). Dashboard `/api/*` POSTs return 403 when the gateway is read-only; provider removal
 and config-zone edits need the `x-confirm-danger: true` header (409 otherwise).
@@ -227,7 +229,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 521 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 552 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

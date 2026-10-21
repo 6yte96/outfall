@@ -1,6 +1,6 @@
 # Outfall — where we are
 
-**2026-10-20.** This page is the current state of the product: what it is, what is
+**2026-10-21.** This page is the current state of the product: what it is, what is
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
@@ -94,9 +94,9 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **521 passing**, hermetic — identical with a live Ollama and with `OUTFALL_OLLAMA_URL` at a dead port | `uv run pytest` |
+| Test suite | **552 passing**, hermetic — identical with a live Ollama and with `OUTFALL_OLLAMA_URL` at a dead port | `uv run pytest` |
 | Lint / types | `ruff` clean, `mypy --strict` clean, 68 source files | `uv run ruff check src tests`, `uv run mypy src` |
-| Privacy gate | generalise → redact → rescan → block; reversible placeholders rehydrated in the stream; append-only JSONL audit | `privacy/`, `vault_test.py` |
+| Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
 | Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; a completion-host worker returns a structured call | `harness_surface_test.py` |
 | Worker protocol | rendered prompt bytes and parsed reply pinned exactly | `worker_protocol_test.py` |
@@ -127,6 +127,26 @@ The bar is **> 80 % `six_tool_call%`** on the same 30 rows, on the same host, wi
 not buy calls with prose. The host column is why the bar is measured on llama.cpp:
 Ollama would have made the stock model look twice as good as the model the product
 serves.
+
+### The gate's number
+
+The privacy gate has the same kind of number, measured by
+`tests/privacy_corpus_test.py` against the real `PrivacySanitizer` — no model, no
+network. The corpus is nine realistic messages with every sensitive span labelled, and
+17 ordinary sentences that earlier shape rules have rewritten by mistake.
+
+| metric | corpus | result | target |
+|---|---|---|---|
+| leak rate | 15 labelled spans | **0 / 15 (0.0 %)** | 0 |
+| over-redaction rate | 17 ordinary sentences | **0 / 17 (0.0 %)** | 0 |
+| tool-schema leaks | 4 sensitive spans in descriptions/enums/defaults | **0 / 4** | 0 |
+| tool-schema contract | 1 tool name, 2 parameter keys | **byte-identical** | unchanged |
+
+Both rates are asserted at zero, so a pattern change that hides more context fails the
+suite, and so does one that starts mangling prose. The tool-schema case is part of the
+same corpus: definitions are prompt text, and a path, customer name or credential in a
+description must not cross the boundary while the model still calls the tool by its
+real name.
 
 ---
 
@@ -244,7 +264,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **521 tests**, `ruff` clean, `mypy --strict` clean.
+- **552 tests**, `ruff` clean, `mypy --strict` clean.
 - **Everything is staged and uncommitted.** That is deliberate: the Kaggle snapshot is
   `git ls-files`, so a module that is not in the index is invisible to the run — and
   committing is a separate decision.
@@ -282,7 +302,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 521 passed
+uv run pytest -q                    # 552 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

@@ -13,7 +13,6 @@ import json
 import os
 import shutil
 import signal
-import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -25,7 +24,7 @@ DEFAULT_URL = "http://127.0.0.1:11434"
 ProgressFn = Callable[[int, str], Awaitable[None]]
 
 
-def _serve_pids() -> list[int]:
+async def _serve_pids() -> list[int]:
     """PIDs of running `ollama serve` processes.
 
     Matched on the full command line rather than the process name: ollama's
@@ -34,18 +33,27 @@ def _serve_pids() -> list[int]:
     required as a whole word.
     """
     try:
-        out = subprocess.run(
-            ["pgrep", "-f", r"(^|/)ollama(\s|$).*\bserve\b"],
-            capture_output=True,
-            text=True,
-            timeout=5,
+        proc = await asyncio.create_subprocess_exec(
+            "pgrep",
+            "-f",
+            r"(^|/)ollama(\s|$).*\bserve\b",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         return []
-    if out.returncode not in (0, 1):
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        return []
+    if proc.returncode not in (0, 1):
         return []
     pids: list[int] = []
-    for line in out.stdout.split():
+    for line in (stdout or b"").decode(errors="replace").split():
         try:
             pids.append(int(line))
         except ValueError:
@@ -95,10 +103,11 @@ class OllamaRunner:
         log = os.path.join(log_dir or os.path.expanduser("~/.outfall"), "ollama.log")
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "a", encoding="utf-8") as f:
-            subprocess.Popen(
-                [binary, "serve"],
+            await asyncio.create_subprocess_exec(
+                binary,
+                "serve",
                 stdout=f,
-                stderr=subprocess.STDOUT,
+                stderr=asyncio.subprocess.STDOUT,
                 start_new_session=True,
             )
         for _ in range(40):
@@ -118,7 +127,7 @@ class OllamaRunner:
         binary = self.binary
         if binary is None:
             return {"ok": False, "error": "ollama binary not found"}
-        pids = _serve_pids()
+        pids = await _serve_pids()
         if not pids:
             # Nothing to kill. Not an error: the daemon is already down.
             return {"ok": True, "stopped": 0, "note": "daemon was not running"}
@@ -129,15 +138,15 @@ class OllamaRunner:
                 os.kill(pid, signal.SIGTERM)
         deadline = time.monotonic() + grace_secs
         while time.monotonic() < deadline:
-            if not _serve_pids():
+            if not await _serve_pids():
                 return {"ok": True, "stopped": len(pids), "signal": "SIGTERM"}
             await asyncio.sleep(0.25)
-        left = _serve_pids()
+        left = await _serve_pids()
         for pid in left:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGKILL)
         await asyncio.sleep(0.5)
-        remaining = _serve_pids()
+        remaining = await _serve_pids()
         self._up, self._up_at = False, 0.0
         if remaining:
             return {"ok": False, "stopped": len(pids) - len(remaining), "error": "daemon survived SIGKILL"}

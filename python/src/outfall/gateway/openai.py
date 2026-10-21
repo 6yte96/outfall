@@ -30,7 +30,9 @@ from .resolve import resolve_model, to_target
 from .util import (
     MAX_BODY_BYTES,
     SSE_HEADERS,
+    SSE_QUEUE_MAX,
     actual_model,
+    enqueue_bounded,
     finish_reason,
     json_dumps,
     num,
@@ -336,20 +338,27 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
         )
 
     async def sse() -> Any:
-        queue: asyncio.Queue[str] = asyncio.Queue()
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=SSE_QUEUE_MAX)
         emitted = ""
         first = True
+        overflowed = False
+        task: asyncio.Task[Any] | None = None
 
         def write(text: str) -> None:
-            nonlocal emitted, first
+            nonlocal emitted, first, overflowed
             if not text:
                 return
             emitted += text
             delta = {"role": "assistant", "content": text} if first else {"content": text}
             first = False
-            queue.put_nowait(
-                f"data: {json_dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n"  # noqa: E501
-            )
+            frame = f"data: {json_dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n"  # noqa: E501
+            if not enqueue_bounded(queue, frame):
+                # A reader that cannot keep up must not grow this connection
+                # without bound. Stop generating; the queued prefix is still
+                # delivered, then an explicit error frame.
+                overflowed = True
+                if task is not None:
+                    task.cancel()
 
         task = asyncio.create_task(
             gw.router.chat_messages(
@@ -375,10 +384,23 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                 getter.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await getter
+        if overflowed:
+            while not queue.empty():
+                yield queue.get_nowait()
+            slow = oai_error(
+                503, "Stream consumer too slow; closing this response", "server_error"
+            )
+            yield f"data: {json_dumps(slow)}\n\n"
+            yield "data: [DONE]\n\n"
+            return
         result = task.result()
         rest = result.text[len(emitted) :]
         for c in split_chunks(rest):
             write(c)
+            # The producer is finished here; drain as we go so a long answer
+            # cannot fill the queue with no consumer.
+            while not queue.empty():
+                yield queue.get_nowait()
         finish = finish_reason(result)
         if result.tool_calls:
             delta: dict[str, Any] = {}
@@ -386,8 +408,9 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                 delta["role"] = "assistant"
                 first = False
             delta["tool_calls"] = [{"index": i, **c} for i, c in enumerate(result.tool_calls)]
-            queue.put_nowait(
-                f"data: {json_dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n"  # noqa: E501
+            enqueue_bounded(
+                queue,
+                f"data: {json_dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n",  # noqa: E501
             )
         while not queue.empty():
             yield queue.get_nowait()

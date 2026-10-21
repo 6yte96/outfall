@@ -7,9 +7,11 @@ No GPU → the panel picks small models; GPU → it suggests big-layer launches.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -89,6 +91,29 @@ def probe() -> HardwareProbe:
         cuda_available=gpu_info is not None,
         mem_gb=_mem_gb(),
     )
+
+
+_HW_CACHE_SECONDS = 20.0
+_hw_cached: HardwareProbe | None = None
+_hw_cached_at = 0.0
+
+
+async def probe_async(max_age: float = _HW_CACHE_SECONDS) -> HardwareProbe:
+    """`probe()` without blocking the event loop, cached for a dashboard refresh.
+
+    `nvidia-smi` can take seconds. Called synchronously from an API handler it
+    froze every streaming completion on the gateway while the panel refreshed.
+    The cache is 20 s: hardware does not change between two page loads, and a
+    probe that is stale by seconds is still true about the machine.
+    """
+    global _hw_cached, _hw_cached_at
+    now = time.monotonic()
+    if _hw_cached is not None and now - _hw_cached_at < max_age:
+        return _hw_cached
+    result = await asyncio.to_thread(probe)
+    _hw_cached = result
+    _hw_cached_at = now
+    return result
 
 
 def default_n_gpu_layers(hw: HardwareProbe) -> int:

@@ -265,6 +265,9 @@ class _StubUnslothProbe:
     def available(self) -> bool:
         return False
 
+    async def available_async(self) -> bool:
+        return False
+
     def install_hint(self) -> list:
         return []
 
@@ -769,3 +772,41 @@ def test_task_ledger_is_off_without_a_state_path(tmp_path) -> None:  # noqa: ANN
     m = RunnerManager(_R())  # type: ignore[arg-type]
     m._task("download:x", 1, "downloading")
     assert not list(tmp_path.glob("*.json"))
+
+
+async def test_probe_async_does_not_block_the_event_loop(monkeypatch) -> None:
+    """`nvidia-smi` can take seconds; it must run off the loop.
+
+    The hardware probe used to be called synchronously from async handlers, so
+    a dashboard refresh froze every in-flight streaming completion.
+    """
+    import asyncio
+    import contextlib
+    import time
+
+    from outfall.core.runners import hardware
+
+    def slow_probe():
+        time.sleep(0.15)
+        return hardware.HardwareProbe(cpu_cores=4)
+
+    monkeypatch.setattr(hardware, "probe", slow_probe)
+    monkeypatch.setattr(hardware, "_hw_cached", None)
+
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0.005)
+
+    task = asyncio.create_task(ticker())
+    try:
+        hw = await hardware.probe_async(max_age=0)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert hw.cpu_cores == 4
+    assert ticks >= 10, "the loop should keep running while the probe is in a thread"

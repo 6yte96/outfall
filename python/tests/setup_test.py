@@ -51,6 +51,9 @@ class _FakeUnsloth:
     def available(self) -> bool:
         return self._ok
 
+    async def available_async(self) -> bool:
+        return self._ok
+
 
 class _StubManager:
     def __init__(self, tmp_path, *, ollama_bin=None, ollama_up=False, llama_bin=None, unsloth_ok=False) -> None:
@@ -287,6 +290,14 @@ def test_setup_api_auth_and_shape(tmp_path, monkeypatch: pytest.MonkeyPatch) -> 
         assert (
             client.post(
                 "/api/setup/install", json={"provider": "ollama"}, headers={"Authorization": "Bearer t"}
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                "/api/setup/install",
+                json={"provider": "ollama"},
+                headers={"Authorization": "Bearer t", "x-confirm-danger": "true"},
             ).status_code
             == 200
         )

@@ -16,12 +16,15 @@ from .resolve import resolve_model, to_target
 from .util import (
     MAX_BODY_BYTES,
     SSE_HEADERS,
+    SSE_QUEUE_MAX,
     actual_model,
     anthropic_error,
+    enqueue_bounded,
     finish_reason,
     json_dumps,
     num,
     result_error,
+    route_summary,
     split_chunks,
     tokens_before,
     tokens_delta,
@@ -51,11 +54,16 @@ def flatten_anthropic_messages(messages: list[Any], system: Any) -> list[dict[st
     if isinstance(system, str) and system:
         out.append({"role": "user", "content": _UNTRUSTED + system})
     elif isinstance(system, list):
-        texts = [
-            b["text"]
-            for b in system
-            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
-        ]
+        texts = []
+        for b in system:
+            if not isinstance(b, dict):
+                raise ValueError("invalid system content block")
+            if b.get("type") != "text":
+                raise ValueError(
+                    f"system content block type '{b.get('type')}' is not supported on /v1/messages"
+                )
+            if isinstance(b.get("text"), str):
+                texts.append(b["text"])
         if texts:
             out.append({"role": "user", "content": _UNTRUSTED + "\n".join(texts)})
 
@@ -68,13 +76,22 @@ def flatten_anthropic_messages(messages: list[Any], system: Any) -> list[dict[st
             out.append({"role": role, "content": content})
             continue
         if isinstance(content, list):
-            if any(isinstance(b, dict) and b.get("type") == "image" for b in content):
-                raise ValueError("image content blocks are not supported")
-            texts = [
-                b["text"]
-                for b in content
-                if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
-            ]
+            # Refuse what we cannot represent. Silently keeping only `text`
+            # blocks made tool results vanish: the model answered from a
+            # conversation it never saw, confidently and wrongly. The OpenAI
+            # endpoint relays tools; this one does not, so say so.
+            texts = []
+            for b in content:
+                if not isinstance(b, dict):
+                    raise ValueError("invalid message content block")
+                btype = b.get("type")
+                if btype != "text":
+                    raise ValueError(
+                        f"content block type '{btype}' is not supported on /v1/messages; "
+                        "use /v1/chat/completions for tool relay"
+                    )
+                if isinstance(b.get("text"), str):
+                    texts.append(b["text"])
             if texts:
                 out.append({"role": role, "content": "\n".join(texts)})
     return out
@@ -151,6 +168,7 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
                 "stop_reason": "max_tokens" if finish_reason(result) == "length" else "end_turn",
                 "stop_sequence": None,
                 "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
+                "outfall": route_summary(result, gw.router),
             }
         )
 
@@ -162,17 +180,21 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
             f"event: content_block_start\ndata: {json_dumps({'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}})}\n\n"  # noqa: E501
         )
 
-        queue: asyncio.Queue[str] = asyncio.Queue()
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=SSE_QUEUE_MAX)
         emitted = ""
+        overflowed = False
+        task: asyncio.Task[Any] | None = None
 
         def write(text: str) -> None:
-            nonlocal emitted
+            nonlocal emitted, overflowed
             if not text:
                 return
             emitted += text
-            queue.put_nowait(
-                f"event: content_block_delta\ndata: {json_dumps({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': text}})}\n\n"  # noqa: E501
-            )
+            frame = f"event: content_block_delta\ndata: {json_dumps({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': text}})}\n\n"  # noqa: E501
+            if not enqueue_bounded(queue, frame):
+                overflowed = True
+                if task is not None:
+                    task.cancel()
 
         task = asyncio.create_task(
             gw.router.chat_messages(
@@ -191,10 +213,21 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
                 getter.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await getter
+        if overflowed:
+            while not queue.empty():
+                yield queue.get_nowait()
+            slow = anthropic_error(
+                503, "Stream consumer too slow; closing this response", "api_error"
+            )
+            yield f"event: error\ndata: {json_dumps(slow)}\n\n"
+            yield f"event: message_stop\ndata: {json_dumps({'type': 'message_stop'})}\n\n"
+            return
         result = task.result()
         rest = result.text[len(emitted) :]
         for c in split_chunks(rest):
             write(c)
+            while not queue.empty():
+                yield queue.get_nowait()
         while not queue.empty():
             yield queue.get_nowait()
         err = result_error(result)
@@ -206,7 +239,7 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
         else:
             stop = "max_tokens" if finish_reason(result) == "length" else "end_turn"
             yield (
-                f"event: message_delta\ndata: {json_dumps({'type': 'message_delta', 'delta': {'stop_reason': stop, 'stop_sequence': None}, 'usage': {'output_tokens': usage['completion_tokens']}})}\n\n"  # noqa: E501
+                f"event: message_delta\ndata: {json_dumps({'type': 'message_delta', 'delta': {'stop_reason': stop, 'stop_sequence': None}, 'usage': {'output_tokens': usage['completion_tokens']}, 'outfall': route_summary(result, gw.router)})}\n\n"  # noqa: E501
             )
         yield f"event: message_stop\ndata: {json_dumps({'type': 'message_stop'})}\n\n"
 

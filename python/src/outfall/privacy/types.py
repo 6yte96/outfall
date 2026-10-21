@@ -41,6 +41,8 @@ class AuditEntry:
     chars_out: int
     kind: str = "privacy"
     sent_keys: list[str] = field(default_factory=list)
+    # How many harness tool definitions crossed the gate with this call.
+    definitions: int = 0
 
 
 @dataclass
@@ -52,6 +54,8 @@ class SanitizeResult:
     # What the generalisation stage removed: {"path": 2, "host": 1, ...}.
     # Distinct from `hits`, which are credential-shaped findings.
     generalised: dict[str, int] = field(default_factory=dict)
+    # Tool definitions after the gate, with names and schema keys untouched.
+    tools: list[dict] | None = None
 
 
 @dataclass

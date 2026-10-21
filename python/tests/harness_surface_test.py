@@ -34,6 +34,11 @@ from outfall.gateway.openai import (
 from outfall.providers.local.base import GenerateResult
 from outfall.providers.local.base import LoadOptions as LocalLoadOptions
 from outfall.providers.local.completion_host import CompletionHostProvider
+from outfall.providers.remote.base import (
+    IRemoteProvider,
+    ProviderCallOptions,
+    ProviderCallResult,
+)
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -57,6 +62,30 @@ def _call(call_id: str = "call_1", command: str = "ls") -> dict:
         "type": "function",
         "function": {"name": "bash", "arguments": f'{{"command": "{command}"}}'},
     }
+
+
+class _ExplodingRemote(IRemoteProvider):
+    """Streams a prefix, then fails — the case SSE cannot take back."""
+
+    type = "openai-compat"
+    name = "primary"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def call(
+        self,
+        model: str,
+        messages: list[dict],
+        options: ProviderCallOptions | None = None,
+    ) -> ProviderCallResult:
+        self.calls += 1
+        if options and options.on_token:
+            for chunk in ("first ", "second"):
+                maybe = options.on_token(chunk)
+                if maybe is not None:
+                    await maybe
+        raise RuntimeError("connection reset by peer")
 
 
 def _cfg_path(tmp_path, extra: dict | None = None) -> str:
@@ -740,6 +769,211 @@ async def test_streaming_final_chunk_reports_the_route(tmp_path) -> None:
         assert final, "final chunk must carry the route summary"
         assert final[-1]["outfall"]["route"] == "worker"
         assert final[-1]["choices"][0]["finish_reason"] == "stop"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_mid_stream_failure_emits_an_error_frame_not_the_fallback(tmp_path) -> None:
+    """A stream that already sent deltas must not continue into another provider.
+
+    The SSE consumer gets the partial answer, then an OpenAI error chunk and
+    `[DONE]`; the backup is never called. Before this, the backup's complete
+    answer was appended to the abandoned prefix and looked like one reply.
+    """
+    primary = _ExplodingRemote()
+    backup = FakeRemote("backup", result="backup answer")
+    gw, router, base = await _start(tmp_path, remotes=[primary, backup])
+    router.config.delegation = {
+        "targets": [],
+        "fallback": [
+            {"provider": "primary", "model": "p"},
+            {"provider": "backup", "model": "b"},
+        ],
+        "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+    }
+    try:
+        payloads: list[dict] = []
+        async with httpx.AsyncClient(timeout=30) as client, client.stream(
+            "POST",
+            f"{base}/v1/chat/completions",
+            headers=AUTH,
+            content=json.dumps(
+                {
+                    "model": "router",
+                    "messages": [{"role": "user", "content": "list files"}],
+                    "tools": TOOLS,
+                    "stream": True,
+                }
+            ),
+        ) as res:
+            assert res.status_code == 200
+            async for line in res.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                payloads.append(json.loads(payload))
+
+        deltas = [
+            p["choices"][0]["delta"].get("content", "")
+            for p in payloads
+            if "choices" in p
+        ]
+        assert "".join(deltas) == "first second"
+        errors = [p for p in payloads if "error" in p]
+        assert errors, f"expected an error frame, got {payloads}"
+        assert "mid-stream" in json.dumps(errors)
+        assert "connection reset" in json.dumps(errors)
+        assert "backup answer" not in json.dumps(payloads)
+        assert primary.calls == 1
+        assert backup.calls == []
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_rehydrated_tool_arguments_are_reported_to_the_harness(tmp_path) -> None:
+    """The harness, not the remote, decides whether a restored path is safe.
+
+    The remote asked to `cat [file]`; the vault knows `[file]` was the user's
+    real source file. The call reaches the harness with the path restored, and
+    the response says exactly which argument came from this machine.
+    """
+    remote = FakeRemote(
+        "openai", result="done", tool_calls=[_call(command="cat [file]")]
+    )
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["unused"]), remotes=[remote])
+    try:
+        res = await _post(
+            base,
+            {
+                "model": "router",
+                "messages": [
+                    {"role": "user", "content": "read /home/alice/secret-repo/main.py"}
+                ],
+                "tools": TOOLS,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        sent = json.dumps(remote.calls[0]["messages"])
+        assert "/home/alice" not in sent
+        assert "[file]" in sent
+        args = json.loads(
+            body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+        )
+        assert args["command"] == "cat /home/alice/secret-repo/main.py"
+        report = body["outfall"]["rehydratedToolArgs"]
+        assert report == [
+            {
+                "callId": "call_1",
+                "tool": "bash",
+                "argument": "command",
+                "path": "call_1.arguments.command",
+            }
+        ]
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+async def test_rehydrate_tool_args_never_keeps_the_placeholder(tmp_path) -> None:
+    """`never` is the action-safety setting: the harness sees `[file]`, not a
+    real path, and the response reports that the value was withheld."""
+    cfg = _cfg_path(
+        tmp_path,
+        extra={
+            "privacy": {
+                "enabled": True,
+                "mode": "redact",
+                "blockOnCritical": True,
+                "rehydrateToolArgs": "never",
+            }
+        },
+    )
+    remote = FakeRemote(
+        "openai", result="done", tool_calls=[_call(command="cat [file]")]
+    )
+    router = await Outfall.init(cfg, RouterDeps(local=FakeLocal(["unused"]), remotes=[remote]))
+    gw = LlmGateway(router, port=0, auth_token="test-token")
+    await gw.start()
+    try:
+        res = await _post(
+            gw.url,
+            {
+                "model": "router",
+                "messages": [
+                    {"role": "user", "content": "read /home/alice/secret-repo/main.py"}
+                ],
+                "tools": TOOLS,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        args = json.loads(
+            body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+        )
+        assert args["command"] == "cat [file]"
+        assert "rehydratedToolArgs" not in body["outfall"]
+        withheld = body["outfall"]["withheldToolArgs"]
+        assert withheld[0]["path"] == "call_1.arguments"
+        assert withheld[0]["reason"] == "never"
+    finally:
+        await gw.close()
+        await router.stop()
+
+
+@pytest.mark.parametrize(
+    ("safe_tools", "expected"),
+    [
+        (["read_file"], "cat [file]"),
+        (["bash"], "cat /home/alice/secret-repo/main.py"),
+    ],
+)
+async def test_rehydrate_tool_args_safe_tools_modes(
+    tmp_path, safe_tools: list[str], expected: str
+) -> None:
+    cfg = _cfg_path(
+        tmp_path,
+        extra={
+            "privacy": {
+                "enabled": True,
+                "mode": "redact",
+                "blockOnCritical": True,
+                "rehydrateToolArgs": "safe-tools",
+                "rehydrateSafeTools": safe_tools,
+            }
+        },
+    )
+    remote = FakeRemote(
+        "openai", result="done", tool_calls=[_call(command="cat [file]")]
+    )
+    router = await Outfall.init(cfg, RouterDeps(local=FakeLocal(["unused"]), remotes=[remote]))
+    gw = LlmGateway(router, port=0, auth_token="test-token")
+    await gw.start()
+    try:
+        res = await _post(
+            gw.url,
+            {
+                "model": "router",
+                "messages": [
+                    {"role": "user", "content": "read /home/alice/secret-repo/main.py"}
+                ],
+                "tools": TOOLS,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        args = json.loads(
+            body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+        )
+        assert args["command"] == expected
+        if expected == "cat [file]":
+            assert body["outfall"]["withheldToolArgs"][0]["reason"] == "safe-tools"
+        else:
+            assert body["outfall"]["rehydratedToolArgs"][0]["tool"] == "bash"
     finally:
         await gw.close()
         await router.stop()

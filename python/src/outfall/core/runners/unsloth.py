@@ -59,6 +59,18 @@ class UnslothRunner:
             self._available = False
         return self._available
 
+    async def available_async(self) -> bool:
+        """`available()` without blocking the event loop.
+
+        The first probe imports unsloth — up to 20 s — and the dashboard calls
+        this while building its status payload. In an async handler that froze
+        every in-flight completion, so run it on a thread (the result is cached
+        on the instance after the first call).
+        """
+        if self._available is not None:
+            return self._available
+        return await asyncio.to_thread(self.available)
+
     def install_hint(self) -> list[str]:
         return [f"{self.python} -m pip install 'unsloth[colab-new] @ git+https://github.com/unslothai/unsloth.git'"]
 

@@ -81,3 +81,39 @@ async def test_monthly_window(tmp_path) -> None:
     t.record("m", 40)
     assert t.state("m").used == 40
     assert t.state("m").remaining == 60
+
+
+async def test_reserve_holds_tokens_and_settle_refunds_the_difference(tmp_path) -> None:
+    """Check-and-reserve is one synchronous step, so parallel calls cannot
+    both pass a check that has room for one."""
+    t = await QuotaTracker.load(str(tmp_path / "quota.json"), {"glm": _q(tokenLimit=1000)})
+    first = t.reserve("glm", 800)
+    assert first is not None
+    assert t.state("glm").used == 800
+    assert t.reserve("glm", 300) is None
+
+    t.settle(first, 100)
+    assert t.state("glm").used == 100
+
+    second = t.reserve("glm", 900)
+    assert second is not None
+    t.release(second)
+    assert t.state("glm").used == 100
+
+
+async def test_settle_and_release_are_idempotent(tmp_path) -> None:
+    t = await QuotaTracker.load(str(tmp_path / "quota.json"), {"glm": _q(tokenLimit=1000)})
+    r = t.reserve("glm", 500)
+    assert r is not None
+    t.settle(r, 200)
+    t.settle(r, 999)  # second settle is a no-op
+    t.release(r)  # releasing a settled hold must not refund
+    assert t.state("glm").used == 200
+
+
+async def test_reserve_without_a_configured_quota_is_untracked(tmp_path) -> None:
+    t = await QuotaTracker.load(str(tmp_path / "quota.json"), {})
+    r = t.reserve("anything", 500)
+    assert r is not None and r.tracked is False
+    t.settle(r, 10)
+    assert t.state("anything") is None

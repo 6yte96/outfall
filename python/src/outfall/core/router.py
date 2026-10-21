@@ -46,6 +46,7 @@ from outfall.core.knowledge import KnowledgeStore
 from outfall.core.policy import budget_for, estimate_tokens, pricing_for
 from outfall.core.quota import QuotaTracker
 from outfall.core.request_log import RequestLog, RequestLogEntry
+from outfall.privacy.detector import detect_critical_info, redact_text
 from outfall.privacy.sanitizer import PrivacySanitizer
 from outfall.privacy.types import AuditEntry, SanitizeRequest
 from outfall.privacy.vault import PlaceholderVault, RehydratingTap
@@ -78,6 +79,13 @@ EVENT_HISTORY_MAX = 500
 # Check the request-log size every N records instead of on every one. Rotation
 # reads the file to count lines, so doing it per request would be pointless I/O.
 REQUEST_LOG_ROTATE_EVERY = 200
+
+# How much output to hold against a quota before a call. The real answer size
+# is unknowable up front; holding the whole token ceiling would reject requests
+# that would have fit, while holding nothing lets parallel calls overshoot by
+# one answer each. Half a kilotoken is the middle ground: `settle()` refunds
+# whatever the answer did not use.
+QUOTA_OUTPUT_RESERVE = 512
 
 # Shown to the worker when it hands off a task and no external model exists.
 # Being alone is a supported configuration, not a failure — the worker is told
@@ -118,26 +126,113 @@ def _estimate_prompt_tokens(
     return estimate_tokens(chars)
 
 
+def _changed_argument_keys(before: str, after: str) -> list[str]:
+    """Top-level argument names whose value the vault restored.
+
+    The harness can only approve what it can name. A whole-arguments fallback
+    (unparseable JSON, or a non-object payload) is reported as the empty key,
+    which becomes `call_1.arguments`.
+    """
+    try:
+        old = json.loads(before)
+        new = json.loads(after)
+    except (TypeError, ValueError):
+        return [""]
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return [""]
+    keys = [k for k in old if old.get(k) != new.get(k)]
+    keys.extend(k for k in new if k not in old)
+    return keys or [""]
+
+
 def _rehydrate_tool_calls(
-    vault: PlaceholderVault, calls: list[dict[str, Any]] | None
-) -> list[dict[str, Any]]:
+    vault: PlaceholderVault,
+    calls: list[dict[str, Any]] | None,
+    *,
+    mode: str = "always",
+    safe_tools: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Put originals back into tool-call arguments the gate placeholder-ised.
 
     The remote only ever saw placeholders, but the harness executes locally and
     needs the real value: an argument reading `[path]/file.py` would be executed
     as that literal. Same contract as rehydrating the answer text.
+
+    Returns `(calls, rehydrated, withheld)`. The two reports exist because the
+    harness's approval flow is the real defence against a prompt-injected
+    remote building a destructive command out of restored paths — only Outfall
+    knows which argument values came from this machine.
     """
     out: list[dict[str, Any]] = []
-    for call in calls or []:
+    rehydrated: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
+    allowed_safe = set(safe_tools or [])
+    for index, call in enumerate(calls or []):
         if not isinstance(call, dict):
             continue
         fn = call.get("function")
-        if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
-            restored = vault.rehydrate(fn["arguments"])
-            if restored != fn["arguments"]:
-                call = {**call, "function": {**fn, "arguments": restored}}
-        out.append(call)
-    return out
+        if not isinstance(fn, dict) or not isinstance(fn.get("arguments"), str):
+            out.append(call)
+            continue
+        name = str(fn.get("name") or "unknown")
+        call_id = str(call.get("id") or f"call_{index}")
+        allowed = mode == "always" or (mode == "safe-tools" and name in allowed_safe)
+        if not allowed:
+            withheld.append(
+                {
+                    "callId": call_id,
+                    "tool": name,
+                    "argument": "",
+                    "path": f"{call_id}.arguments",
+                    "reason": mode,
+                }
+            )
+            out.append(call)
+            continue
+        original = fn["arguments"]
+        restored = vault.rehydrate(original)
+        if restored == original:
+            out.append(call)
+            continue
+        for key in _changed_argument_keys(original, restored):
+            rehydrated.append(
+                {
+                    "callId": call_id,
+                    "tool": name,
+                    "argument": key,
+                    "path": f"{call_id}.arguments.{key}" if key else f"{call_id}.arguments",
+                }
+            )
+        out.append({**call, "function": {**fn, "arguments": restored}})
+    return out, rehydrated, withheld
+
+
+def _hit_summaries(hits: list[Any]) -> list[dict[str, Any]]:
+    """What the event stream may say about a detector hit.
+
+    The matches themselves are the secrets the gate just stopped. Events reach
+    `/api/events`, its 500-event replay buffer and the dashboard console — none
+    of which may hold a credential. Label, severity and count are enough to
+    explain what happened; the audit log keeps a fingerprint for correlation.
+    """
+    return [
+        {"label": h.label, "severity": h.severity, "count": len(h.matches)}
+        for h in hits
+    ]
+
+
+def _error_detail(err: BaseException) -> str:
+    """A class plus a short, credential-free description of a failed attempt.
+
+    The bare `except Exception` threw this away, so the dashboard could only say
+    "failed" — a 429, a bad key and a timeout looked identical. The message is
+    run through the detector first because a provider error can echo a URL or a
+    header value, and events are readable from the control plane.
+    """
+    raw = str(err).strip() or "(no detail)"
+    safe = redact_text(raw, detect_critical_info(raw))
+    safe = " ".join(safe.split())[:200]
+    return f"{type(err).__name__}: {safe}"
 
 
 def _utc_now() -> str:
@@ -159,6 +254,11 @@ class ChatResult:
     # Canonical OpenAI-shaped tool calls the model produced, relayed to the
     # harness — see contracts/tool_calls.py. The router never executes one.
     tool_calls: list[dict[str, Any]] | None = None
+    # Which tool-call arguments had placeholders restored (and which were left
+    # alone by `privacy.rehydrateToolArgs`). The harness needs this to require
+    # approval for arguments that only Outfall knows came from this machine.
+    rehydrated_tool_args: list[dict[str, Any]] | None = None
+    withheld_tool_args: list[dict[str, Any]] | None = None
     # Why the model stopped, when the runtime said: `length` means the output
     # cap was hit. Reported onward so a truncated answer is never called a stop.
     finish_reason: str | None = None
@@ -945,6 +1045,8 @@ class Outfall:
         skipped_budgets: list[str] = []
         spent_dollars = 0.0
         res: ProviderCallResult | None = None
+        last_error: str | None = None
+        last_error_class: str | None = None
 
         for target in chain:
             quota = self.quota.state(target.provider)
@@ -963,10 +1065,13 @@ class Outfall:
             target_max_cost = (
                 target.max_cost if target.max_cost is not None else self.config.delegation.defaults.max_cost
             )
+            # Tool definitions are part of the prompt. A harness sends ~26 KB
+            # of schemas, so leaving them out under-counted agentic turns by
+            # roughly 6–7k tokens and let `maxCost` drift.
             budget = budget_for(
                 max_cost=target_max_cost,
                 pricing=pricing_for(self.config, target.provider),
-                est_input_tokens=estimate_tokens(sum(len(m.get("content", "")) for m in messages)),
+                est_input_tokens=_estimate_prompt_tokens(messages, opts.tools),
             )
             if budget is None or (budget.dollars is not None and spent_dollars >= budget.dollars):
                 skipped_budgets.append(f"{target.provider}/{target.model}")
@@ -992,12 +1097,15 @@ class Outfall:
                             "to": f"{target.provider}/{target.model}",
                             "reason": "previous delegation target failed",
                             "attempted": list(attempted),
+                            "error": last_error,
+                            "errorClass": last_error_class,
                         },
                     )
                 )
             attempted.append(f"{target.provider}/{target.model}")
 
             outbound: list[ChatMessage] = messages
+            outbound_tools = opts.tools or None
             sanitized_hits: list[dict] = []
             sanitized_generalised: dict[str, int] = {}
             sanitized_outcome: str | None = None
@@ -1005,6 +1113,7 @@ class Outfall:
                 cached = sanitized_by_provider.get(target.provider)
                 if cached:
                     outbound = cached["messages"]
+                    outbound_tools = cached["tools"]
                     sanitized_hits = cached["hits"]
                     sanitized_generalised = cached["generalised"]
                 else:
@@ -1016,18 +1125,21 @@ class Outfall:
                             target_model=target.model,
                         ),
                         vault=vault,
+                        tools=opts.tools,
                     )
                     if sres.outcome == "blocked":
                         msg = "Delegation blocked: critical information could not be sanitized."
-                        track(create_event("error", {"error": msg, "hits": [h.__dict__ for h in sres.hits]}))
+                        track(create_event("error", {"error": msg, "hits": _hit_summaries(sres.hits)}))
                         return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
                     outbound = sres.messages
+                    outbound_tools = sres.tools
                     sanitized_hits = [
                         {"label": h.label, "severity": h.severity, "count": len(h.matches)} for h in sres.hits
                     ]
                     sanitized_generalised = dict(sres.generalised)
                     sanitized_by_provider[target.provider] = {
                         "messages": outbound,
+                        "tools": outbound_tools,
                         "hits": sanitized_hits,
                         "generalised": sanitized_generalised,
                     }
@@ -1040,10 +1152,35 @@ class Outfall:
                                 "outcome": sanitized_outcome or "clean",
                                 "hits": sanitized_hits,
                                 "generalised": sanitized_generalised,
+                                "definitions": len(outbound_tools or []),
                                 "taskId": task_id,
                             },
                         )
                     )
+
+            # Hold the estimated spend *before* the network call. Checking
+            # `state()` here and recording after the response left a window
+            # where parallel harness requests all passed the same check.
+            estimate = _estimate_prompt_tokens(outbound, outbound_tools) + min(
+                budget.cap_with(opts.max_tokens), QUOTA_OUTPUT_RESERVE
+            )
+            reservation = self.quota.reserve(target.provider, estimate)
+            if reservation is None:
+                qstate = self.quota.state(target.provider)
+                skipped_quotas.append(f"{target.provider}/{target.model} (reservation)")
+                track(
+                    create_event(
+                        "quota_skip",
+                        {
+                            **(qstate.to_dict() if qstate else {}),
+                            "provider": target.provider,
+                            "model": target.model,
+                            "estimated": estimate,
+                            "reason": "reservation",
+                        },
+                    )
+                )
+                continue
 
             track(
                 create_event(
@@ -1071,19 +1208,75 @@ class Outfall:
                             temperature=opts.temperature,
                             stream=opts.on_token is not None,
                             on_token=tap.push if tap is not None else None,
-                            tools=opts.tools or None,
+                            tools=outbound_tools,
                             tool_choice=opts.tool_choice,
                         ),
                     )
-            except Exception:
+            except asyncio.CancelledError:
+                # A disconnected client must not keep its reservation held for
+                # the rest of the quota window.
+                self.quota.release(reservation)
+                raise
+            except Exception as exc:
+                self.quota.release(reservation)
                 if tap is not None:
                     tap.flush()
+                detail = _error_detail(exc)
+                partial_out = estimate_tokens(tap.emitted) if tap is not None and tap.emitted else 0
+                if tap is not None and tap.emitted > 0:
+                    # A delta is already on the wire. Falling through to the
+                    # next provider would append its answer to this one, so the
+                    # stream ends here with an explicit error frame instead.
+                    msg = (
+                        f"Remote {target.provider}/{target.model} failed mid-stream "
+                        f"after {tap.emitted} characters: {detail}"
+                    )
+                    track(
+                        create_event(
+                            "error",
+                            {
+                                "error": msg,
+                                "provider": target.provider,
+                                "model": target.model,
+                                "errorClass": type(exc).__name__,
+                                "detail": detail,
+                                "midStream": True,
+                                "tokensOut": partial_out,
+                            },
+                        )
+                    )
+                    self.quota.record(
+                        target.provider,
+                        _estimate_prompt_tokens(outbound, outbound_tools) + partial_out,
+                    )
+                    self._note_request(
+                        RequestLogEntry(
+                            ts=_utc_now(),
+                            kind="remote",
+                            provider=target.provider,
+                            model=target.model,
+                            tokens_in=_estimate_prompt_tokens(outbound, outbound_tools),
+                            tokens_out=partial_out,
+                            cost=0,
+                            latency_ms=0,
+                            ok=False,
+                            error=detail,
+                        )
+                    )
+                    return ChatResult(
+                        text="",
+                        events=events,
+                        cost_tracker=self.cost_tracker,
+                        status=502,
+                    )
+                last_error = detail
+                last_error_class = type(exc).__name__
                 prev = target
                 continue
             if tap is not None:
                 tap.flush()
             won = target
-            self.quota.record(target.provider, res.tokens_in + res.tokens_out)
+            self.quota.settle(reservation, res.tokens_in + res.tokens_out)
             break
 
         if res is None:
@@ -1146,13 +1339,32 @@ class Outfall:
         # the harness executes those locally and a placeholder would be
         # executed as a literal.
         text = vault.rehydrate(res.content)
-        tool_calls = _rehydrate_tool_calls(vault, res.tool_calls)
+        privacy_cfg = self.config.privacy
+        tool_calls, rehydrated_args, withheld_args = _rehydrate_tool_calls(
+            vault,
+            res.tool_calls,
+            mode=privacy_cfg.rehydrate_tool_args if privacy_cfg else "always",
+            safe_tools=privacy_cfg.rehydrate_safe_tools if privacy_cfg else None,
+        )
+        if rehydrated_args or withheld_args:
+            track(
+                create_event(
+                    "tool_args_rehydrated",
+                    {
+                        "rehydrated": rehydrated_args,
+                        "withheld": withheld_args,
+                        "mode": privacy_cfg.rehydrate_tool_args if privacy_cfg else "always",
+                    },
+                )
+            )
         display = text[:300] + "..." if len(text) > 300 else text
         if display:
             track(create_event("text", {"text": f"Remote: {display}"}))
         return ChatResult(
             text=text,
             tool_calls=tool_calls or None,
+            rehydrated_tool_args=rehydrated_args or None,
+            withheld_tool_args=withheld_args or None,
             events=events,
             cost_tracker=self.cost_tracker,
         )
@@ -1206,6 +1418,8 @@ class Outfall:
         skipped_quotas: list[str] = []
         skipped_budgets: list[str] = []
         spent_dollars = 0.0
+        last_error: str | None = None
+        last_error_class: str | None = None
         # Reversible placeholders for this request: the gate registers what it
         # generalised, and the remote's answer is rehydrated before it reaches
         # the client. Request-scoped, never serialised — see privacy/vault.py.
@@ -1237,7 +1451,7 @@ class Outfall:
             budget = budget_for(
                 max_cost=target_max_cost,
                 pricing=pricing_for(self.config, target.provider),
-                est_input_tokens=estimate_tokens(sum(len(m.get("content", "")) for m in context_messages)),
+                est_input_tokens=_estimate_prompt_tokens(context_messages, None),
             )
             if budget is None or (budget.dollars is not None and spent_dollars >= budget.dollars):
                 skipped_budgets.append(f"{target.provider}/{target.model}")
@@ -1263,6 +1477,8 @@ class Outfall:
                             "to": f"{target.provider}/{target.model}",
                             "reason": "previous delegation target failed",
                             "attempted": list(attempted),
+                            "error": last_error,
+                            "errorClass": last_error_class,
                         },
                     )
                 )
@@ -1294,7 +1510,7 @@ class Outfall:
                     )
                     if sres.outcome == "blocked":
                         msg = "Delegation blocked: critical information could not be sanitized."
-                        track(create_event("error", {"error": msg, "hits": [h.__dict__ for h in sres.hits]}))
+                        track(create_event("error", {"error": msg, "hits": _hit_summaries(sres.hits)}))
                         return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
                     outbound = sres.messages
                     sanitized_hits = [
@@ -1323,6 +1539,27 @@ class Outfall:
                             },
                         )
                     )
+
+            estimate = _estimate_prompt_tokens(outbound, None) + min(
+                budget.cap_with(max_tokens), QUOTA_OUTPUT_RESERVE
+            )
+            reservation = self.quota.reserve(target.provider, estimate)
+            if reservation is None:
+                qstate = self.quota.state(target.provider)
+                skipped_quotas.append(f"{target.provider}/{target.model} (reservation)")
+                track(
+                    create_event(
+                        "quota_skip",
+                        {
+                            **(qstate.to_dict() if qstate else {}),
+                            "provider": target.provider,
+                            "model": target.model,
+                            "estimated": estimate,
+                            "reason": "reservation",
+                        },
+                    )
+                )
+                continue
 
             track(
                 create_event(
@@ -1380,8 +1617,56 @@ class Outfall:
             if res.success:
                 result = res
                 won = target
-                self.quota.record(target.provider, res.tokens_in + res.tokens_out)
+                self.quota.settle(reservation, res.tokens_in + res.tokens_out)
                 break
+            detail = res.error or "Delegation failed without a reason."
+            self.quota.release(reservation)
+            partial_out = estimate_tokens(tap.emitted) if tap is not None and tap.emitted else 0
+            if tap is not None and tap.emitted > 0:
+                msg = (
+                    f"Remote {target.provider}/{target.model} failed mid-stream "
+                    f"after {tap.emitted} characters: {detail}"
+                )
+                track(
+                    create_event(
+                        "error",
+                        {
+                            "error": msg,
+                            "provider": target.provider,
+                            "model": target.model,
+                            "errorClass": detail.split(":", 1)[0],
+                            "detail": detail,
+                            "midStream": True,
+                            "tokensOut": partial_out,
+                        },
+                    )
+                )
+                self.quota.record(
+                    target.provider,
+                    _estimate_prompt_tokens(outbound, None) + partial_out,
+                )
+                self._note_request(
+                    RequestLogEntry(
+                        ts=_utc_now(),
+                        kind="remote",
+                        provider=target.provider,
+                        model=target.model,
+                        tokens_in=_estimate_prompt_tokens(outbound, None),
+                        tokens_out=partial_out,
+                        cost=0,
+                        latency_ms=0,
+                        ok=False,
+                        error=detail,
+                    )
+                )
+                return ChatResult(
+                    text="",
+                    events=events,
+                    cost_tracker=self.cost_tracker,
+                    status=502,
+                )
+            last_error = detail
+            last_error_class = detail.split(":", 1)[0] if ":" in detail else "Error"
             spent_dollars += res.cost
             prev = target
 
@@ -1500,7 +1785,7 @@ class Outfall:
                 cost=0,
                 tokensIn=0,
                 tokensOut=0,
-                error=f"Delegation timed out after {timeout_sec}s",
+                error=f"TimeoutError: Delegation timed out after {timeout_sec}s",
             )
         except Exception as err:
             return DelegationResult(
@@ -1512,7 +1797,7 @@ class Outfall:
                 cost=0,
                 tokensIn=0,
                 tokensOut=0,
-                error=str(err),
+                error=_error_detail(err),
             )
 
     # ------------------------------------------------------------------
@@ -1681,7 +1966,7 @@ class Outfall:
                         {
                             "goal": goal,
                             "reason": "privacy gate blocked the envelope",
-                            "hits": [h.__dict__ for h in sres.hits],
+                            "hits": _hit_summaries(sres.hits),
                         },
                     )
                 )
@@ -1728,6 +2013,34 @@ class Outfall:
                     )
                 )
             attempted.append(f"{target.provider}/{target.model}")
+            ask_messages: list[dict[str, Any]] = [
+                {"role": "system", "content": self._teacher_prompt()},
+                {
+                    "role": "user",
+                    "content": (
+                        f"ASK envelope: {env}\n\nReturn a concise, concrete instruction. "
+                        "Suggest ONLY tools listed in the envelope."
+                    ),
+                },
+            ]
+            estimate = _estimate_prompt_tokens(ask_messages, None) + 800
+            reservation = self.quota.reserve(target.provider, estimate)
+            if reservation is None:
+                qstate = self.quota.state(target.provider)
+                skipped_quotas.append(f"{target.provider}/{target.model} (reservation)")
+                track(
+                    create_event(
+                        "quota_skip",
+                        {
+                            **(qstate.to_dict() if qstate else {}),
+                            "provider": target.provider,
+                            "model": target.model,
+                            "estimated": estimate,
+                            "reason": "reservation",
+                        },
+                    )
+                )
+                continue
             self._ask_stats["remoteAsks"] += 1
             track(
                 create_event(
@@ -1745,22 +2058,18 @@ class Outfall:
                     res: ProviderCallResult = await self.remotes.call(
                         target.provider,
                         target.model,
-                        [
-                            {"role": "system", "content": self._teacher_prompt()},
-                            {
-                                "role": "user",
-                                "content": (
-                                    f"ASK envelope: {env}\n\nReturn a concise, concrete instruction. "
-                                    "Suggest ONLY tools listed in the envelope."
-                                ),
-                            },
-                        ],
+                        ask_messages,
                         ProviderCallOptions(max_tokens=800, temperature=0.3),
                     )
+            except asyncio.CancelledError:
+                self.quota.release(reservation)
+                raise
             except Exception:
+                self.quota.release(reservation)
                 prev = target
                 continue
             if not res.content.strip():
+                self.quota.release(reservation)
                 prev = target
                 continue
             aid = vault.rehydrate(res.content.strip())
@@ -1790,7 +2099,7 @@ class Outfall:
                     ok=True,
                 )
             )
-            self.quota.record(target.provider, res.tokens_in + res.tokens_out)
+            self.quota.settle(reservation, res.tokens_in + res.tokens_out)
             self._ask_cache[env] = aid
             if self._knowledge:
                 self._knowledge.write(

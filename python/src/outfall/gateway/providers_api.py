@@ -117,6 +117,31 @@ async def handle_providers_key(gw: Any, request: Request) -> Any:
     if body_type in ("openai-compat", "anthropic"):
         ptype = body_type
 
+    # A new provider, or a provider pointed at a different host, is an outbound
+    # routing change: delegated work goes there and its answers come back to the
+    # harness. It needs the same explicit confirmation as the config editor's
+    # dangerous zone. Updating a model or rotating a key on a known destination
+    # does not.
+    danger: list[str] = []
+    if prev is None:
+        danger.append(f"adds provider '{pid}' — a new outbound destination")
+    elif base_url != prev.base_url:
+        danger.append(
+            f"changes provider '{pid}' baseUrl from {prev.base_url!r} to {base_url!r} — "
+            "outbound work will go there"
+        )
+    if danger and request.headers.get("x-confirm-danger") != "true":
+        return JSONResponse(
+            {
+                "error": {
+                    "message": "This change redirects outbound work. Confirm to apply.",
+                    "type": "danger_zone_required",
+                    "dangerous_changes": danger,
+                }
+            },
+            status_code=409,
+        )
+
     models = [model]
     for m in [*(spec.models or []), *(prev.models if prev else [])]:
         if m not in models:

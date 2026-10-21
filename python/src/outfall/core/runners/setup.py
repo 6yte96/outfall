@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from outfall.core.runners.hardware import advise, default_n_ctx, default_n_gpu_layers, probe
+from outfall.core.runners.hardware import advise, default_n_ctx, default_n_gpu_layers, probe_async
 
 SETUP_DIR = "~/.outfall"
 MARKER_FILE = "setup-done.json"
@@ -290,7 +290,7 @@ class SetupManager:
         if cfg is None or literal is None:
             return {"ok": False, "reason": "no writable router config"}
 
-        hw = probe()
+        hw = await probe_async()
         update: dict[str, Any] = {"provider": literal, "model_path": model}
         if literal == "ollama":
             update["base_url"] = self.manager.ollama.base_url
@@ -329,7 +329,7 @@ class SetupManager:
         up = await self.manager.ollama.is_up()
         ollama_bin = self.manager.ollama.binary
         llama_bin = self.manager.llamacpp.binary
-        unsloth_ok = self.manager.unsloth.available()
+        unsloth_ok = await self.manager.unsloth.available_async()
         ollama_running = up
         providers = [
             {
@@ -357,7 +357,7 @@ class SetupManager:
                 "note": "converts + quantizes huggingface models to GGUF for llama.cpp",
             },
         ]
-        hw = probe()
+        hw = await probe_async()
         chosen = self.chosen()
         return {
             "firstRun": self.first_run(),
@@ -509,7 +509,7 @@ class SetupManager:
 
     async def _install_unsloth(self, key: str) -> dict:
         t = self.manager._task
-        if self.manager.unsloth.available():
+        if await self.manager.unsloth.available_async():
             return {"ok": True, "provider": "unsloth", "detail": "unsloth is already on the machine"}
         t(key, 5, "preparing", "isolated python env")
         venv = os.path.join(self.dir, ".unsloth-env")
@@ -540,7 +540,7 @@ class SetupManager:
 
         self.manager.unsloth = UnslothRunner(self.models_dir)
         t(key, 95, "verifying", "import probe")
-        if not self.manager.unsloth.available():
+        if not await self.manager.unsloth.available_async():
             return {"ok": False, "error": "unsloth import probe failed — the env was created but the import failed"}
         return {"ok": True, "provider": "unsloth", "detail": f"unsloth ready → {py}"}
 

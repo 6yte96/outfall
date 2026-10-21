@@ -399,3 +399,160 @@ async def test_audit_log_rotates_by_archiving_not_truncating(tmp_path) -> None: 
     assert archives, "rotation should archive the active segment"
     # The archive keeps the entry; nothing was lost or rewritten.
     assert "2026-01-01" in archives[0].read_text(encoding="utf-8")
+
+
+def test_scp_style_git_remote_is_generalised() -> None:
+    """`git@github.com:org/repo.git` used to leave the org and repo in place.
+
+    The email rule matched first and produced `[email]:org/repo.git`, which
+    hides the host but publishes exactly the two names the gate exists to
+    remove. The SCP rule must consume the whole remote.
+    """
+    from outfall.privacy.generalise import generalise
+
+    res = generalise("clone git@github.com:6yte96/alone.git then read it")
+    assert "6yte96" not in res.text
+    assert "alone.git" not in res.text
+    assert "[repo]" in res.text
+    assert res.removed.get("repo") == 1
+
+
+def test_password_values_are_redacted_but_key_names_survive() -> None:
+    """A plain `password=` value is not key-shaped, so nothing saw it before.
+
+    "block on critical" only fired for credential-shaped strings. It should
+    redact the value while keeping the key name, so the sentence stays readable
+    after the gate and still means the same thing.
+    """
+    text = "password=Sup3rS3cret! and pass hunter2 to the tool"
+    hits = detect_critical_info(text)
+    assert any(h.label == "password" for h in hits)
+    out = redact_text(text, hits)
+    assert "Sup3rS3cret!" not in out
+    assert "hunter2" not in out
+    assert "password=" in out
+
+
+def test_ordinary_instructions_are_not_mistaken_for_passwords() -> None:
+    for text in (
+        "pass the tests",
+        "pass it along",
+        "pass this back",
+        "pass over the diff",
+        "the tests pass alone and fail together",
+    ):
+        hits = detect_critical_info(text)
+        assert not [h for h in hits if h.label == "password"], text
+
+
+async def test_deny_list_identifiers_are_removed_exactly() -> None:
+    s = PrivacySanitizer(
+        PrivacyConfig(enabled=True, mode="redact", deny_list=["Acme Internal", "zqxwv"]),
+        None,
+    )
+    res = await s.sanitize(
+        [{"role": "user", "content": "Acme Internal uses zqxwv; acronym ACME and short abc stay"}],
+        _req(),
+    )
+    content = res.messages[0]["content"]
+    assert "Acme Internal" not in content
+    assert "zqxwv" not in content
+    # Exact, case-insensitive identifiers only: the acronym and the too-short
+    # token are not on the list.
+    assert "ACME" in content
+    assert "abc" in content
+
+
+async def test_tool_definitions_pass_through_the_gate_without_losing_names() -> None:
+    """Tool schemas are prompt text and leaked paths just like messages did.
+
+    Names and schema keys are the API the harness and model agreed on and must
+    survive byte-for-byte; text-bearing values (`description`, `enum`, `default`)
+    are the conversation and go through the gate.
+    """
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read /home/alice/secret-repo/main.py",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path under /home/alice/secret-repo",
+                            "default": "/home/alice/secret-repo/main.py",
+                        },
+                        "repo": {"type": "string", "enum": ["acme-internal", "public"]},
+                    },
+                    "required": ["path"],
+                },
+            },
+        }
+    ]
+    s = PrivacySanitizer(
+        PrivacyConfig(enabled=True, mode="redact", deny_list=["acme-internal"]), None
+    )
+    res = await s.sanitize(
+        [{"role": "user", "content": "read the file"}], _req(), tools=tools
+    )
+    assert res.tools is not None
+    fn = res.tools[0]["function"]
+    assert fn["name"] == "read_file"
+    assert set(fn["parameters"]["properties"]) == {"path", "repo"}
+    assert fn["parameters"]["required"] == ["path"]
+    dumped = json.dumps(res.tools)
+    assert "/home/alice" not in dumped
+    assert "acme-internal" not in dumped
+    assert "[file]" in dumped
+
+
+async def test_audit_stores_a_fingerprint_not_the_secret(tmp_path) -> None:  # noqa: ANN001
+    """The audit log is evidence, not a second copy of the credential.
+
+    It used to write the matched values verbatim, which made the trail the most
+    sensitive file on the machine and `/api/audit` a way to read keys back.
+    """
+    from outfall.gateway.api import read_audit_log
+
+    path = str(tmp_path / "audit.jsonl")
+    key = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0"
+    s = PrivacySanitizer(
+        PrivacyConfig(enabled=True, mode="redact", audit_log_path=path), None
+    )
+    await s.sanitize([{"role": "user", "content": f"key {key} works"}], _req(task_id="fp-1"))
+
+    raw = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
+    assert key not in raw
+    assert "sha " in raw
+    assert key[:4] in raw and key[-4:] in raw
+
+    entries = await read_audit_log(path, limit=10)
+    assert entries[0]["taskId"] == "fp-1"
+    served = json.dumps(entries)
+    assert key not in served
+    assert entries[0]["hits"][0]["matches"][0].startswith(key[:4])
+
+
+async def test_audit_read_masks_a_legacy_raw_entry(tmp_path) -> None:  # noqa: ANN001
+    """Older logs already contain raw values; serving them is still a leak."""
+    from outfall.gateway.api import read_audit_log
+
+    path = tmp_path / "audit.jsonl"
+    key = "sk-legacy-ABCDEFGHIJKLMNOP"
+    path.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-01-01T00:00:00Z",
+                "taskId": "old",
+                "outcome": "redacted",
+                "hits": [{"severity": "critical", "label": "api-key", "matches": [key]}],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    entries = await read_audit_log(str(path), limit=10)
+    assert key not in json.dumps(entries)
+    assert entries[0]["hits"][0]["matches"][0].startswith(key[:4])

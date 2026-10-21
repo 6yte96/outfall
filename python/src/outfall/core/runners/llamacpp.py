@@ -14,7 +14,6 @@ import os
 import re
 import shutil
 import socket
-import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -99,7 +98,7 @@ class LlamaCppRunner:
         self._binary_hint = binary_hint
         self._http = http or httpx.AsyncClient(timeout=60)
         self._owns_http = http is None
-        self._proc: subprocess.Popen | None = None
+        self._proc: asyncio.subprocess.Process | None = None
         self._port: int | None = None
 
     # ------------------------------------------------------------------
@@ -249,7 +248,7 @@ class LlamaCppRunner:
     # ------------------------------------------------------------------
 
     def running(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        return self._proc is not None and self._proc.returncode is None
 
     def server_url(self) -> str | None:
         return f"http://127.0.0.1:{self._port}" if self._port is not None else None
@@ -288,10 +287,10 @@ class LlamaCppRunner:
         log = os.path.join(log_dir, f"llama-server-{port}.log")
         with open(log, "a", encoding="utf-8") as f:
             try:
-                self._proc = subprocess.Popen(
-                    args,
+                self._proc = await asyncio.create_subprocess_exec(
+                    *args,
                     stdout=f,
-                    stderr=subprocess.STDOUT,
+                    stderr=asyncio.subprocess.STDOUT,
                     start_new_session=True,
                 )
             except OSError:
@@ -299,7 +298,7 @@ class LlamaCppRunner:
                 return False
         self._port = port
         for _ in range(60):
-            if self._proc.poll() is not None:
+            if self._proc is None or self._proc.returncode is not None:
                 return False
             try:
                 r = await self._http.get(f"http://127.0.0.1:{port}/health", timeout=1)
@@ -314,14 +313,14 @@ class LlamaCppRunner:
         proc = self._proc
         self._proc = None
         self._port = None
-        if proc is None or proc.poll() is not None:
+        if proc is None or proc.returncode is not None:
             return
         proc.terminate()
         try:
-            proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
+            await asyncio.wait_for(proc.wait(), timeout=8)
+        except TimeoutError:
             proc.kill()
-            proc.wait(timeout=3)
+            await asyncio.wait_for(proc.wait(), timeout=3)
 
     async def aclose(self) -> None:
         await self.stop()

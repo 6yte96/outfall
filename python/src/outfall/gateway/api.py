@@ -14,8 +14,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.responses import Response
 
 from outfall.core.policy import gate_warnings
+from outfall.privacy.audit import audit_salt, mask_hits
 
-from .util import SSE_HEADERS, oai_error
+from .util import SSE_HEADERS, SSE_QUEUE_MAX, enqueue_bounded, oai_error
 
 SEVERITIES = ["critical", "high", "low"]
 
@@ -150,6 +151,12 @@ async def read_audit_log(path: str | None, limit: int, outcome: str | None = Non
             if needle
             in f"{e.get('taskId')} {e.get('targetProvider')} {e.get('targetModel')} {json.dumps(e.get('hits'))}".lower()  # noqa: E501
         ]
+    # New entries are already fingerprinted. Older files may hold raw values;
+    # mask them on the way out so `/api/audit` can never serve a secret.
+    salt = audit_salt(path)
+    for entry in entries:
+        if isinstance(entry.get("hits"), list):
+            entry["hits"] = mask_hits(entry["hits"], salt)
     return entries[-limit:]
 
 
@@ -167,6 +174,10 @@ def dangerous_changes(patch: dict, current: dict) -> list[str]:
         # warning implied a difference that no longer exists.
         if p.get("blockOnCritical") is False and cur_p and cur_p.block_on_critical:
             out.append("stops hard-blocking outbound calls that still contain critical info")
+        if p.get("auditRawMatches") is True and not (cur_p and cur_p.audit_raw_matches):
+            out.append(
+                "stores raw secret values in the audit log (owner-only on disk; the API still masks them)"
+            )
         if p.get("patterns") is not None and cur_p is not None and cur_p.patterns:
             removed = [x for x in cur_p.patterns if x.label not in {y.get("label") for y in p["patterns"]}]
             if removed:
@@ -187,6 +198,30 @@ def dangerous_changes(patch: dict, current: dict) -> list[str]:
             "sets legacyDelegation — accepted for compatibility; it no longer bypasses the "
             "privacy gate (the gate turns off only with privacy.enabled=false)"
         )
+
+    # Outbound routing is a security surface: whoever controls the destination
+    # reads the request and authors the answer. A provider with a custom
+    # baseUrl, or a changed delegation target, needs the same explicit
+    # confirmation as turning the gate off.
+    providers = patch.get("providers")
+    if isinstance(providers, list):
+        previous = {p["name"]: p for p in (current.get("providers") or []) if isinstance(p, dict)}
+        for p in providers:
+            if not isinstance(p, dict):
+                continue
+            name = p.get("name")
+            before = previous.get(name)
+            if before is None:
+                out.append(f"adds provider '{name}' — new outbound destination, confirm its baseUrl")
+            elif p.get("baseUrl") != before.get("baseUrl"):
+                out.append(
+                    f"changes provider '{name}' baseUrl from {before.get('baseUrl')!r} "
+                    f"to {p.get('baseUrl')!r} — outbound work will go there"
+                )
+
+    delegation = patch.get("delegation")
+    if isinstance(delegation, dict) and ("targets" in delegation or "fallback" in delegation):
+        out.append("changes delegation targets/fallbacks — outbound work is redirected")
 
     return out
 
@@ -227,6 +262,24 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             if not isinstance(p["auditLogPath"], str):
                 return False, "privacy.auditLogPath must be a string"
             p_out["auditLogPath"] = p["auditLogPath"]
+        if "denyList" in p:
+            if not isinstance(p["denyList"], list) or any(not isinstance(x, str) for x in p["denyList"]):
+                return False, "privacy.denyList must be an array of strings"
+            p_out["denyList"] = p["denyList"]
+        if "auditRawMatches" in p:
+            if not isinstance(p["auditRawMatches"], bool):
+                return False, "privacy.auditRawMatches must be a boolean"
+            p_out["auditRawMatches"] = p["auditRawMatches"]
+        if "rehydrateToolArgs" in p:
+            mode = p["rehydrateToolArgs"]
+            if mode not in ("always", "never", "safe-tools"):
+                return False, "privacy.rehydrateToolArgs must be always, never or safe-tools"
+            p_out["rehydrateToolArgs"] = mode
+        if "rehydrateSafeTools" in p:
+            tools = p["rehydrateSafeTools"]
+            if not isinstance(tools, list) or any(not isinstance(x, str) for x in tools):
+                return False, "privacy.rehydrateSafeTools must be an array of strings"
+            p_out["rehydrateSafeTools"] = tools
         if "patterns" in p:
             if not isinstance(p["patterns"], list):
                 return False, "privacy.patterns must be an array"
@@ -548,6 +601,8 @@ async def handle_api_config(gw: Any, request: Request) -> Any:
         {
             "privacy": privacy,
             "legacyDelegation": bool(gw.router.config.legacy_delegation),
+            "providers": [p.model_dump(by_alias=True) for p in gw.router.config.providers],
+            "delegation": gw.router.config.delegation.model_dump(by_alias=True),
         },
     )
     confirmed = request.headers.get("x-confirm-danger") == "true"
@@ -592,7 +647,8 @@ def sse_event_frame(seq: int, payload: dict[str, Any]) -> str:
 def handle_api_events(gw: Any, request: Request) -> Any:
     import asyncio
 
-    queue: asyncio.Queue[str] = asyncio.Queue()
+    queue: asyncio.Queue[str] = asyncio.Queue(maxsize=SSE_QUEUE_MAX)
+    dropped = 0
 
     def frame(seq: int, ev: Any) -> str:
         return sse_event_frame(seq, {"kind": "event", "event": json.loads(ev.model_dump_json(by_alias=True))})
@@ -600,7 +656,11 @@ def handle_api_events(gw: Any, request: Request) -> Any:
     def on_event(ev: Any) -> None:
         # `event_seq` is read synchronously inside the same emission that just
         # handed us `ev`, so the id labels exactly this event.
-        queue.put_nowait(frame(gw.router.event_seq, ev))
+        nonlocal dropped
+        if not enqueue_bounded(queue, frame(gw.router.event_seq, ev)):
+            # A slow tab must not grow memory for the life of the connection.
+            # The client can resume from its last id; tell it there was a hole.
+            dropped += 1
 
     unsubscribe = gw.router.on_event(on_event)
 
@@ -620,6 +680,7 @@ def handle_api_events(gw: Any, request: Request) -> Any:
             last_seq = 0
 
     async def gen() -> Any:
+        nonlocal dropped
         try:
             yield "retry: 2000\n\n"
             yield f"data: {json.dumps({'kind': 'snapshot', 'status': status_snapshot(gw.router)}, separators=(',', ':'))}\n\n"  # noqa: E501
@@ -630,7 +691,13 @@ def handle_api_events(gw: Any, request: Request) -> Any:
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=15)
                     yield item
+                    if dropped:
+                        yield f"data: {json.dumps({'kind': 'gap', 'dropped': dropped}, separators=(',', ':'))}\n\n"  # noqa: E501
+                        dropped = 0
                 except TimeoutError:
+                    if dropped:
+                        yield f"data: {json.dumps({'kind': 'gap', 'dropped': dropped}, separators=(',', ':'))}\n\n"  # noqa: E501
+                        dropped = 0
                     yield ": ping\n\n"
         finally:
             unsubscribe()

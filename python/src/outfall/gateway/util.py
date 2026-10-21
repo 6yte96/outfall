@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -14,6 +15,24 @@ CORS_ALLOW_HEADERS = (
     "Content-Type, Authorization, x-api-key, anthropic-version, anthropic-dangerous-direct-browser-access"
 )
 _LOCAL_ORIGIN = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", re.IGNORECASE)
+
+
+def is_local_origin(origin: str) -> bool:
+    """True for a loopback browser origin. Harnesses and the CLI send none."""
+    return bool(_LOCAL_ORIGIN.match(origin))
+
+
+def origin_hostname(origin: str) -> str | None:
+    """The hostname of an Origin header, or None when it is not a URL origin."""
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return parsed.hostname.lower()
 
 # Kept for callers that still import the name; origin is never "*".
 CORS_HEADERS = {
@@ -131,6 +150,8 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
       privacy  {outcome, hits} from the gate; None when the gate never ran
       gated    whether the privacy gate is on this install
       cost     remote spend for this request (worker is always $0)
+      rehydratedToolArgs / withheldToolArgs  which tool-call arguments the
+               vault restored, or left as placeholders, for this request
     """
     route = "worker"
     provider: str | None = None
@@ -138,6 +159,8 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
     reason: str | None = None
     privacy: dict[str, Any] | None = None
     cost = 0.0
+    rehydrated: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
     for ev in result.events:
         d = ev.data if isinstance(ev.data, dict) else {}
         if ev.type == "delegation_sent" and d.get("provider"):
@@ -150,6 +173,9 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
                 "hits": list(d.get("hits") or []),
                 "generalised": dict(d.get("generalised") or {}),
             }
+        elif ev.type == "tool_args_rehydrated":
+            rehydrated.extend(x for x in d.get("rehydrated") or [] if isinstance(x, dict))
+            withheld.extend(x for x in d.get("withheld") or [] if isinstance(x, dict))
         elif ev.type == "delegation_result" and isinstance(d.get("cost"), (int, float)):
             cost += float(d["cost"])
         elif ev.type == "fallback" and route == "worker":
@@ -159,7 +185,7 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
             route = "error"
             reason = str(d.get("error") or "")
     gated = bool(router.sanitizer is not None and not getattr(router.config, "legacy_delegation", False))
-    return {
+    summary: dict[str, Any] = {
         "route": route,
         "provider": provider,
         "model": model,
@@ -168,7 +194,28 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         "gated": gated,
         "cost": cost,
     }
+    if rehydrated:
+        summary["rehydratedToolArgs"] = rehydrated
+    if withheld:
+        summary["withheldToolArgs"] = withheld
+    return summary
 
 
 def json_dumps(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+# A live SSE connection accumulates frames for as long as its reader is slow.
+# The replay history is capped (`EVENT_HISTORY_MAX`); this is the per-connection
+# bound. A chat stream cancels when it is hit; `/api/events` reports a gap and
+# the client resumes from its last event id.
+SSE_QUEUE_MAX = 1000
+
+
+def enqueue_bounded(queue: asyncio.Queue[str], item: str) -> bool:
+    """Non-blocking put that reports overflow instead of growing without bound."""
+    try:
+        queue.put_nowait(item)
+        return True
+    except asyncio.QueueFull:
+        return False
