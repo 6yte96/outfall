@@ -34,3 +34,9 @@ prompt_ab_results*.jsonl
 
 # Worker-identity dataset: generated, not source
 python/tools/data/
+
+# Graphify knowledge graph: generated cache, rebuild with `graphify update .`
+graphify-out/
+.graphify_analysis.json
+.graphify_labels.json
+raw/
