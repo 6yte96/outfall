@@ -395,10 +395,20 @@ async def test_audit_log_rotates_by_archiving_not_truncating(tmp_path) -> None: 
         chars_out=10,
     )
     await logger.record(entry)
-    archives = list(tmp_path.glob("audit.jsonl.*"))
-    assert archives, "rotation should archive the active segment"
+    # `audit.jsonl.*` also matches `audit.jsonl.salt`, the per-install salt the
+    # logger writes beside the log. `Path.glob` returns directory order, not
+    # sorted order, so indexing into that list read the salt file on CI and the
+    # archive locally — green on this machine, red on every runner. Name the
+    # segment by its shape instead: an archive is stamped
+    # `<path>.<YYYYmmdd-HHMMSS-ffffff>`.
+    rotated = [p for p in tmp_path.glob("audit.jsonl.*") if p.suffix != ".salt"]
+    assert len(rotated) == 1, f"expected one archived segment, got {[p.name for p in rotated]}"
     # The archive keeps the entry; nothing was lost or rewritten.
-    assert "2026-01-01" in archives[0].read_text(encoding="utf-8")
+    assert "2026-01-01" in rotated[0].read_text(encoding="utf-8")
+    # …and the active file starts again from empty rather than being trimmed,
+    # which is the whole claim in this test's name.
+    active = tmp_path / "audit.jsonl"
+    assert not active.exists() or active.read_text(encoding="utf-8") == ""
 
 
 def test_scp_style_git_remote_is_generalised() -> None:
