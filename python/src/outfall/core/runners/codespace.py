@@ -42,10 +42,13 @@ from typing import Any
 
 import httpx
 
+from outfall.core.runners.llama_release import PINNED_BUILD
+
 ProgressFn = Callable[[int, str], None]
 
 #: Public template repo — a codespace from it is a bare Ubuntu with a shell, which
 #: is all the bootstrap needs. Any repo the user can open a codespace in works.
+
 DEFAULT_REPO = "github/codespaces-blank"
 #: `gh cs create` cannot pick a machine on a machine without a terminal: it errors
 #: with "no terminal" unless `-m` is passed. 2 cores / 32 GB is the smallest
@@ -57,8 +60,11 @@ DEFAULT_DISPLAY_NAME = "outfall-worker"
 DEFAULT_IDLE_TIMEOUT = "30m"
 DEFAULT_REMOTE_PORT = 8080
 #: llama.cpp is fetched from a pinned release so a rebuild of the codespace does
-#: not silently change the runtime under the model.
-DEFAULT_LLAMA_BUILD = "b11724"
+#: not silently change the runtime under the model. The pin is shared with the
+#: local runtime (`llama_release.PINNED_BUILD`): the rope-factor cliff that
+#: turns tool calls into prose is a property of a particular build, so a score
+#: taken on one host only transfers to the other while both run the same one.
+DEFAULT_LLAMA_BUILD = PINNED_BUILD
 DEFAULT_LLAMA_TARBALL = (
     "https://github.com/ggml-org/llama.cpp/releases/download/{build}/llama-{build}-bin-ubuntu-x64.tar.gz"
 )
