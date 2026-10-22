@@ -27,7 +27,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 706 pytest tests. |
+| `python/tests/` | 728 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -69,7 +69,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 706 passed
+uv run pytest              # 728 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -230,7 +230,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 706 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 728 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
@@ -261,7 +261,9 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   `gateway_test.py`/`dashboard_test.py`/`router_test.py` etc. and check failure cause before
   assuming a regression.
 - Env vars: `OUTFALL_MODELS_DIR`, `OUTFALL_OLLAMA_URL`, `OUTFALL_LLAMACPP_BIN`,
-  `OUTFALL_UNSLOTH_PYTHON`, `OUTFALL_DASHBOARD_DIR`, `OUTFALL_BASE_MODEL` (train
+  `OUTFALL_UNSLOTH_PYTHON`, `OUTFALL_DASHBOARD_DIR` (takes **precedence** over the
+  packaged `gateway/site/`), `OUTFALL_RUNTIME_DIR` (where an acquired `llama-server`
+  is cached, per build), `OUTFALL_BASE_MODEL` (train
   from a local checkpoint or a model mounted read-only, instead of an HF id).
 - `dashboard_file()` serves from `gateway/site/`. The old React `dashboard/dist` fallback is
   gone from the repo — `site/` is the only dashboard.
