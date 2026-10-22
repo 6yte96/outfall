@@ -35,13 +35,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import platform
 import re
 import shutil
 import signal
-from collections.abc import Sequence
-from dataclasses import dataclass
+import tarfile
+import zipfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
 
@@ -49,6 +53,17 @@ import httpx
 #: serve the worker on the same runtime; a measurement on one therefore means
 #: something on the other.
 PINNED_BUILD = "b11724"
+
+#: The worker model the product ships, and the context it is served at. Shared
+#: with the codespace host (`codespace.py`) so the two serve the same thing:
+#: `nCtx` above phi4-mini's `rope.scaling.original_context_length` makes
+#: llama.cpp pick the long-rope factors and tool calls come back as prose —
+#: measured 15/15 at 4096 vs 0/20 at 8192 (docs/MODEL-RUNNERS.md).
+DEFAULT_WORKER_MODEL_URL = (
+    "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf"
+)
+DEFAULT_WORKER_MODEL_ID = "phi4-mini-Q4_K_M.gguf"
+DEFAULT_WORKER_N_CTX = 4096
 
 RELEASE_REPO = "ggml-org/llama.cpp"
 RELEASE_API = "https://api.github.com/repos/{repo}/releases/tags/{build}"
@@ -445,27 +460,36 @@ _SYSTEM_HINTS = (
 )
 
 
-def system_candidates(*, env: dict[str, str] | None = None) -> list[str]:
+def system_candidates(
+    *,
+    env: dict[str, str] | None = None,
+    hints: Sequence[str] | None = None,
+) -> list[str]:
     """Existing `llama-server` binaries, most-explicitly-chosen first.
 
     `OUTFALL_LLAMACPP_BIN` wins over everything: a user who set it has already
     answered this question, and silently preferring a download would override
     them.
+
+    `env` governs PATH lookup as well as the variable, and `hints` replaces the
+    package-manager locations — without both, a test's result would depend on
+    whether the machine running it happens to have llama.cpp installed.
     """
     environ = os.environ if env is None else env
+    search_path = environ.get("PATH")
     out: list[str] = []
 
     explicit = environ.get("OUTFALL_LLAMACPP_BIN")
     if explicit:
-        resolved = explicit if os.path.isfile(explicit) else shutil.which(explicit)
+        resolved = explicit if os.path.isfile(explicit) else shutil.which(explicit, path=search_path)
         if resolved:
             out.append(resolved)
 
-    on_path = shutil.which("llama-server")
+    on_path = shutil.which("llama-server", path=search_path)
     if on_path:
         out.append(on_path)
 
-    out.extend(p for p in _SYSTEM_HINTS if os.path.isfile(p))
+    out.extend(p for p in (_SYSTEM_HINTS if hints is None else hints) if os.path.isfile(p))
 
     seen: set[str] = set()
     unique: list[str] = []
@@ -501,21 +525,337 @@ def find_server_binary(tree: str) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# fetching and unpacking
+# ---------------------------------------------------------------------------
+
+#: A runtime archive is tens to hundreds of MB; a CUDA one can approach 2 GB.
+#: 4 GiB is far beyond any real asset and stops a redirected or wrong URL from
+#: filling the disk.
+MAX_ARCHIVE_BYTES = 4 * 1024 * 1024 * 1024
+
+ProgressFn = Callable[[int, str], None]
+
+
+class AcquireFailed(Exception):
+    """A step of the acquisition failed with something worth showing a user."""
+
+
+def _sha256_of(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 256):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def download_asset(
+    http: httpx.AsyncClient,
+    url: str,
+    dest: str,
+    *,
+    expected_sha256: str | None = None,
+    on_progress: ProgressFn | None = None,
+) -> str:
+    """Stream `url` to `dest`, size-capped, and verify a digest when we have one.
+
+    Writes to `dest.part` and renames on success, so an interrupted download
+    never looks like a complete runtime to the next run. That is the same trap
+    `docs/FAILURES.md` records from the other direction: a file that was
+    *present* but truncated, reported as `file too short` by a loader rather
+    than as a failed download.
+    """
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    tmp = f"{dest}.part"
+    digest = hashlib.sha256()
+    written = 0
+    try:
+        async with http.stream("GET", url, follow_redirects=True) as response:
+            response.raise_for_status()
+            declared = int(response.headers.get("content-length") or 0)
+            if declared and declared > MAX_ARCHIVE_BYTES:
+                raise AcquireFailed(f"{url} declares {declared} bytes, over the {MAX_ARCHIVE_BYTES} cap")
+            with open(tmp, "wb") as f:
+                async for chunk in response.aiter_bytes(1024 * 256):
+                    written += len(chunk)
+                    if written > MAX_ARCHIVE_BYTES:
+                        raise AcquireFailed(f"{url} exceeded the {MAX_ARCHIVE_BYTES} byte cap mid-stream")
+                    digest.update(chunk)
+                    f.write(chunk)
+                    if on_progress and declared:
+                        on_progress(int(written * 100 / declared), f"{written // (1024 * 1024)} MB")
+        if declared and written < declared:
+            raise AcquireFailed(f"{url} ended early: {written} of {declared} bytes")
+        got = digest.hexdigest()
+        if expected_sha256 and got != expected_sha256:
+            raise AcquireFailed(
+                f"digest mismatch for {os.path.basename(dest)}: expected {expected_sha256}, got {got}"
+            )
+        os.replace(tmp, dest)
+        return got
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _is_within(root: str, candidate: str) -> bool:
+    root_real = os.path.realpath(root)
+    cand_real = os.path.realpath(candidate)
+    return cand_real == root_real or cand_real.startswith(root_real + os.sep)
+
+
+def safe_extract(archive: str, dest: str) -> None:
+    """Unpack `archive` into `dest`, refusing any member that escapes it.
+
+    An archive is untrusted input even from a pinned release: a member named
+    `../../.ssh/authorized_keys` or an absolute path would otherwise be written
+    wherever it asked. Links are checked too — a symlink pointing out of the
+    tree turns a later write into a write anywhere.
+    """
+    os.makedirs(dest, exist_ok=True)
+    lower = archive.lower()
+    if lower.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            for member in zf.namelist():
+                target = os.path.join(dest, member)
+                if not _is_within(dest, target):
+                    raise AcquireFailed(f"archive member escapes the destination: {member!r}")
+            zf.extractall(dest)
+        return
+    if any(lower.endswith(suffix) for suffix in (".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar")):
+        with tarfile.open(archive) as tf:
+            for entry in tf.getmembers():
+                target = os.path.join(dest, entry.name)
+                if not _is_within(dest, target):
+                    raise AcquireFailed(f"archive member escapes the destination: {entry.name!r}")
+                if entry.islnk() or entry.issym():
+                    link_target = os.path.join(dest, os.path.dirname(entry.name), entry.linkname)
+                    if not _is_within(dest, link_target):
+                        raise AcquireFailed(f"archive link escapes the destination: {entry.name!r}")
+            # `filter="data"` refuses absolute paths, traversal and device
+            # nodes. The containment check above is kept anyway: it is cheap,
+            # and it names the offending member instead of raising from inside
+            # tarfile.
+            tf.extractall(dest, filter="data")
+        return
+    raise AcquireFailed(f"unsupported archive format: {os.path.basename(archive)}")
+
+
+# ---------------------------------------------------------------------------
+# acquisition
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Acquisition:
+    """What `acquire` settled on, and everything it rejected getting there.
+
+    `tried` is not decoration. The failure mode this whole module exists to
+    prevent is a binary adopted without being run, so when nothing works the
+    user needs to see which candidates were considered and why each was
+    refused — not a single "llama-server not found".
+    """
+
+    ok: bool
+    binary: str | None = None
+    source: str | None = None
+    accelerator: str | None = None
+    build: str | None = None
+    digest: str | None = None
+    digest_verified: bool = False
+    reason: str | None = None
+    tried: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "ok": self.ok,
+            "binary": self.binary,
+            "source": self.source,
+            "accelerator": self.accelerator,
+            "build": self.build,
+            "digest": self.digest,
+            "digestVerified": self.digest_verified,
+            "reason": self.reason,
+            "tried": list(self.tried),
+        }
+
+
+async def acquire(
+    target: Target,
+    *,
+    http: httpx.AsyncClient | None = None,
+    build: str = PINNED_BUILD,
+    repo: str = RELEASE_REPO,
+    accelerator: str | None = None,
+    root: str | None = None,
+    allow_download: bool = True,
+    env: dict[str, str] | None = None,
+    hints: Sequence[str] | None = None,
+    on_progress: ProgressFn | None = None,
+) -> Acquisition:
+    """Find a `llama-server` this machine can actually run.
+
+    In order: a binary the user already has, a runtime we downloaded before,
+    then the pinned release. Every candidate passes `smoke_test` before it is
+    adopted — that is the rule, and the order exists so a user's own build on a
+    machine upstream does not serve (no AVX2, say) is preferred over a download
+    that cannot work there.
+    """
+    tried: list[str] = []
+
+    async def first_working(paths: Sequence[str], source: str) -> Acquisition | None:
+        for path in paths:
+            smoke = await smoke_test(path)
+            if smoke.ok:
+                return Acquisition(
+                    ok=True,
+                    binary=path,
+                    source=source,
+                    accelerator=accelerator,
+                    build=build if source == "cached" else None,
+                    reason=smoke.reason,
+                    tried=list(tried),
+                )
+            tried.append(f"{path} ({source}): {smoke.reason}")
+        return None
+
+    # 1. the user's own binary, which may be the only one that runs here.
+    found = await first_working(system_candidates(env=env, hints=hints), "system")
+    if found is not None:
+        return found
+
+    # 2. a runtime a previous run downloaded and proved.
+    cache = runtime_dir(build=build, root=root)
+    cached = find_server_binary(cache) if os.path.isdir(cache) else None
+    if cached is not None:
+        found = await first_working([cached], "cached")
+        if found is not None:
+            return found
+
+    if not allow_download:
+        return Acquisition(
+            ok=False,
+            reason="no usable llama-server was found and downloading is disabled",
+            tried=tried,
+        )
+
+    # 3. the pinned release — but only if a build for this machine exists.
+    blocked = unsupported_reason(target)
+    if blocked is not None:
+        return Acquisition(ok=False, reason=blocked, tried=tried)
+
+    client = http or httpx.AsyncClient(timeout=httpx.Timeout(connect=15.0, read=None, write=60.0, pool=15.0))
+    try:
+        try:
+            names = await list_release_assets(client, build=build, repo=repo)
+        except httpx.HTTPError as err:
+            return Acquisition(
+                ok=False,
+                reason=f"could not read the llama.cpp {build} release listing: {err}",
+                tried=tried,
+            )
+        if not names:
+            return Acquisition(
+                ok=False,
+                reason=f"the llama.cpp {build} release publishes no assets",
+                tried=tried,
+            )
+
+        choice = choose_asset(names, target, build=build, repo=repo, accelerator=accelerator)
+        if choice is None:
+            return Acquisition(
+                ok=False,
+                reason=(
+                    f"no asset in llama.cpp {build} matches {target.describe()}. "
+                    f"The release contains: {', '.join(sorted(names)[:12])}"
+                ),
+                tried=tried,
+            )
+
+        expected = KNOWN_DIGESTS.get(choice.name)
+        if expected is None and on_progress is not None:
+            on_progress(
+                0,
+                f"no pinned digest for {choice.name} — verifying size only "
+                "(add one to KNOWN_DIGESTS to enforce it)",
+            )
+
+        archive = os.path.join(cache, choice.name)
+        try:
+            digest = await download_asset(
+                client,
+                choice.url,
+                archive,
+                expected_sha256=expected,
+                on_progress=on_progress,
+            )
+            safe_extract(archive, cache)
+        except (AcquireFailed, httpx.HTTPError, tarfile.TarError, zipfile.BadZipFile, OSError) as err:
+            return Acquisition(ok=False, reason=f"{choice.name}: {err}", tried=tried)
+        finally:
+            Path(archive).unlink(missing_ok=True)
+
+        binary = find_server_binary(cache)
+        if binary is None:
+            return Acquisition(
+                ok=False,
+                reason=f"{choice.name} unpacked but contains no llama-server",
+                tried=tried,
+            )
+        with contextlib.suppress(OSError):
+            os.chmod(binary, os.stat(binary).st_mode | 0o755)
+
+        smoke = await smoke_test(binary)
+        if not smoke.ok:
+            tried.append(f"{binary} (downloaded): {smoke.reason}")
+            return Acquisition(
+                ok=False,
+                reason=(
+                    f"the {build} {choice.accelerator} build downloaded but does not run here: "
+                    f"{smoke.reason}"
+                ),
+                tried=tried,
+            )
+        return Acquisition(
+            ok=True,
+            binary=binary,
+            source="downloaded",
+            accelerator=choice.accelerator,
+            build=build,
+            digest=digest,
+            digest_verified=expected is not None,
+            reason=smoke.reason,
+            tried=tried,
+        )
+    finally:
+        if http is None:
+            await client.aclose()
+
+
 __all__ = [
+    "DEFAULT_WORKER_MODEL_ID",
+    "DEFAULT_WORKER_MODEL_URL",
+    "DEFAULT_WORKER_N_CTX",
     "KNOWN_DIGESTS",
+    "MAX_ARCHIVE_BYTES",
     "PINNED_BUILD",
     "RELEASE_DOWNLOAD",
     "RELEASE_REPO",
+    "AcquireFailed",
+    "Acquisition",
     "AssetChoice",
     "Smoke",
     "Target",
+    "acquire",
     "choose_asset",
     "classify_smoke",
     "cpu_simd_flags",
     "detect_target",
+    "download_asset",
     "find_server_binary",
     "list_release_assets",
     "runtime_dir",
+    "safe_extract",
     "smoke_test",
     "system_candidates",
     "unsupported_reason",

@@ -61,6 +61,7 @@ from .runners_api import (
     handle_runner_log,
     handle_runner_stop,
     handle_runners_snapshot,
+    handle_runtime_acquire,
     handle_setup_complete,
     handle_setup_install,
     handle_worker_connect,
@@ -498,6 +499,10 @@ class LlmGateway:
         @app.post("/api/runners/boot")
         async def api_runners_boot(request: Request) -> Any:
             return await handle_runner_boot(self, request)
+
+        @app.post("/api/runtime/acquire")
+        async def api_runtime_acquire(request: Request) -> Any:
+            return await handle_runtime_acquire(self, request)
 
         @app.post("/api/runner/stop")
         async def api_runner_stop(request: Request) -> Any:

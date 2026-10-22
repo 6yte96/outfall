@@ -27,7 +27,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 557 pytest tests. |
+| `python/tests/` | 642 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -69,7 +69,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 557 passed
+uv run pytest              # 642 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -120,7 +120,7 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `core/cost.py` | Cost tracker per provider tier (pricing `$ per M-token`). |
 | `core/knowledge.py` | Knowledge notes / caching for repeated asks. |
 | `core/request_log.py` | JSONL request log. |
-| `core/runners/` | **Dashboard control-plane layer** (not in TS): `hardware.py` (nvidia-smi/CPU probe), `ollama.py` (daemon boot/pull), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
+| `core/runners/` | **Dashboard control-plane layer** (not in TS): `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, and the smoke gate that proves a binary before it is adopted), `hardware.py` (nvidia-smi/CPU probe), `ollama.py` (daemon boot/pull), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
 | `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
@@ -133,14 +133,14 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `gateway/runners_api.py` | Runner/model operations for the dashboard. |
 | `gateway/providers_api.py` | Provider key management: catalog, add/update key (masked responses), danger-confirmed removal, live test call. |
 | `gateway/resolve.py`, `util.py` | Model resolution, error shapes/SSE helpers. |
-| `cli/` | `serve`, `chat`, `status`, `audit`, `config`, `usage`, `kill`, `validate` — arg-parity with the old TS CLI. Entry: `python -m outfall.cli`. |
+| `cli/` | `init` (set up a local llama.cpp worker: runtime, model, config), `serve`, `chat`, `status`, `audit`, `config`, `usage`, `kill`, `validate`. Entry: `python -m outfall.cli`. |
 
 ## Gateway routes (all of them)
 
 Public: `GET /health`, `/healthz`, `GET /dashboard` + `/dashboard/{asset}`.
 LLM: `POST /v1/chat/completions` (OpenAI), `POST /v1/messages` (Anthropic), `GET /v1/models` — all auth-gated; both chat endpoints stream SSE.
 Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|events(SSE)|setup|providers`,
-`POST /api/models/pull|download|download-url|convert|upload|register`, `/api/runner/launch|stop`, `/api/runners/boot`,
+`POST /api/models/pull|download|download-url|convert|upload|register`, `/api/runtime/acquire`, `/api/runner/launch|stop`, `/api/runners/boot`,
 `POST /api/worker/connect`, `POST /api/providers/key|test`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
 `POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only).
 Codespace worker host: `GET /api/codespace`, `POST /api/codespace/up|down`, `GET /api/codespace/log`
@@ -229,7 +229,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 557 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 642 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

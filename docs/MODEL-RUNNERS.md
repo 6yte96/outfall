@@ -56,6 +56,7 @@ gateways get 403 on every POST)
 | POST   | `/api/models/download`  | `{repo, file}` → HuggingFace GGUF (task)           |
 | POST   | `/api/models/convert`   | `{repo, quant}` → unsloth → GGUF (task)            |
 | POST   | `/api/models/upload`    | multipart `.gguf` from the browser (40 GB cap)     |
+| POST   | `/api/runtime/acquire`  | `{accelerator?, build?, download?}` → get and prove a `llama-server` (task) |
 | POST   | `/api/runner/launch`    | `{model, runner?, nCtx?, nGpuLayers?}` smart launch|
 | POST   | `/api/runner/stop`      | stop the managed llama.cpp server                  |
 | POST   | `/api/runners/boot`     | `{runner}` start daemon / validate binary          |

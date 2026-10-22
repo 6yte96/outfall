@@ -104,6 +104,10 @@ class LlamaCppRunner:
         self._owns_http = http is None
         self._proc: asyncio.subprocess.Process | None = None
         self._port: int | None = None
+        #: Why the last `start()` failed. `start()` returns a bool because
+        #: callers branch on it, but "llama-server failed to start" is not an
+        #: answer anyone can act on, so the reason is kept here for them.
+        self.last_error: str | None = None
 
     # ------------------------------------------------------------------
     # binary + models
@@ -121,6 +125,15 @@ class LlamaCppRunner:
         if env:
             return env if os.path.isfile(env) else shutil.which(env)
         return shutil.which("llama-server")
+
+    def use_binary(self, path: str) -> None:
+        """Adopt a binary the acquisition layer has already proved.
+
+        A plain setter rather than a constructor argument because acquisition
+        happens after the runner exists — `outfall init` and the dashboard both
+        hand one over at runtime.
+        """
+        self._binary_hint = path
 
     def list_models(self) -> list[dict]:
         out: list[dict] = []
@@ -270,8 +283,13 @@ class LlamaCppRunner:
         n_ctx: int = 8192,
         n_gpu_layers: int = -1,
     ) -> bool:
+        self.last_error = None
         binary = self.binary
         if not binary:
+            self.last_error = (
+                "no llama-server binary: install llama.cpp (brew/winget), set "
+                "OUTFALL_LLAMACPP_BIN, or run `outfall init` to fetch the pinned build"
+            )
             return False
         if self.running():
             return True
@@ -297,21 +315,69 @@ class LlamaCppRunner:
                     stderr=asyncio.subprocess.STDOUT,
                     start_new_session=True,
                 )
-            except OSError:
+            except OSError as err:
                 self._proc = None
+                self.last_error = f"could not execute {binary}: {err}"
                 return False
         self._port = port
+        healthy = False
         for _ in range(60):
             if self._proc is None or self._proc.returncode is not None:
+                code = self._proc.returncode if self._proc else None
+                self.last_error = (
+                    f"llama-server exited immediately (code {code}) — see {log}. "
+                    "A binary built for a newer CPU dies here with SIGILL (-4)."
+                )
                 return False
             try:
                 r = await self._http.get(f"http://127.0.0.1:{port}/health", timeout=1)
                 if r.status_code == 200:
-                    return True
+                    healthy = True
+                    break
             except httpx.HTTPError:
                 pass
             await asyncio.sleep(0.5)
-        return False
+        if not healthy:
+            self.last_error = f"llama-server did not answer /health on port {port} within 30s — see {log}"
+            return False
+
+        # /health is not evidence that the model generates. A server whose
+        # weights failed to load, or whose context was rejected, can answer
+        # health and then return nothing for every turn — and the router would
+        # adopt it as the worker. One token proves the whole path.
+        probe = await self.probe_completion(port)
+        if probe is not None:
+            self.last_error = f"{probe} — see {log}"
+            await self.stop()
+            return False
+        return True
+
+    async def probe_completion(self, port: int, *, timeout: float = 180.0) -> str | None:
+        """Ask the server for one token. Returns an error string, or None if fine.
+
+        Deliberately generous with time: on a CPU-only box the first token can
+        take a minute while the model warms, and failing a working server for
+        being slow would be worse than not probing at all.
+        """
+        body = {"prompt": "1", "max_tokens": 1, "temperature": 0.0, "stream": False}
+        try:
+            r = await self._http.post(
+                f"http://127.0.0.1:{port}/v1/completions", json=body, timeout=timeout
+            )
+        except httpx.HTTPError as err:
+            return f"llama-server answered /health but /v1/completions failed: {err}"
+        if r.status_code != 200:
+            return (
+                f"llama-server answered /health but /v1/completions returned "
+                f"{r.status_code}: {r.text[:200]}"
+            )
+        try:
+            choices = r.json().get("choices")
+        except ValueError:
+            return "llama-server returned a non-JSON completion"
+        if not isinstance(choices, list) or not choices:
+            return "llama-server returned a completion with no choices — the model is not generating"
+        return None
 
     async def stop(self) -> None:
         proc = self._proc

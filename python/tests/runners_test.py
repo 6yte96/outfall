@@ -442,6 +442,17 @@ class _StubRunners:  # noqa: D401
             return {"ok": False, "error": "bad scheme"}
         return {"ok": True, "runner": "openai-endpoint", "worker": model}
 
+    async def acquire_runtime(self, params: dict | None = None, on_progress=None) -> dict:  # noqa: ANN001
+        """No network and no binary: the endpoint's own validation is the subject."""
+        if (params or {}).get("download") is False:
+            return {
+                "ok": False,
+                "reason": "no usable llama-server was found and downloading is disabled",
+                "tried": [],
+                "target": "linux / x64 / avx2 / cpu-only",
+            }
+        return {"ok": True, "binary": "/usr/bin/llama-server", "source": "system", "target": "stub"}
+
 
 def _gateway_with_stub(tmp_path, **kw) -> LlmGateway:  # noqa: ANN001
     import asyncio
@@ -737,6 +748,43 @@ def test_new_loading_endpoints_validation(tmp_path) -> None:  # noqa: ANN001
             ).status_code
             == 200
         )
+    import asyncio
+
+    asyncio.run(gw.router.stop())
+
+
+def test_runtime_acquire_endpoint_validates_and_refuses_unknown_fields(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """`POST /api/runtime/acquire` — the dashboard's path to a llama-server.
+
+    Unknown fields are refused rather than dropped, the same rule the codespace
+    endpoints follow: a silently ignored `accelerator` would hand back a CPU
+    build and report success.
+    """
+    # No binary discoverable, so the call reaches a definite failure fast
+    # instead of depending on what this machine happens to have installed.
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.delenv("OUTFALL_LLAMACPP_BIN", raising=False)
+
+    gw = _gateway_with_stub(tmp_path)
+    with TestClient(gw.app) as client:
+        h = {"Authorization": "Bearer t"}
+
+        # auth is required like every other control-plane route
+        assert client.post("/api/runtime/acquire", json={}).status_code in (401, 403)
+
+        assert client.post("/api/runtime/acquire", json={"turbo": True}, headers=h).status_code == 400
+        assert client.post("/api/runtime/acquire", json={"accelerator": "tpu"}, headers=h).status_code == 400
+        assert client.post("/api/runtime/acquire", json={"build": 11724}, headers=h).status_code == 400
+        assert client.post("/api/runtime/acquire", json={"download": "yes"}, headers=h).status_code == 400
+
+        # A valid request that cannot succeed answers 400 with a reason, not 500.
+        res = client.post("/api/runtime/acquire", json={"download": False}, headers=h)
+        assert res.status_code == 400
+        body = res.json()
+        assert body["ok"] is False
+        assert body["reason"]
+        assert body["target"]
+
     import asyncio
 
     asyncio.run(gw.router.stop())

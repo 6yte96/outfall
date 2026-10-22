@@ -4,6 +4,7 @@
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
+- where it is going, and the two decisions that shape it → [`ROADMAP.md`](ROADMAP.md)
 - how we got here, decision by decision → [`HANDOFF.md`](HANDOFF.md)
 - the product picture and the invariant → [`WORKER-MODES.md`](WORKER-MODES.md)
 - the contract a harness codes against → [`HARNESS-INTEGRATION.md`](HARNESS-INTEGRATION.md)
@@ -94,7 +95,7 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **557 passing**, hermetic — identical with a live Ollama and with `OUTFALL_OLLAMA_URL` at a dead port | `uv run pytest` |
+| Test suite | **642 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
 | Lint / types | `ruff` clean, `mypy --strict` clean, 68 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
@@ -264,7 +265,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **557 tests**, `ruff` clean, `mypy --strict` clean.
+- **642 tests**, `ruff` clean, `mypy --strict` clean.
 - The tree is clean and synced with `origin/master`. The Kaggle snapshot is `git ls-files`,
   so commit the module you intend to train before starting a run.
 - `kaggle/` is the user's. The only edits there are the approved `cell_03_export.py`
@@ -301,7 +302,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 557 passed
+uv run pytest -q                    # 642 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

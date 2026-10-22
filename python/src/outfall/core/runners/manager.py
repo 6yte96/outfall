@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from outfall.core.router import Outfall
+from outfall.core.runners import llama_release
 from outfall.core.runners.codespace import DEFAULT_N_CTX, CodespaceRunner, strip_markers
 from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe_async
 from outfall.core.runners.llamacpp import LlamaCppRunner
@@ -275,12 +277,21 @@ class RunnerManager:
         if self.llamacpp.binary is None:
             return {
                 "ok": False,
-                "error": "llama-server binary not found — install llama.cpp or set OUTFALL_LLAMACPP_BIN",
+                "error": (
+                    "no llama-server binary — install llama.cpp (brew/winget), set "
+                    "OUTFALL_LLAMACPP_BIN, or run `outfall init` to fetch the pinned build"
+                ),
             }
         port = self.llamacpp.free_port()
         started = await self.llamacpp.start(str(m.get("path", "")), port=port, n_ctx=n_ctx, n_gpu_layers=n_gpu_layers)
         if not started:
-            return {"ok": False, "error": "llama-server failed to start — check the log next to the model"}
+            # The runner knows why; "failed to start" is not something a user
+            # can act on, and this path now includes a server that answered
+            # /health but could not produce a token.
+            return {
+                "ok": False,
+                "error": self.llamacpp.last_error or "llama-server failed to start",
+            }
         base_url = f"http://127.0.0.1:{port}/v1"
         # "completions", not "openai": llama-server's chat endpoint applies its
         # own template to the tools block and the worker answers with prose
@@ -333,6 +344,49 @@ class RunnerManager:
                 ),
             }
         return await self._launch_llamacpp(model_id, ctx, layers)
+
+    async def acquire_runtime(
+        self,
+        params: dict | None = None,
+        on_progress: Callable[[int, str], None] | None = None,
+    ) -> dict:
+        """Get a `llama-server` this machine can run, and adopt it.
+
+        Owned by the manager rather than the runner because it is a control
+        plane action with a task ledger entry: the download is ~100 MB and the
+        dashboard renders its progress like any other long operation.
+        """
+        opts = params or {}
+        accelerator = opts.get("accelerator")
+        build = str(opts.get("build") or llama_release.PINNED_BUILD)
+        allow_download = opts.get("download", True) is not False
+
+        key = f"runtime::{build}"
+        self._task(key, 0, "queued", f"llama.cpp {build}")
+
+        def step(pct: int, detail: str) -> None:
+            self._task(key, pct, "downloading", detail)
+            if on_progress is not None:
+                on_progress(pct, detail)
+
+        hw = await probe_async()
+        target = llama_release.detect_target(gpu=hw.gpu, gpu_name=hw.gpu_name)
+        result = await llama_release.acquire(
+            target,
+            build=build,
+            accelerator=accelerator if isinstance(accelerator, str) else None,
+            allow_download=allow_download,
+            on_progress=step,
+        )
+        if result.ok and result.binary:
+            self.llamacpp.use_binary(result.binary)
+            self._task(key, 100, "done", f"{result.source}: {result.binary}")
+        else:
+            self._task(key, 100, "error", result.reason or "acquisition failed")
+
+        out = result.to_dict()
+        out["target"] = target.describe()
+        return out
 
     async def stop(self) -> dict:
         was = self.llamacpp.running()

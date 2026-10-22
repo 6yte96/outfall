@@ -15,6 +15,7 @@ Usage:
   outfall <command> [options]
 
 Commands:
+  init                Set up a local llama.cpp worker (server, model, config)
   chat [message]      Interactive chat with the router (or a one-shot message)
   status              Worker, providers, privacy, quotas and cost summary
   audit [--limit N]   Tail the privacy audit log (--outcome, --q, --limit)
@@ -71,7 +72,11 @@ def _extract_global(args: list[str]) -> tuple[str | None, list[str], bool]:
 
 
 async def _run(cmd: str, args: list[str], config: str | None) -> None:
-    if cmd == "chat":
+    if cmd == "init":
+        from . import init
+
+        await init.main(args, config)
+    elif cmd == "chat":
         from . import chat
 
         await chat.main(args, config)

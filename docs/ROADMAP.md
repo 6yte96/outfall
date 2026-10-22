@@ -78,9 +78,9 @@ the user sees one command and never sees the seam.
 
 ---
 
-## Phase 0 — Collapse to one runner
+## Phase 0 — Collapse to one runner ✅
 
-Small, and it unblocks every measurement below.
+**Done.** Small, and it unblocked every measurement below.
 
 - `_launch_llamacpp` sets `provider: "completions"`. It set `"openai"`, which is the
   templating path — and under §0.1 this is now *the* default launch path, so the bug
@@ -101,9 +101,10 @@ not and every test still passed.
 **Done when:** the conformance suite passes against a local `llama-server`, and the
 only `local.provider` a launch path can produce is `"completions"`.
 
-## Phase 1 — Own the runtime
+## Phase 1 — Own the runtime ✅
 
-The price of one runner, paid deliberately.
+**Done.** The price of one runner, paid deliberately.
+`core/runners/llama_release.py` + `outfall init` + `POST /api/runtime/acquire`.
 
 Probe OS + accelerator → select the pinned release variant → fetch → verify digest →
 **smoke-test before adopting** (`--version`, then a one-token completion) → adopt.
@@ -121,7 +122,27 @@ own runtime are left alone.
 
 **Done when:** `outfall init` on a clean machine with no llama.cpp and no model
 produces a working worker, and a deliberately wrong binary is rejected rather than
-adopted.
+adopted. **Both verified**, the second on the dev box itself: it reports
+`linux / x64 / avx / cpu-only`, refuses the download with the two cmake flags that
+would fix it, and still adopts a binary supplied through
+`OUTFALL_LLAMACPP_BIN`.
+
+Two things this phase added that the plan did not call for, both because the
+code made them obvious:
+
+* **A second gate at launch.** `/health` returning 200 is not evidence the
+  model generates — a server whose weights failed to load answers health and
+  then returns nothing for every turn, and the router would adopt it as the
+  worker. `probe_completion` asks for one token before the launch is called a
+  success.
+* **`last_error` on the runner.** `start()` returns a bool because callers
+  branch on it, but "llama-server failed to start" is not actionable. The
+  reason now travels to whoever asked.
+
+Still open here: `KNOWN_DIGESTS` is empty. Verification is enforced for any
+asset listed and loudly skipped for one that is not, because a fabricated
+digest is worse than an absent one. `acquire` records the digest of whatever it
+fetched, so a deployment that pins a build can promote those values.
 
 ## Phase 2 — Make the worker correct
 
@@ -146,6 +167,12 @@ Also: pin `nCtx` to 4096 explicitly, and treat the rope cliff as a flag
 **Done when:** `six_tool_call%` > 80 on the 30 rows with `tool_result%`,
 `no_tool_needed%` and `tool_absent%` unregressed — the fine-tune must not buy calls
 with prose.
+
+## Phase 2 — the next phase
+
+**This is where the work goes next.** See §Phase 2 above for the GBNF-first
+order; the runtime it will be measured on is now pinned, acquired and proved,
+which is what Phase 1 was for.
 
 ## Phase 3 — One-command ship
 

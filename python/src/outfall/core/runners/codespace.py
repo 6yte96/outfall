@@ -42,7 +42,11 @@ from typing import Any
 
 import httpx
 
-from outfall.core.runners.llama_release import PINNED_BUILD
+from outfall.core.runners.llama_release import (
+    DEFAULT_WORKER_MODEL_ID,
+    DEFAULT_WORKER_MODEL_URL,
+    PINNED_BUILD,
+)
 
 ProgressFn = Callable[[int, str], None]
 
@@ -68,10 +72,10 @@ DEFAULT_LLAMA_BUILD = PINNED_BUILD
 DEFAULT_LLAMA_TARBALL = (
     "https://github.com/ggml-org/llama.cpp/releases/download/{build}/llama-{build}-bin-ubuntu-x64.tar.gz"
 )
-DEFAULT_MODEL_URL = (
-    "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf"
-)
-DEFAULT_MODEL_ID = "phi4-mini-Q4_K_M.gguf"
+#: Shared with the local runtime, so a codespace worker and a local one serve
+#: the same model file.
+DEFAULT_MODEL_URL = DEFAULT_WORKER_MODEL_URL
+DEFAULT_MODEL_ID = DEFAULT_WORKER_MODEL_ID
 #: phi4-mini's original window (the GGUF's `rope.scaling.original_context_length`).
 #: Above it llama.cpp stops using Phi's short-rope factors and picks the long-rope
 #: ones — a different positional encoding, chosen per load in

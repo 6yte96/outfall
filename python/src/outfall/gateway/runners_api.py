@@ -275,6 +275,47 @@ async def handle_runner_boot(gw: Any, request: Request) -> Any:
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
 
+async def handle_runtime_acquire(gw: Any, request: Request) -> Any:
+    """Get a `llama-server` this machine can run, and adopt it.
+
+    Unknown fields are refused rather than dropped — the same rule the
+    codespace endpoints follow, because a silently ignored `accelerator` would
+    hand back a CPU build and look like success.
+    """
+    ro = _read_only(gw)
+    if ro:
+        return ro
+    body = await _body_json(request)
+    if body is None:
+        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
+
+    allowed = {"accelerator", "build", "download"}
+    unknown = sorted(set(body) - allowed)
+    if unknown:
+        return JSONResponse(
+            oai_error(400, f"unknown field(s): {', '.join(unknown)}; allowed: {', '.join(sorted(allowed))}"),
+            status_code=400,
+        )
+
+    accelerator = body.get("accelerator")
+    if accelerator is not None and (
+        not isinstance(accelerator, str) or accelerator not in ("cuda", "vulkan", "metal", "cpu")
+    ):
+        return JSONResponse(
+            oai_error(400, "accelerator must be one of cuda, vulkan, metal, cpu"),
+            status_code=400,
+        )
+    build = body.get("build")
+    if build is not None and not isinstance(build, str):
+        return JSONResponse(oai_error(400, "build must be a string"), status_code=400)
+    download = body.get("download")
+    if download is not None and not isinstance(download, bool):
+        return JSONResponse(oai_error(400, "download must be a boolean"), status_code=400)
+
+    out = await _rm(gw).acquire_runtime(body)
+    return JSONResponse(out, status_code=200 if out.get("ok") else 400)
+
+
 async def handle_runner_daemon(gw: Any, request: Request) -> Any:
     """boot / stop / restart a runner daemon.
 
