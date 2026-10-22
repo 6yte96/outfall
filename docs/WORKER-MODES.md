@@ -1,7 +1,7 @@
 # Worker Modes — the two ways a task gets done
 
-**Status:** Mode 1 shipped and verified · Mode 2 partially shipped, **blocked on a
-known bug** (§5) · Subagents not started
+**Status:** Mode 1 shipped and verified · Mode 2 shipped, including worker-authored
+delegation (§5) · Subagents not started
 
 This is the product picture. Everything else in `docs/` is detail under it.
 

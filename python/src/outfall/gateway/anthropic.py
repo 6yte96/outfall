@@ -223,14 +223,16 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
             yield f"event: message_stop\ndata: {json_dumps({'type': 'message_stop'})}\n\n"
             return
         result = task.result()
-        rest = result.text[len(emitted) :]
+        err = result_error(result)
+        # Same rule as the OpenAI endpoint: an error is an error frame, never
+        # assistant text. See `gateway/openai.py` for why.
+        rest = "" if err else result.text[len(emitted) :]
         for c in split_chunks(rest):
             write(c)
             while not queue.empty():
                 yield queue.get_nowait()
         while not queue.empty():
             yield queue.get_nowait()
-        err = result_error(result)
         usage = tokens_delta(gw.router, before)
         yield f"event: content_block_stop\ndata: {json_dumps({'type': 'content_block_stop', 'index': 0})}\n\n"
         if err:

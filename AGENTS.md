@@ -27,7 +27,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 552 pytest tests. |
+| `python/tests/` | 554 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -69,7 +69,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 552 passed
+uv run pytest              # 554 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -229,7 +229,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 552 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 554 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

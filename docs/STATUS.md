@@ -1,6 +1,6 @@
 # Outfall — where we are
 
-**2026-10-21.** This page is the current state of the product: what it is, what is
+**2026-10-22.** This page is the current state of the product: what it is, what is
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
@@ -94,7 +94,7 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **552 passing**, hermetic — identical with a live Ollama and with `OUTFALL_OLLAMA_URL` at a dead port | `uv run pytest` |
+| Test suite | **554 passing**, hermetic — identical with a live Ollama and with `OUTFALL_OLLAMA_URL` at a dead port | `uv run pytest` |
 | Lint / types | `ruff` clean, `mypy --strict` clean, 68 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
@@ -264,10 +264,9 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **552 tests**, `ruff` clean, `mypy --strict` clean.
-- **Everything is staged and uncommitted.** That is deliberate: the Kaggle snapshot is
-  `git ls-files`, so a module that is not in the index is invisible to the run — and
-  committing is a separate decision.
+- **554 tests**, `ruff` clean, `mypy --strict` clean.
+- The tree is clean and synced with `origin/master`. The Kaggle snapshot is `git ls-files`,
+  so commit the module you intend to train before starting a run.
 - `kaggle/` is the user's. The only edits there are the approved `cell_03_export.py`
   change and the publish scripts.
 - Docs: this page is the state · [`HANDOFF.md`](HANDOFF.md) is the history ·
@@ -302,7 +301,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 552 passed
+uv run pytest -q                    # 554 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

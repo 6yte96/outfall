@@ -25,8 +25,9 @@ task gets done, and both obey that rule:
 | Repeat cost | **\$0** while the knowledge note is fresh (default 30d) | normal provider cost |
 
 Mode 1 is shipped: the worker asks a teacher for *instruction*, gets the whole answer back as a
-`.md` guide, and applies it itself. Mode 2 delegates the work behind a brief the worker wrote.
-Full spec, roadmap and a known bug that currently stops Mode 2 working as described:
+`.md` guide, and applies it itself. Mode 2 delegates the work behind a brief the worker wrote;
+the authorship bug that once sent the original conversation instead of the brief is fixed and
+pinned by regression tests. Full spec and roadmap:
 **[`docs/WORKER-MODES.md`](docs/WORKER-MODES.md)**.
 
 The privacy gate below is the **floor under** that authorship, not the mechanism. It is the
@@ -93,7 +94,7 @@ user request
 ```bash
 cd python
 uv sync                      # or: pip install -e ".[dev]"
-uv run pytest                # 418 tests, no network needed
+uv run pytest                # hermetic suite, no network needed
 ```
 
 Copy `outfall.config.example.json` to `outfall.config.json` and fill in
@@ -106,7 +107,7 @@ MIT — see [LICENSE](LICENSE).
 ## Development
 
 ```bash
-uv run pytest            # 552 tests
+uv run pytest            # hermetic suite
 uv run ruff check src tests
 uv run mypy src          # strict
 ```
@@ -263,12 +264,22 @@ directly to the raw response, so live output is untouched by framework overhead.
 uv run outfall serve --port 8787 --api-key sk-local   # http://127.0.0.1:8787
 ```
 
-```ts
-import { Outfall, LlmGateway } from "outfall"
+```python
+import asyncio
+import os
 
-const router = await Outfall.init()
-const gateway = new LlmGateway(router, { port: 8787, authToken: process.env.API_KEY })
-const port = await gateway.start()
+from outfall.core.router import Outfall
+from outfall.gateway.gateway import LlmGateway
+
+
+async def main() -> None:
+    router = await Outfall.init()
+    gateway = LlmGateway(router, port=8787, auth_token=os.environ.get("API_KEY"))
+    port = await gateway.start()
+    print(f"listening on http://127.0.0.1:{port}")
+
+
+asyncio.run(main())
 ```
 
 Point existing clients at it without changing code:

@@ -8,8 +8,8 @@ build log underneath it — what was tried, what failed, and why each decision w
 Everything below was verified by running it. Commands and outputs are real.
 
 > **The product picture is `docs/WORKER-MODES.md`** — the two modes, the invariant
-> that makes them work, and a known bug that currently stops Mode 2 from working as
-> described. Read that before §1 here; this document is the build log underneath it.
+> that makes them work, and the Mode 2 authorship bug that was fixed on 2026-10-10
+> (§5 there). Read that before §1 here; this document is the build log underneath it.
 
 ---
 
@@ -44,7 +44,8 @@ rewrites every outbound conversation.
 `docs/WORKER-MODES.md`.** In short: *the worker authors every byte that leaves the
 machine*, and there are two ways a task gets done — the worker borrows a **guide**
 and does the work itself (Mode 1, shipped), or the worker writes a **brief** and
-runs a frontier model against it (Mode 2, currently blocked on a bug).
+runs a frontier model against it (Mode 2; worker authorship fixed 2026-10-10,
+see `WORKER-MODES.md` §5).
 
 The thesis is *not* cost arithmetic. It is: **the local model is the agent; frontier
 LLMs are a tool it calls on its own behalf.** Keep this framing. Cost *estimation*

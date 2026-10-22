@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 import uuid
 from typing import Any
 
@@ -302,7 +303,10 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     temperature = float(temperature) if temperature is not None else None
     target = to_target(resolve_model(model, gw.router))
     chat_id = f"chatcmpl-{uuid.uuid4()}"
-    created = int(asyncio.get_running_loop().time())
+    # OpenAI's `created` is Unix epoch seconds. The event loop's clock is
+    # monotonic and starts near zero at process boot, so clients that store or
+    # sort by it would see timestamps from 1970.
+    created = int(time.time())
     before = tokens_before(gw.router)
 
     if not stream:
@@ -394,7 +398,13 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
             yield "data: [DONE]\n\n"
             return
         result = task.result()
-        rest = result.text[len(emitted) :]
+        err_msg = result_error(result)
+        # A router error before any token is not assistant prose. Streaming its
+        # text as content made a config error look like the model's answer to
+        # every client that ignores the trailing error frame. If tokens already
+        # went out we cannot retract them, but we still do not append the error
+        # message as if the model had said it.
+        rest = "" if err_msg else result.text[len(emitted) :]
         for c in split_chunks(rest):
             write(c)
             # The producer is finished here; drain as we go so a long answer
@@ -402,7 +412,7 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
             while not queue.empty():
                 yield queue.get_nowait()
         finish = finish_reason(result)
-        if result.tool_calls:
+        if result.tool_calls and not err_msg:
             delta: dict[str, Any] = {}
             if first:
                 delta["role"] = "assistant"
@@ -414,7 +424,6 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
             )
         while not queue.empty():
             yield queue.get_nowait()
-        err_msg = result_error(result)
         if err_msg:
             status = result.status or 500
             kind = "invalid_request_error" if status == 400 else "server_error"

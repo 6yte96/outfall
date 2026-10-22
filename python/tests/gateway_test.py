@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import httpx
 
@@ -100,6 +101,100 @@ async def test_streams_chat_completions_as_sse(tmp_path) -> None:
         )
         assert content == "Hello world, this is a test."
         assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    finally:
+        await gw.close()
+
+
+async def test_created_is_unix_epoch_seconds(tmp_path) -> None:
+    """`created` is a wall-clock time, not the event loop's uptime.
+
+    OpenAI clients store and sort completions by this field. A monotonic clock
+    reads a few tens of thousands of seconds after boot, which every consumer
+    interprets as a date in 1970.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["ok"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            plain = await _post(
+                client,
+                base,
+                "/v1/chat/completions",
+                {"model": "router", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            streamed = await _post(
+                client,
+                base,
+                "/v1/chat/completions",
+                {"model": "router", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+            )
+        now = time.time()
+        assert abs(plain.json()["created"] - now) < 60
+        chunks = [
+            json.loads(m.group(1))
+            for m in re.finditer(r"^data: (\{.*\})$", streamed.text, re.MULTILINE)
+        ]
+        assert chunks
+        assert all(abs(c["created"] - now) < 60 for c in chunks)
+    finally:
+        await gw.close()
+
+
+async def test_streamed_router_error_is_not_assistant_text(tmp_path) -> None:
+    """An error frame is not content.
+
+    Streaming the router's error message as assistant prose made a configuration
+    failure look like a model answer to every client that ignores the trailing
+    error object. Emit the protocol error instead; the text has no author.
+    """
+    remote = FakeRemote("deepseek")
+    gw, router, base = await _start(
+        tmp_path, local=FakeLocal(["DELEGATE nope", "DELEGATE nope"]), remotes=[remote]
+    )
+    try:
+        async with httpx.AsyncClient() as client:
+            oai = await _post(
+                client,
+                base,
+                "/v1/chat/completions",
+                {
+                    "model": "fake-1.5b",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "hard thing"}],
+                },
+            )
+            anthropic = await _post(
+                client,
+                base,
+                "/v1/messages",
+                {
+                    "model": "fake-1.5b",
+                    "max_tokens": 64,
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "hard thing"}],
+                },
+                {"x-api-key": "test", "anthropic-version": "2023-06-01"},
+            )
+        oai_chunks = [
+            json.loads(m.group(1))
+            for m in re.finditer(r"^data: (\{.*\})$", oai.text, re.MULTILINE)
+        ]
+        oai_content = "".join(
+            str(c["choices"][0]["delta"].get("content") or "")
+            for c in oai_chunks
+            if c.get("choices")
+        )
+        assert "could not answer directly" not in oai_content.lower()
+        assert '"error"' in oai.text
+        assert "data: [DONE]" in oai.text
+
+        anthropic_content = "".join(
+            str(json.loads(m.group(1))["delta"].get("text") or "")
+            for m in re.finditer(r"^data: (\{.*\})$", anthropic.text, re.MULTILINE)
+            if '"text_delta"' in m.group(1)
+        )
+        assert "could not answer directly" not in anthropic_content.lower()
+        assert "event: error" in anthropic.text
+        assert "event: message_stop" in anthropic.text
     finally:
         await gw.close()
 
