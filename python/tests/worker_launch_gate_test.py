@@ -10,6 +10,7 @@ is not something a user can act on.
 
 from __future__ import annotations
 
+import pathlib
 import stat
 
 import httpx
@@ -280,3 +281,61 @@ def test_init_refuses_a_non_numeric_context() -> None:
 
     with pytest.raises(SystemExit, match="expects a number"):
         _parse(["--n-ctx", "big"])
+
+
+# ---------------------------------------------------------------------------
+# the acquired runtime has to be visible to everything, not just to `init`
+# ---------------------------------------------------------------------------
+
+
+def test_the_runner_finds_a_runtime_a_previous_init_acquired(tmp_path, monkeypatch) -> None:
+    """The defect a Colab T4 exposed.
+
+    `outfall init` acquires a binary, proves it with `--version` and a token,
+    and adopts it by calling `use_binary()` on its *own* runner. That knowledge
+    lived in that one process: a gateway started afterwards checked
+    `OUTFALL_LLAMACPP_BIN` and PATH, found neither, and answered a dashboard
+    launch with "no llama-server binary — … or run `outfall init` to fetch the
+    pinned build" — to a user who had just run exactly that, on a machine where
+    a working binary was already cached.
+    """
+    from outfall.core.runners import llama_release
+    from outfall.core.runners.llamacpp import LlamaCppRunner
+
+    monkeypatch.setenv("OUTFALL_RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.delenv("OUTFALL_LLAMACPP_BIN", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+
+    runner = LlamaCppRunner(str(tmp_path / "models"))
+    assert runner.binary is None, "nothing acquired yet"
+
+    # Exactly where acquisition puts it: keyed by build, inside the extracted tree.
+    cache = pathlib.Path(llama_release.runtime_dir())
+    tree = cache / f"llama-{llama_release.PINNED_BUILD}"
+    tree.mkdir(parents=True)
+    binary = tree / "llama-server"
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+
+    assert runner.binary == str(binary)
+
+
+def test_the_cache_is_the_last_resort_not_the_first(tmp_path, monkeypatch) -> None:
+    """A binary the user chose outranks one we downloaded."""
+    from outfall.core.runners import llama_release
+    from outfall.core.runners.llamacpp import LlamaCppRunner
+
+    monkeypatch.setenv("OUTFALL_RUNTIME_DIR", str(tmp_path / "runtime"))
+    cache_tree = pathlib.Path(llama_release.runtime_dir()) / f"llama-{llama_release.PINNED_BUILD}"
+    cache_tree.mkdir(parents=True)
+    (cache_tree / "llama-server").write_text("#!/bin/sh\nexit 0\n")
+    (cache_tree / "llama-server").chmod(0o755)
+
+    theirs = tmp_path / "their-llama-server"
+    theirs.write_text("#!/bin/sh\nexit 0\n")
+    theirs.chmod(0o755)
+    monkeypatch.setenv("OUTFALL_LLAMACPP_BIN", str(theirs))
+
+    runner = LlamaCppRunner(str(tmp_path / "models"))
+    assert runner.binary == str(theirs)
+

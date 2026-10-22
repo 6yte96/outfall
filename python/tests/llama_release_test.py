@@ -153,6 +153,93 @@ ASSETS = [
 ]
 
 
+#: The **real** asset list of the pinned build, `b11724`, copied from the
+#: release API. `ASSETS` above is shaped like a release; this is one, and the
+#: difference mattered: the synthetic fixture had no `cudart-llama-…` entry, so
+#: the suite was green while `outfall init` on an actual CUDA machine downloaded
+#: 566 MB of NVIDIA runtime libraries and then stopped at "contains no
+#: llama-server". A listing that resembles reality is not reality.
+REAL_B11724_ASSETS = [
+    'cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz',
+    'cudart-llama-b11724-bin-ubuntu-cuda-13.4-arm64.tar.gz',
+    'cudart-llama-b11724-bin-ubuntu-cuda-13.4-x64.tar.gz',
+    'cudart-llama-bin-win-cuda-12.4-x64.zip',
+    'cudart-llama-bin-win-cuda-13.4-arm64.zip',
+    'cudart-llama-bin-win-cuda-13.4-x64.zip',
+    'llama-b11724-bin-android-arm64-snapdragon.tar.gz',
+    'llama-b11724-bin-android-arm64.tar.gz',
+    'llama-b11724-bin-linux-arm64-snapdragon.tar.gz',
+    'llama-b11724-bin-macos-arm64.tar.gz',
+    'llama-b11724-bin-macos-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-arm64.tar.gz',
+    'llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-cuda-13.4-arm64.tar.gz',
+    'llama-b11724-bin-ubuntu-cuda-13.4-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-openvino-2026.4.1-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-rocm-10.0-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-s390x.tar.gz',
+    'llama-b11724-bin-ubuntu-sycl-fp16-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-sycl-fp32-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-vulkan-arm64.tar.gz',
+    'llama-b11724-bin-ubuntu-vulkan-x64.tar.gz',
+    'llama-b11724-bin-ubuntu-x64.tar.gz',
+    'llama-b11724-bin-win-cpu-arm64.zip',
+    'llama-b11724-bin-win-cpu-x64.zip',
+    'llama-b11724-bin-win-cuda-12.4-x64.zip',
+    'llama-b11724-bin-win-cuda-13.4-arm64.zip',
+    'llama-b11724-bin-win-cuda-13.4-x64.zip',
+    'llama-b11724-bin-win-opencl-adreno-arm64.zip',
+    'llama-b11724-bin-win-openvino-2026.4.1-x64.zip',
+    'llama-b11724-bin-win-rocm-10.0-x64.zip',
+    'llama-b11724-bin-win-sycl-x64.zip',
+    'llama-b11724-bin-win-vulkan-arm64.zip',
+    'llama-b11724-bin-win-vulkan-x64.zip',
+    'llama-b11724-ui.tar.gz',
+    'llama-b11724-xcframework.zip',
+]
+
+
+def test_the_cuda_runtime_redistributable_is_never_mistaken_for_the_build() -> None:
+    """The bug a Colab T4 found that this box never could.
+
+    Upstream ships `cudart-llama-<build>-bin-ubuntu-cuda-<ver>-x64.tar.gz` beside
+    `llama-<build>-bin-ubuntu-cuda-<ver>-x64.tar.gz`. The tails are identical, the
+    cudart archive holds NVIDIA's CUDA runtime and no `llama-server`, and it sorts
+    first. Every GPU machine downloaded it.
+    """
+    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=True))
+    assert choice is not None
+    assert choice.name == "llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz", choice.name
+    assert not choice.name.startswith("cudart-")
+
+
+def test_no_target_can_be_handed_a_cudart_archive() -> None:
+    """The anchor is on every pattern, not only the one that was caught."""
+    for os_name, arch in (("linux", "x64"), ("linux", "arm64"), ("windows", "x64"),
+                          ("windows", "arm64"), ("macos", "x64"), ("macos", "arm64")):
+        for gpu in (True, False):
+            choice = choose_asset(
+                REAL_B11724_ASSETS,
+                Target(os=os_name, arch=arch, simd="avx2", gpu=gpu, gpu_name="T4" if gpu else None),
+            )
+            if choice is not None:
+                assert not choice.name.startswith("cudart-"), (os_name, arch, gpu, choice.name)
+                assert choice.name.startswith("llama-"), (os_name, arch, gpu, choice.name)
+
+
+def test_the_lower_cuda_major_is_taken_when_two_are_published() -> None:
+    """b11724 ships cuda 12.8 and 13.4. The 12.x build runs on older drivers,
+    so the one a random GPU box can load is the one to take."""
+    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=True))
+    assert choice is not None and "cuda-12.8" in choice.name
+
+
+def test_the_real_listing_still_serves_a_cpu_only_linux_box() -> None:
+    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=False))
+    assert choice is not None
+    assert choice.name == "llama-b11724-bin-ubuntu-x64.tar.gz", choice.name
+
+
 def test_a_gpu_box_takes_the_accelerated_build() -> None:
     target = Target(os="linux", arch="x64", simd="avx2", gpu=True, gpu_name="RTX 4090")
     choice = choose_asset(ASSETS, target)

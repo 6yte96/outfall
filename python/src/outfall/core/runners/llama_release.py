@@ -83,26 +83,40 @@ _X64_SIMD_FLOOR = ("avx2", "avx512f")
 #: fragment that identifies its asset. Matched against the release's real asset
 #: names, case-insensitively — see the module docstring for why this is a
 #: pattern and not a filename.
+#: Every build archive's name begins with the project; the release also ships
+#: `cudart-llama-…`, which is NVIDIA's CUDA runtime redistributable for machines
+#: with no CUDA installed — same `bin-<os>-cuda-<ver>-<arch>` tail, no
+#: `llama-server` inside. Without this anchor the CUDA patterns matched it first
+#: and `outfall init` downloaded 566 MB of CUDA libraries on every GPU machine,
+#: then stopped at the unpack check with "contains no llama-server". Measured on
+#: a Colab T4 — this box has no AVX2, so it could never reach the CUDA path to
+#: find it. The optional middle segment allows for a name with no build id,
+#: which upstream already does for the cudart archives.
+_LLAMA_BUILD = r"^llama-(?:[\w.]+-)?bin-"
+
 _ASSET_PREFERENCE: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {
+    # Within a tier the first match in the release's own asset order wins, which
+    # puts cuda-12.8 ahead of cuda-13.4 — the lower CUDA major is the safer
+    # pick, because it is the one that runs on an older driver.
     ("linux", "x64"): (
-        ("cuda", r"bin-(?:ubuntu|linux)-cu(?:da)?[\w.-]*-x64"),
-        ("vulkan", r"bin-(?:ubuntu|linux)-vulkan-x64"),
-        ("cpu", r"bin-(?:ubuntu|linux)-x64"),
+        ("cuda", _LLAMA_BUILD + r"(?:ubuntu|linux)-cu(?:da)?[\w.-]*-x64"),
+        ("vulkan", _LLAMA_BUILD + r"(?:ubuntu|linux)-vulkan-x64"),
+        ("cpu", _LLAMA_BUILD + r"(?:ubuntu|linux)-x64"),
     ),
     ("linux", "arm64"): (
-        ("vulkan", r"bin-(?:ubuntu|linux)-vulkan-arm64"),
-        ("cpu", r"bin-(?:ubuntu|linux)-arm64"),
+        ("vulkan", _LLAMA_BUILD + r"(?:ubuntu|linux)-vulkan-arm64"),
+        ("cpu", _LLAMA_BUILD + r"(?:ubuntu|linux)-arm64"),
     ),
     # Metal is compiled into the macOS builds; there is no separate asset.
-    ("macos", "arm64"): (("metal", r"bin-macos-arm64"),),
-    ("macos", "x64"): (("cpu", r"bin-macos-x64"),),
+    ("macos", "arm64"): (("metal", _LLAMA_BUILD + r"macos-arm64"),),
+    ("macos", "x64"): (("cpu", _LLAMA_BUILD + r"macos-x64"),),
     ("windows", "x64"): (
-        ("cuda", r"bin-win-cu(?:da)?[\w.-]*-x64"),
-        ("vulkan", r"bin-win-vulkan-x64"),
-        ("cpu", r"bin-win-cpu-x64"),
-        ("cpu", r"bin-win-x64"),
+        ("cuda", _LLAMA_BUILD + r"win-cu(?:da)?[\w.-]*-x64"),
+        ("vulkan", _LLAMA_BUILD + r"win-vulkan-x64"),
+        ("cpu", _LLAMA_BUILD + r"win-cpu-x64"),
+        ("cpu", _LLAMA_BUILD + r"win-x64"),
     ),
-    ("windows", "arm64"): (("cpu", r"bin-win-(?:cpu-)?arm64"),),
+    ("windows", "arm64"): (("cpu", _LLAMA_BUILD + r"win-(?:cpu-)?arm64"),),
 }
 
 #: Accelerators that need a GPU to be present. Without one they are skipped, so

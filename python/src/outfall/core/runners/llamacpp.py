@@ -128,7 +128,28 @@ class LlamaCppRunner:
         env = os.environ.get("OUTFALL_LLAMACPP_BIN")
         if env:
             return env if os.path.isfile(env) else shutil.which(env)
-        return shutil.which("llama-server")
+        on_path = shutil.which("llama-server")
+        if on_path:
+            return on_path
+        # Last: a runtime a previous `outfall init` already acquired and proved.
+        #
+        # Without this, `init` was the only thing in the product that could see
+        # its own work. It calls `use_binary()` on its own runner instance, so
+        # the knowledge lived in that one process: a gateway started afterwards
+        # looked at the env var and PATH, found nothing, and answered a launch
+        # with "no llama-server binary — … or run `outfall init` to fetch the
+        # pinned build" to a user who had just run exactly that. Measured on a
+        # Colab T4, where `init` had cached a working binary two commands
+        # earlier.
+        #
+        # Imported here rather than at module scope: `llama_release` imports
+        # httpx, and this runner is constructed in paths that must stay light.
+        from outfall.core.runners import llama_release
+
+        cache = llama_release.runtime_dir()
+        if os.path.isdir(cache):
+            return llama_release.find_server_binary(cache)
+        return None
 
     def use_binary(self, path: str) -> None:
         """Adopt a binary the acquisition layer has already proved.
