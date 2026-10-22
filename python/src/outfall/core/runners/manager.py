@@ -256,44 +256,17 @@ class RunnerManager:
     # ------------------------------------------------------------------
 
     def _resolve_runner(self, model_id: str, runner_hint: str | None) -> str:
-        hint = (runner_hint or "auto").lower()
-        if hint == "ollama":
-            return "ollama"
-        if hint in ("llama.cpp", "llamacpp", "gguf"):
-            return "llama.cpp"
-        if model_id.lower().endswith(".gguf"):
-            return "llama.cpp"
-        return "ollama"
+        """One runner: llama.cpp (docs/ROADMAP.md §0.1).
 
-    async def _launch_ollama(self, model: str, n_ctx: int) -> dict:
-        up = await self.ollama.is_up()
-        if not up:
-            started = await self.ollama.start_daemon()
-            if not started:
-                return {
-                    "ok": False,
-                    "error": "ollama daemon is not running and the `ollama` binary was not found.",
-                }
-        models = await self.ollama.list_models()
-        installed = next((m for m in models if str(m.get("id", "")) == model), None)
-        if installed is None:
-            return {"ok": False, "error": f"model '{model}' is not installed in ollama"}
-        patch = {
-            "local": {
-                "provider": "ollama",
-                "modelPath": model,
-                "nCtx": n_ctx,
-                "nGpuLayers": -1,
-                "baseUrl": self.ollama.base_url,
-            }
-        }
-        await self.router.apply_config(patch)
-        return {
-            "ok": True,
-            "runner": "ollama",
-            "worker": self.router.local.model_id if self.router.local else None,
-            "error": None if self.router.local else "worker failed to load — see server logs",
-        }
+        A retired hint is returned verbatim rather than coerced, so `launch`
+        can say which host was asked for and why it is gone. Silently
+        redirecting it would start a llama-server for a request that meant
+        something else.
+        """
+        hint = (runner_hint or "auto").lower()
+        if hint in ("ollama", "node-llama-cpp"):
+            return hint
+        return "llama.cpp"
 
     async def _launch_llamacpp(self, model: str, n_ctx: int, n_gpu_layers: int) -> dict:
         m = self.llamacpp.find_model(model)
@@ -309,14 +282,16 @@ class RunnerManager:
         if not started:
             return {"ok": False, "error": "llama-server failed to start — check the log next to the model"}
         base_url = f"http://127.0.0.1:{port}/v1"
+        # "completions", not "openai": llama-server's chat endpoint applies its
+        # own template to the tools block and the worker answers with prose
+        # (docs/WORKER-CONTRACT.md §3). Outfall renders and parses instead.
         patch = {
             "local": {
-                "provider": "openai",
+                "provider": "completions",
                 "modelPath": str(m["id"]),
                 "nCtx": n_ctx,
                 "nGpuLayers": n_gpu_layers,
                 "baseUrl": base_url,
-                "apiKey": "unused",
             }
         }
         await self.router.apply_config(patch)
@@ -339,8 +314,24 @@ class RunnerManager:
         runner = self._resolve_runner(model_id, runner_hint)
         ctx = n_ctx or default_n_ctx(hw)
         layers = n_gpu_layers if n_gpu_layers is not None else default_n_gpu_layers(hw)
-        if runner == "ollama":
-            return await self._launch_ollama(model_id, ctx)
+        if runner != "llama.cpp":
+            return {
+                "ok": False,
+                "error": (
+                    f"runner {runner!r} is no longer a worker host: it applies its own chat "
+                    "template, which stops the worker emitting tool calls "
+                    "(docs/WORKER-CONTRACT.md \u00a73). Launch a GGUF on llama.cpp instead."
+                ),
+            }
+        if ":" in model_id and not model_id.lower().endswith(".gguf"):
+            return {
+                "ok": False,
+                "error": (
+                    f"{model_id!r} looks like an Ollama tag, not a GGUF file. The worker runs "
+                    "on llama.cpp: download the GGUF (POST /api/models/download) and launch "
+                    "that file."
+                ),
+            }
         return await self._launch_llamacpp(model_id, ctx, layers)
 
     async def stop(self) -> dict:
@@ -632,9 +623,12 @@ class RunnerManager:
         if not isinstance(model, str) or not model.strip():
             return {"ok": False, "error": "model is required"}
         hw = await probe_async()
+        # A remote llama.cpp / vLLM / TGI box is a completion host, so this
+        # wires one. It used to wire "openai" — a chat endpoint that templates —
+        # which meant this path could never relay a tool call.
         patch = {
             "local": {
-                "provider": "openai",
+                "provider": "completions",
                 "modelPath": model.strip(),
                 "nCtx": n_ctx or default_n_ctx(hw),
                 "nGpuLayers": 0,

@@ -99,7 +99,14 @@ async def test_serves_config_with_secrets_redacted(tmp_path) -> None:
 async def test_applies_config_patches_to_the_local_worker(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
     try:
-        body = {"local": {"provider": "ollama", "modelPath": "qwen2.5:3b", "nCtx": 4096}}
+        body = {
+            "local": {
+                "provider": "completions",
+                "modelPath": "phi4-mini-instruct-q4_k_m.gguf",
+                "baseUrl": "http://127.0.0.1:8080/v1",
+                "nCtx": 4096,
+            }
+        }
         async with httpx.AsyncClient() as client:
             res = await client.post(
                 f"{base}/api/config",
@@ -107,7 +114,7 @@ async def test_applies_config_patches_to_the_local_worker(tmp_path) -> None:
                 content=json.dumps(body),
             )
         assert res.status_code == 200
-        assert router.config.local.model_path == "qwen2.5:3b"
+        assert router.config.local.model_path == "phi4-mini-instruct-q4_k_m.gguf"
         assert router.config.local.n_ctx == 4096
     finally:
         await gw.close()

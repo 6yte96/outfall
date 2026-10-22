@@ -8,6 +8,7 @@ import json
 import pytest
 
 from outfall.contracts import LocalModelConfig
+from outfall.contracts.types import DEFAULT_WORKER_BASE_URL
 from outfall.core.config import ConfigError, ConfigManager
 
 
@@ -33,40 +34,47 @@ def _base(local: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# contradictory worker configs are rejected
+# a worker host that cannot serve the contract is rejected
 # ---------------------------------------------------------------------------
 
 
-def test_llamacpp_with_an_ollama_tag_is_rejected():
-    with pytest.raises(ValueError, match="looks like an Ollama model tag"):
-        LocalModelConfig(provider="node-llama-cpp", modelPath="qwen2.5:3b", nCtx=8192)
+@pytest.mark.parametrize("provider", ["ollama", "node-llama-cpp"])
+def test_a_templating_worker_host_is_refused(provider):
+    """One runner: llama.cpp behind "completions" (docs/ROADMAP.md §0.1).
+
+    Both of these apply their own chat template to the tools block, so the
+    worker answers with prose instead of a call (docs/WORKER-CONTRACT.md §3).
+    They are refused at config load rather than discovered at the first tool
+    turn.
+    """
+    with pytest.raises(ValueError, match="no longer supported as a worker host"):
+        LocalModelConfig(provider=provider, modelPath="qwen2.5:3b", nCtx=4096)
 
 
-def test_llamacpp_pointing_at_ollama_port_is_rejected():
-    with pytest.raises(ValueError, match="points at Ollama"):
-        LocalModelConfig(
-            provider="node-llama-cpp",
-            modelPath="/models/qwen.gguf",
-            nCtx=8192,
-            baseUrl="http://localhost:11434",
-        )
+def test_the_refusal_says_what_to_use_instead():
+    """An error that only says "no" sends the reader to the source."""
+    with pytest.raises(ValueError) as err:
+        LocalModelConfig(provider="ollama", modelPath="qwen2.5:3b", nCtx=4096)
+    text = str(err.value)
+    assert '"provider": "completions"' in text
+    assert "WORKER-CONTRACT.md" in text
+    assert "outfall init" in text
 
 
-def test_ollama_with_a_file_path_is_rejected():
-    with pytest.raises(ValueError, match="looks like a file path"):
-        LocalModelConfig(provider="ollama", modelPath="/models/qwen.gguf", nCtx=8192)
+def test_a_completion_host_without_a_base_url_is_refused():
+    with pytest.raises(ValueError, match="baseUrl is empty"):
+        LocalModelConfig(provider="completions", modelPath="worker.gguf", nCtx=4096)
 
 
-def test_matching_ollama_config_is_accepted():
+def test_a_completion_host_config_is_accepted():
     cfg = LocalModelConfig(
-        provider="ollama", modelPath="qwen2.5:3b", nCtx=8192, baseUrl="http://localhost:11434"
+        provider="completions",
+        modelPath="/models/phi4-mini-q4_k_m.gguf",
+        nCtx=4096,
+        baseUrl="http://127.0.0.1:8899/v1",
     )
-    assert cfg.model_path == "qwen2.5:3b"
-
-
-def test_matching_llamacpp_config_is_accepted():
-    cfg = LocalModelConfig(provider="node-llama-cpp", modelPath="/models/qwen.gguf", nCtx=8192)
-    assert cfg.provider == "node-llama-cpp"
+    assert cfg.provider == "completions"
+    assert cfg.n_ctx == 4096
 
 
 # ---------------------------------------------------------------------------
@@ -77,8 +85,7 @@ def test_matching_llamacpp_config_is_accepted():
 def test_load_raises_on_a_contradictory_config(tmp_path):
     path = _write(
         tmp_path,
-        _base({"provider": "node-llama-cpp", "modelPath": "qwen2.5:3b", "nCtx": 8192,
-               "baseUrl": "http://localhost:11434"}),
+        _base({"provider": "ollama", "modelPath": "qwen2.5:3b", "nCtx": 4096}),
     )
     import asyncio
 
@@ -90,7 +97,7 @@ def test_load_raises_on_a_contradictory_config(tmp_path):
 def test_load_error_is_actionable(tmp_path):
     path = _write(
         tmp_path,
-        _base({"provider": "node-llama-cpp", "modelPath": "qwen2.5:3b", "nCtx": 8192}),
+        _base({"provider": "node-llama-cpp", "modelPath": "qwen2.5:3b", "nCtx": 4096}),
     )
     import asyncio
 
@@ -98,7 +105,7 @@ def test_load_error_is_actionable(tmp_path):
         asyncio.run(ConfigManager.load(path))
     text = str(err.value)
     assert "local:" in text
-    assert 'provider "ollama"' in text
+    assert '"provider": "completions"' in text
 
 
 def test_unparseable_json_falls_through_rather_than_hard_failing(tmp_path):
@@ -108,15 +115,25 @@ def test_unparseable_json_falls_through_rather_than_hard_failing(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json")
     manager = asyncio.run(ConfigManager.load(str(bad)))
-    assert manager.local.provider == "ollama"
+    assert manager.local.provider == "completions"
 
 
 def test_valid_config_loads(tmp_path):
     import asyncio
 
-    path = _write(tmp_path, _base({"provider": "ollama", "modelPath": "qwen2.5:3b", "nCtx": 8192}))
+    path = _write(
+        tmp_path,
+        _base(
+            {
+                "provider": "completions",
+                "modelPath": "/models/phi4-mini-q4_k_m.gguf",
+                "nCtx": 4096,
+                "baseUrl": "http://127.0.0.1:8899/v1",
+            }
+        ),
+    )
     manager = asyncio.run(ConfigManager.load(path))
-    assert manager.local.model_path == "qwen2.5:3b"
+    assert manager.local.model_path == "/models/phi4-mini-q4_k_m.gguf"
 
 
 # ---------------------------------------------------------------------------
@@ -132,22 +149,37 @@ def test_setup_choice_is_written_into_the_config(tmp_path):
 
     path = _write(
         tmp_path,
-        _base({"provider": "node-llama-cpp", "modelPath": "/models/old.gguf", "nCtx": 8192}),
+        _base(
+            {
+                "provider": "completions",
+                "modelPath": "/models/old.gguf",
+                "nCtx": 4096,
+                "baseUrl": "http://127.0.0.1:9999/v1",
+            }
+        ),
     )
+    models = tmp_path / "models"
+    models.mkdir()
+    gguf = models / "phi4-mini-q4_k_m.gguf"
+    gguf.write_bytes(b"GGUF")
 
     async def run() -> None:
         router = await Outfall.init(path, auto_load_local=False)
         manager = _FakeManager(router)
+        manager.llamacpp.models_dir = str(models)
         setup = SetupManager(manager, setup_dir=str(tmp_path / "setup"))
-        out = await setup.complete("ollama", "qwen2.5:3b")
+        out = await setup.complete("llama.cpp", gguf.name)
         assert out["configSync"]["ok"] is True
-        assert router.config.local.provider == "ollama"
-        assert router.config.local.model_path == "qwen2.5:3b"
+        assert router.config.local.provider == "completions"
+        assert router.config.local.model_path == str(gguf)
+        # the wizard runs before any server does, so it writes the port outfall
+        # will start one on; a launch overwrites it with the port it bound.
+        assert router.config.local.base_url == DEFAULT_WORKER_BASE_URL
         # and it must survive a reload from disk
         await router.stop()
         reloaded = await ConfigManager.load(path)
-        assert reloaded.local.provider == "ollama"
-        assert reloaded.local.model_path == "qwen2.5:3b"
+        assert reloaded.local.provider == "completions"
+        assert reloaded.local.model_path == str(gguf)
 
     asyncio.run(run())
 
@@ -160,7 +192,14 @@ def test_setup_reports_why_llamacpp_could_not_sync(tmp_path):
 
     path = _write(
         tmp_path,
-        _base({"provider": "ollama", "modelPath": "qwen2.5:3b", "nCtx": 8192}),
+        _base(
+            {
+                "provider": "completions",
+                "modelPath": "/models/old.gguf",
+                "nCtx": 4096,
+                "baseUrl": "http://127.0.0.1:9999/v1",
+            }
+        ),
     )
 
     async def run() -> None:
@@ -172,7 +211,7 @@ def test_setup_reports_why_llamacpp_could_not_sync(tmp_path):
         assert out["configSync"]["ok"] is False
         assert "models dir" in out["configSync"]["reason"]
         # config must be left untouched rather than half-written
-        assert router.config.local.provider == "ollama"
+        assert router.config.local.model_path == "/models/old.gguf"
         await router.stop()
 
     asyncio.run(run())

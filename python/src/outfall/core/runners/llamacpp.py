@@ -2,8 +2,10 @@
 
 Scans a models directory for .gguf files, downloads models from HuggingFace
 with progress, and manages a `llama-server` subprocess with hardware-derived
-flags. The spawned server speaks OpenAI-compatible HTTP on a managed port,
-which is exactly what the router's `openai` local provider consumes.
+flags. The spawned server speaks OpenAI-compatible HTTP on a managed port, and
+the router consumes its `/v1/completions` through the `completions` local
+provider — not the chat endpoint, which would template the tools block
+(docs/WORKER-CONTRACT.md §3).
 """
 
 from __future__ import annotations
@@ -21,7 +23,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-DEFAULT_PORT = 8899
+from outfall.contracts.types import DEFAULT_WORKER_PORT
+
+DEFAULT_PORT = DEFAULT_WORKER_PORT
 _QUANT_RE = re.compile(r"(q\d+_[a-z0-9_]+|iq\d+_[a-z0-9_]+|f16|f32|bf16)", re.IGNORECASE)
 
 # Model downloads are large but not unbounded. 64 GiB is far beyond any real

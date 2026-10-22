@@ -18,11 +18,11 @@ from outfall.protocol import create_event
 
 EXAMPLE_JSON = """{
   "local": {
-    "provider": "ollama",
-    "modelPath": "qwen2.5:3b",
-    "nCtx": 8192,
-    "nGpuLayers": -1,
-    "baseUrl": "http://localhost:11434"
+    "provider": "completions",
+    "modelPath": "phi4-mini-instruct-q4_k_m.gguf",
+    "baseUrl": "http://127.0.0.1:8080/v1",
+    "nCtx": 4096,
+    "nGpuLayers": -1
   },
   "providers": [
     {
@@ -66,10 +66,10 @@ EXAMPLE_JSON = """{
 def test_config_json_parses_byte_compatible() -> None:
     cfg = RouterConfig.model_validate(json.loads(EXAMPLE_JSON))
 
-    assert cfg.local.provider == "ollama"
-    assert cfg.local.model_path == "qwen2.5:3b"
-    assert cfg.local.n_ctx == 8192
-    assert cfg.local.base_url == "http://localhost:11434"
+    assert cfg.local.provider == "completions"
+    assert cfg.local.model_path == "phi4-mini-instruct-q4_k_m.gguf"
+    assert cfg.local.n_ctx == 4096
+    assert cfg.local.base_url == "http://127.0.0.1:8080/v1"
 
     p = cfg.providers[0]
     assert p.type == "openai-compat"
@@ -111,7 +111,12 @@ def test_config_serializes_with_camel_case_keys() -> None:
 def test_config_missing_optionals_have_defaults() -> None:
     cfg = RouterConfig.model_validate(
         {
-            "local": {"provider": "ollama", "modelPath": "qwen2.5:3b", "nCtx": 4096},
+            "local": {
+                "provider": "completions",
+                "modelPath": "worker",
+                "baseUrl": "http://127.0.0.1:8080/v1",
+                "nCtx": 4096,
+            },
             "providers": [],
             "delegation": {
                 "targets": [],

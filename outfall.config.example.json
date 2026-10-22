@@ -1,11 +1,11 @@
 {
   "$schema": "./outfall.config.schema.json",
   "local": {
-    "provider": "ollama",
-    "modelPath": "qwen2.5:3b",
-    "nCtx": 8192,
+    "provider": "completions",
+    "modelPath": "phi4-mini-instruct-q4_k_m.gguf",
+    "nCtx": 4096,
     "nGpuLayers": -1,
-    "baseUrl": "http://localhost:11434"
+    "baseUrl": "http://127.0.0.1:8080/v1"
   },
   "providers": [
     {

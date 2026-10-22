@@ -21,6 +21,7 @@ from outfall.contracts import (
     RouterConfig,
     TeacherConfig,
 )
+from outfall.contracts.types import DEFAULT_WORKER_BASE_URL
 
 from .secure_io import write_private
 
@@ -42,13 +43,19 @@ def _readable(err: ValidationError) -> str:
 def _defaults() -> dict:
     return {
         "local": {
-            "provider": "ollama",
-            "modelPath": "qwen2.5:3b",
-            "nCtx": 8192,
+            # One runner: a llama.cpp server, spoken to as a bare completion
+            # engine (docs/ROADMAP.md §0.1). The default points at llama-server's
+            # own default port, which is where `outfall init` starts one, so a
+            # fresh install fails with "host unreachable" rather than looking
+            # configured and answering prose.
+            "provider": "completions",
+            "modelPath": "worker",
+            # 4096, not 8192: above phi4-mini's rope.scaling.original_context_length
+            # llama.cpp swaps in the long-rope factors and tool calls come back as
+            # prose — measured 15/15 at 4096 vs 0/20 at 8192 (docs/MODEL-RUNNERS.md).
+            "nCtx": 4096,
             "nGpuLayers": -1,
-            # No default baseUrl: it is injected here regardless of provider, which
-            # left llama.cpp users with an Ollama URL that config validation rightly
-            # rejects. Each provider applies its own default at runtime.
+            "baseUrl": DEFAULT_WORKER_BASE_URL,
         },
         "providers": [],
         "delegation": {

@@ -11,6 +11,7 @@ for tools to find them: [`../README.md`](../README.md) (the front door),
 | doc | what it answers |
 |---|---|
 | [`STATUS.md`](STATUS.md) | **where the product is now** — what works, what is verified, the number that decides the fine-tune, what happens next |
+| [`ROADMAP.md`](ROADMAP.md) | **where it is going** — the one-runner and one-package decisions, and the phases in order |
 | [`FAILURES.md`](FAILURES.md) | **what already went wrong and how not to repeat it** — read before touching the Kaggle train/publish path |
 | [`HANDOFF.md`](HANDOFF.md) | **how it got here** — the decision history; §7k is the fine-tune |
 | [`WORKER-MODES.md`](WORKER-MODES.md) | the product picture: the two modes, and the invariant that the worker authors everything that leaves |

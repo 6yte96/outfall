@@ -67,7 +67,7 @@ POST /v1/chat/completions  or  /v1/messages
 | Gateway — OpenAI and Anthropic compatible, SSE streaming | `gateway/openai.py`, `gateway/anthropic.py` |
 | CLI — `serve`, `chat`, `status`, `audit`, `config`, `usage`, `kill`, `validate` | `cli/` |
 | Dashboard control plane — static SPA, no build step | `gateway/site/`, served at `/dashboard` |
-| Worker hosts — Ollama, llama.cpp, a completions host the product renders for, a GitHub Codespace, or a remote model | `providers/local/`, `core/runners/codespace.py` |
+| Worker host — **one runner**: a llama.cpp server spoken to as a bare completion engine, local or in a GitHub Codespace (`docs/ROADMAP.md` §0.1) | `providers/local/completion_host.py`, `core/runners/llamacpp.py`, `core/runners/codespace.py` |
 
 Pure Python, no Node, no bundler, no build step.
 

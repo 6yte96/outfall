@@ -169,6 +169,14 @@ class DelegationConfig(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+# The port outfall starts its own llama-server on, and the URL that implies.
+# One constant, because three places used to guess it independently: the config
+# defaults, the setup wizard's config sync, and the llama.cpp runner. A launch
+# still overwrites `baseUrl` with the port it actually bound.
+DEFAULT_WORKER_PORT = 8899
+DEFAULT_WORKER_BASE_URL = f"http://127.0.0.1:{DEFAULT_WORKER_PORT}/v1"
+
+
 class LocalModelConfig(BaseModel):
     provider: Literal["node-llama-cpp", "ollama", "openai", "completions"]
     model_path: str = Field(alias="modelPath")
@@ -181,50 +189,51 @@ class LocalModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_provider_and_model_agree(self) -> LocalModelConfig:
-        """Reject a worker config whose provider and model contradict each other.
+        """Reject a worker config the router cannot actually serve.
 
-        These used to be accepted silently: the router printed a warning, built
-        nothing, and carried on as if remote-only were fine — so a machine could
-        sit completely non-functional with no visible cause.
+        Two classes of failure, both of which used to be accepted silently — the
+        router printed a warning, built nothing, and carried on as if remote-only
+        were fine, so a machine could sit non-functional with no visible cause:
+
+        * a host that templates (`ollama`, `node-llama-cpp`), which cannot serve
+          the worker contract at all;
+        * a completion host with nowhere to connect to.
         """
-        model = self.model_path.strip()
-        looks_like_path = "/" in model or model.lower().endswith((".gguf", ".bin", ".safetensors"))
-        # An ollama tag is "name:tag" / "name" / "name:tag-latest", never a path.
-        looks_like_ollama_tag = ":" in model and not looks_like_path
         base = (self.base_url or "").strip()
-        base_is_ollama = ":11434" in base or "ollama" in base.lower()
 
-        if self.provider == "node-llama-cpp":
-            if looks_like_ollama_tag:
-                raise ValueError(
-                    f'local.provider is "node-llama-cpp" but modelPath {model!r} looks like an Ollama model '
-                    f'tag, not a GGUF file on disk. Use provider "ollama", or point modelPath at a file '
-                    f"(e.g. /models/qwen2.5-3b-instruct-q4_k_m.gguf)."
-                )
-            if base_is_ollama:
-                raise ValueError(
-                    f'local.provider is "node-llama-cpp" but baseUrl {base!r} points at Ollama. '
-                    'llama.cpp is launched and managed by outfall itself, so baseUrl should be '
-                    'omitted. Use provider "ollama" if you meant to talk to Ollama.'
-                )
-        elif self.provider == "ollama":
-            if looks_like_path:
-                raise ValueError(
-                    f'local.provider is "ollama" but modelPath {model!r} looks like a file path. '
-                    'Ollama wants a model tag such as "qwen2.5:3b". Use provider "node-llama-cpp" '
-                    "to load a GGUF file."
-                )
-        elif self.provider == "completions":
+        if self.provider in ("ollama", "node-llama-cpp"):
+            # One runner: llama.cpp, served as a bare completion engine.
+            #
+            # Both of these hosts template. Ollama's `/api/chat` and
+            # llama-cpp-python's `create_chat_completion` wrap the tools block in
+            # OpenAI's `{"type":"function","function":{…}}` shape, which the worker
+            # then mimics back as prose, and both hide generated special tokens so
+            # a parser on our side has nothing to read (WORKER-CONTRACT.md §3).
+            # `node-llama-cpp` is worse still: it passes no `tools` at all, so a
+            # tool turn cannot even reach the model. Neither can serve the worker
+            # contract, so neither is accepted as a worker host.
+            #
+            # The value stays in the Literal above on purpose: an existing config
+            # file should fail with this sentence, not with a pydantic enum dump.
+            raise ValueError(
+                f'local.provider {self.provider!r} is no longer supported as a worker host. '
+                "The worker runs on llama.cpp as a bare completion engine, because a host "
+                "that applies its own chat template corrupts the tools block and the worker "
+                "stops emitting tool calls (docs/WORKER-CONTRACT.md §3).\n"
+                '  Use: {"provider": "completions", "baseUrl": '
+                f'"{DEFAULT_WORKER_BASE_URL}", "modelPath": "<your-model>.gguf", "nCtx": 4096}}\n'
+                "  Or run `outfall init` to have a llama-server acquired, started and wired up."
+            )
+        elif self.provider == "completions" and not base:
             # A completion host is a URL. Outfall renders the prompt and parses
             # the reply for this provider (contracts/worker_protocol.py), so the
             # host does not template anything — which is exactly why it must be
             # somewhere else than "the runtime will figure it out".
-            if not base:
-                raise ValueError(
-                    'local.provider is "completions" but baseUrl is empty. A completion host '
-                    "lives at a URL — e.g. a llama.cpp server at http://127.0.0.1:8080/v1, or a "
-                    "remote worker host forwarded to a local port. Set local.baseUrl."
-                )
+            raise ValueError(
+                'local.provider is "completions" but baseUrl is empty. A completion host '
+                "lives at a URL — e.g. a llama.cpp server at http://127.0.0.1:8080/v1, or a "
+                "remote worker host forwarded to a local port. Set local.baseUrl."
+            )
         return self
 
 
@@ -369,6 +378,8 @@ class RouterEvent(BaseModel):
 
 
 __all__ = [
+    "DEFAULT_WORKER_BASE_URL",
+    "DEFAULT_WORKER_PORT",
     "Artifact",
     "ContextItem",
     "Delegation",

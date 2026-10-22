@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from outfall.contracts.types import DEFAULT_WORKER_BASE_URL
 from outfall.core.runners.hardware import advise, default_n_ctx, default_n_gpu_layers, probe_async
 
 SETUP_DIR = "~/.outfall"
@@ -273,8 +274,11 @@ class SetupManager:
             result["configSync"] = await self._sync_config(chosen_provider, chosen_model)
         return result
 
-    # Wizard runner id -> LocalModelConfig.provider literal.
-    _PROVIDER_MAP = {"ollama": "ollama", "llama.cpp": "node-llama-cpp", "unsloth": "node-llama-cpp"}
+    # Wizard runner id -> LocalModelConfig.provider literal. One runner, so
+    # every accepted choice lands on the same worker host: a llama.cpp server
+    # spoken to as a bare completion engine (docs/ROADMAP.md §0.1). `unsloth`
+    # is a GGUF *builder*, so its output is served the same way.
+    _PROVIDER_MAP = {"llama.cpp": "completions", "unsloth": "completions"}
 
     async def _sync_config(self, provider: str, model: str) -> dict:
         """Write the wizard's choice into the router config.
@@ -291,28 +295,29 @@ class SetupManager:
             return {"ok": False, "reason": "no writable router config"}
 
         hw = await probe_async()
-        update: dict[str, Any] = {"provider": literal, "model_path": model}
-        if literal == "ollama":
-            update["base_url"] = self.manager.ollama.base_url
-            update["n_ctx"] = default_n_ctx(hw)
-            update["n_gpu_layers"] = default_n_gpu_layers(hw)
+        update: dict[str, Any] = {
+            "provider": literal,
+            "model_path": model,
+            "n_ctx": default_n_ctx(hw),
+            "n_gpu_layers": default_n_gpu_layers(hw),
+            # The wizard runs before any server does, so this is the port
+            # outfall will start one on. `_launch_llamacpp` overwrites it with
+            # the port actually bound, which is the only one that is true.
+            "base_url": DEFAULT_WORKER_BASE_URL,
+        }
+        # modelPath must be a real GGUF on disk: the worker host loads a file,
+        # not a registry name.
+        candidate = os.path.join(os.path.expanduser(self.manager.llamacpp.models_dir), os.path.basename(model))
+        if os.path.isfile(candidate):
+            update["model_path"] = candidate
         else:
-            # llama.cpp is launched by us; an Ollama baseUrl would be rejected
-            # by config validation, and modelPath must be a real file.
-            update["base_url"] = None
-            update["n_ctx"] = default_n_ctx(hw)
-            update["n_gpu_layers"] = default_n_gpu_layers(hw)
-            candidate = os.path.join(os.path.expanduser(self.manager.llamacpp.models_dir), os.path.basename(model))
-            if os.path.isfile(candidate):
-                update["model_path"] = candidate
-            else:
-                return {
-                    "ok": False,
-                    "reason": (
-                        f"{model!r} is not in the llama.cpp models dir yet — download it first, "
-                        "then re-run setup so modelPath can be pointed at the file"
-                    ),
-                }
+            return {
+                "ok": False,
+                "reason": (
+                    f"{model!r} is not in the llama.cpp models dir yet — download it first, "
+                    "then re-run setup so modelPath can be pointed at the file"
+                ),
+            }
 
         try:
             cfg.local = cfg.local.model_copy(update=update)

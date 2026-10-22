@@ -189,11 +189,18 @@ class _RouterStub:  # noqa: D401
 
 
 def test_resolve_runner() -> None:
+    """One runner. A retired hint comes back verbatim, not coerced.
+
+    Coercing it would start a llama-server for a request that asked for a
+    different host, so `launch` can say what happened instead
+    (docs/ROADMAP.md §0.1).
+    """
     m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
-    assert m._resolve_runner("qwen2.5:3b", None) == "ollama"
     assert m._resolve_runner("qwen2.5-3b-q4_k_m.gguf", None) == "llama.cpp"
     assert m._resolve_runner("anything", "llama.cpp") == "llama.cpp"
+    assert m._resolve_runner("anything", None) == "llama.cpp"
     assert m._resolve_runner("anything", "ollama") == "ollama"
+    assert m._resolve_runner("anything", "node-llama-cpp") == "node-llama-cpp"
 
 
 # ---------------------------------------------------------------------------
@@ -485,9 +492,14 @@ def test_runners_read_only_blocked(tmp_path) -> None:  # noqa: ANN001
     asyncio.run(gw.router.stop())
 
 
-def test_ollama_launch_patch_shape(tmp_path) -> None:  # noqa: ANN001
-    """Launch through a stub router — assert the applied config patch keys.
-    The ollama driver is stubbed so no real daemon is ever touched."""
+def test_llamacpp_launch_patches_a_completion_host(tmp_path) -> None:  # noqa: ANN001
+    """The launch patch must name a *completion* host, not a chat endpoint.
+
+    This path used to apply `provider: "openai"` — llama-server's chat endpoint,
+    which templates the tools block so the worker answers with prose
+    (docs/WORKER-CONTRACT.md §3). Nothing asserted it, so the default launch
+    path was wrong and the whole suite stayed green.
+    """
     import asyncio
 
     applied: list[dict] = []
@@ -499,38 +511,66 @@ def test_ollama_launch_patch_shape(tmp_path) -> None:  # noqa: ANN001
         async def apply_config(self, patch: dict) -> None:
             applied.append(patch)
 
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    gguf = models_dir / "phi4-mini-q4_k_m.gguf"
+    gguf.write_bytes(b"GGUF")
+
     m = RunnerManager(StubRouter())  # type: ignore[arg-type]
+    m.llamacpp = LlamaCppRunner(str(models_dir))  # type: ignore[assignment]
 
-    class FakeOllama:  # noqa: D401
-        base_url = "http://127.0.0.1:11434"
+    class FakeServer:
+        binary = "/usr/bin/llama-server"
 
-        async def is_up(self, *a, **k):  # noqa: ANN001, ANN002, ANN003
+        def find_model(self, model_id: str):  # noqa: ANN202
+            return {"id": gguf.name, "path": str(gguf)}
+
+        @staticmethod
+        def free_port() -> int:
+            return 8899
+
+        async def start(self, *a, **k) -> bool:  # noqa: ANN002, ANN003
             return True
 
-        async def start_daemon(self, *a, **k):  # noqa: ANN001, ANN002, ANN003
-            return True
-
-        async def list_models(self):  # noqa: ANN201
-            return [{"id": "qwen2.5:3b", "runner": "ollama"}]
-
-    m.ollama = FakeOllama()  # type: ignore[assignment]
+    m.llamacpp = FakeServer()  # type: ignore[assignment]
 
     async def run() -> dict:
-        return await m.launch("qwen2.5:3b", "ollama", n_ctx=4096, n_gpu_layers=0)
+        return await m.launch(gguf.name, "llama.cpp", n_ctx=4096, n_gpu_layers=0)
 
     out = asyncio.run(run())
     assert out["ok"] is True
     assert applied == [
         {
             "local": {
-                "provider": "ollama",
-                "modelPath": "qwen2.5:3b",
+                "provider": "completions",
+                "modelPath": gguf.name,
                 "nCtx": 4096,
-                "nGpuLayers": -1,
-                "baseUrl": "http://127.0.0.1:11434",
+                "nGpuLayers": 0,
+                "baseUrl": "http://127.0.0.1:8899/v1",
             }
         }
     ]
+
+
+def test_a_retired_runner_is_refused_with_a_reason() -> None:
+    """Asking for Ollama gets a sentence, not a silently different host."""
+    import asyncio
+
+    m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
+    out = asyncio.run(m.launch("qwen2.5:3b", "ollama"))
+    assert out["ok"] is False
+    assert "no longer a worker host" in out["error"]
+    assert "WORKER-CONTRACT.md" in out["error"]
+
+
+def test_an_ollama_tag_is_refused_as_a_gguf() -> None:
+    """`phi4-mini:latest` is a registry name; llama.cpp loads files."""
+    import asyncio
+
+    m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
+    out = asyncio.run(m.launch("phi4-mini:latest", None))
+    assert out["ok"] is False
+    assert "looks like an Ollama tag" in out["error"]
 
 
 def test_download_url_streams_gguf(tmp_path) -> None:  # noqa: ANN001
@@ -633,9 +673,13 @@ def test_delete_model_removes_link_not_target(tmp_path) -> None:  # noqa: ANN001
     asyncio.run(m.llamacpp.aclose())
 
 
-def test_connect_endpoint_applies_openai_patch() -> None:  # noqa: ANN001
-    """connecting an openai-compatible endpoint patches local→openai with the
-    given base URL and model; no network is touched."""
+def test_connect_endpoint_applies_a_completion_host_patch() -> None:  # noqa: ANN001
+    """Connecting an endpoint wires a *completion* host with that base URL.
+
+    It used to wire `provider: "openai"` — a chat endpoint — so pointing the
+    worker at your own llama.cpp / vLLM / TGI box could never relay a tool call.
+    No network is touched.
+    """
     import asyncio
 
     applied: list[dict] = []
@@ -661,7 +705,7 @@ def test_connect_endpoint_applies_openai_patch() -> None:  # noqa: ANN001
     assert out["ok"] is True and out["runner"] == "openai-endpoint"
     assert out["worker"] == "gpt-4o-mini"
     patch = applied[0]["local"]
-    assert patch["provider"] == "openai"
+    assert patch["provider"] == "completions"
     assert patch["baseUrl"] == "https://api.example.com/v1"
     assert patch["modelPath"] == "gpt-4o-mini"
     assert patch["apiKey"] == "sk-x"

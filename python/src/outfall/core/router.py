@@ -53,7 +53,6 @@ from outfall.privacy.vault import PlaceholderVault, RehydratingTap
 from outfall.protocol import create_event
 from outfall.providers.local.base import GenerateOptions, ILocalProvider, LoadOptions, ModelStats
 from outfall.providers.local.completion_host import CompletionHostProvider
-from outfall.providers.local.ollama import OllamaProvider
 from outfall.providers.local.remote_worker import RemoteWorkerProvider
 from outfall.providers.registry import RemoteProviderRegistry
 from outfall.providers.remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
@@ -534,10 +533,15 @@ class Outfall:
                 worker = RemoteWorkerProvider(remote, ls.model_path)
                 await worker.load(ls.model_path)
                 return worker
-            ollama = OllamaProvider()
-            opts = LoadOptions(n_ctx=ls.n_ctx, base_url=ls.base_url)
-            await ollama.load(ls.model_path, opts)
-            return ollama
+            # No silent default. This used to fall through to Ollama, which
+            # meant an unrecognised provider quietly became a templating host —
+            # the one thing the worker contract cannot survive. One runner:
+            # llama.cpp behind "completions" (docs/ROADMAP.md §0.1).
+            raise RuntimeError(
+                f"unknown local.provider {ls.provider!r} — the worker host is "
+                '"completions" (a llama.cpp server), or "openai" for a hosted '
+                "chat model as the worker (which cannot relay tool calls)"
+            )
         except Exception as err:
             print(
                 f"[outfall] local model not loaded ({ls.provider} / {ls.model_path}): {err} — "

@@ -1,0 +1,210 @@
+# Outfall — the roadmap
+
+**2026-10-22.** This page is the plan: the two decisions that constrain everything
+below, the phases in order, and what each phase is allowed to assume. It is forward
+looking. [`STATUS.md`](STATUS.md) is the present state and wins on any question of
+what works *today*; [`HANDOFF.md`](HANDOFF.md) is the history and wins on why a past
+decision was made.
+
+---
+
+## 0. The two decisions
+
+### 0.1 One runner: llama.cpp
+
+**The worker is served by `llama-server` and nothing else.** The Ollama worker
+provider is removed from the product.
+
+The reason is not performance, it is control. The worker's job is to make the right
+move around tools, and [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 measured that any
+host which templates destroys that turn: Ollama `/api/chat` and llama.cpp
+`/v1/chat/completions` both wrap the tools block in OpenAI's
+`{"type":"function","function":{…}}` shape, the model mimics the wrapper back as prose,
+and both runtimes hide generated special tokens so a runtime-side parser has nothing
+to read. The host must therefore be a bare completion engine — `local.provider:
+"completions"`, outfall renders with `render_worker_prompt()` and parses with
+`parse_worker_reply()`.
+
+Both llama.cpp and Ollama can be bare completion engines (`/completions` and
+`/api/generate {raw: true}` respectively). llama.cpp wins on everything above that
+floor:
+
+| | llama.cpp | Ollama raw |
+|---|---|---|
+| exact prompt bytes + stop sequence | yes | yes |
+| **GBNF grammar** | **yes** | **no** — `format` takes a JSON schema, and it is not established that it combines with `raw` |
+| rope control (`--rope-scaling`, `--rope-freq-*`) | yes | no — `num_ctx` only |
+| pinned build | yes; b11724 is already pinned | Ollama's choice, bumped on their schedule |
+| batching, slots, `/props`, `/slots`, partial offload | yes | hidden behind env vars |
+
+Two of those are decisive. **GBNF** can constrain generation to the tool-call shape,
+which makes the measured failure mode structurally impossible (see §3). And the
+**pinned build** is the only reason the `nCtx` cliff measurement is trustworthy at
+all — on Ollama the llama.cpp underneath moves when they ship, so the release bar
+would rest on an un-pinnable dependency.
+
+Reach costs nothing: Ollama *is* a wrapper around llama.cpp, so anything Ollama runs
+natively, llama.cpp runs natively by construction. `brew install llama.cpp` and
+`winget install llama.cpp` both exist.
+
+**The accepted cost.** We now own the binary matrix (OS × accelerator × SIMD) and we
+give up Ollama's zero-config accelerator detection and its installed base. §2 is how
+that is paid for; the smoke-test gate is what makes it survivable.
+
+**What is *not* removed.** The codespace runner and the unsloth converter are not
+worker hosts — one is the measurement rig, the other is the GGUF export path for
+training. They move behind `[dev]` / `[training]` extras, out of the shipped surface.
+
+### 0.2 One command, three artifacts
+
+The product ships as **one command** backed by three independently versioned things:
+
+| artifact | where | why separate |
+|---|---|---|
+| the app (pure Python) | PyPI wheel, ~1 MB | small, frequent releases |
+| `llama-server` | fetched at first run, digest-pinned | the accelerator choice must be made on the *user's* machine, not at build time |
+| the GGUF worker | fetched at first run, digest-pinned | 2.4 GB |
+
+This is not a preference. PyPI's defaults are **100 MB per file and 10 GB per
+project**, and increase requests take weeks to months, so a 2.4 GB GGUF is
+categorically out. The split also buys a thing we want anyway: ship a model update
+without an app release, and the reverse.
+
+**The distribution channel is `uv`.** Not for speed — because `uv tool install
+outfall` is the only mechanism that also solves the *Python prerequisite*, since uv
+provisions its own CPython. Two documented entry points: `uvx outfall` to try,
+`uv tool install outfall` to keep. `outfall init` performs the first-run bootstrap, so
+the user sees one command and never sees the seam.
+
+---
+
+## Phase 0 — Collapse to one runner
+
+Small, and it unblocks every measurement below.
+
+- `_launch_llamacpp` sets `provider: "completions"`. It set `"openai"`, which is the
+  templating path — and under §0.1 this is now *the* default launch path, so the bug
+  is no longer cosmetic.
+- `connect_endpoint` sets `"completions"` too, so pointing the worker at a remote
+  llama.cpp / vLLM / TGI box actually reaches a completion host.
+- `outfall.config.example.json` stops shipping `provider: "ollama"`,
+  `qwen2.5:3b`, `nCtx: 8192` — a templating host at the measured cliff value.
+- The Ollama worker provider is deleted.
+- **A host-conformance suite is added.** Render the fixture, assert a structured call
+  comes back, assert the stop sequence is honoured, assert the context read-back is
+  what was asked for, assert nothing templated.
+
+That last item is the load-bearing one. Nothing in the suite currently asserts that a
+launch path yields a non-templating host, which is precisely why two launch paths did
+not and every test still passed.
+
+**Done when:** the conformance suite passes against a local `llama-server`, and the
+only `local.provider` a launch path can produce is `"completions"`.
+
+## Phase 1 — Own the runtime
+
+The price of one runner, paid deliberately.
+
+Probe OS + accelerator → select the pinned release variant → fetch → verify digest →
+**smoke-test before adopting** (`--version`, then a one-token completion) → adopt.
+Prefer a binary already on PATH, from brew, or from winget, so users who manage their
+own runtime are left alone.
+
+- **Vulkan is the single universal GPU backend**, rather than maintaining CUDA + ROCm
+  + Intel separately. CPU tiers by SIMD level behind it.
+- **The smoke test is not optional.** An AVX2 binary on an AVX-only CPU dies with
+  SIGILL, and a runner that adopts a binary it never executed ships that crash to a
+  user. Verify, then adopt.
+- Most of this exists already: the codespace bootstrap does pinned-release fetch,
+  `/props` read-back and idempotent restart-on-mismatch. This is a port from "remote
+  over ssh" to "local subprocess", not a new feature.
+
+**Done when:** `outfall init` on a clean machine with no llama.cpp and no model
+produces a working worker, and a deliberately wrong binary is rejected rather than
+adopted.
+
+## Phase 2 — Make the worker correct
+
+**This is the product.** The worker handles the ordinary work and the tool calls
+itself, delegates hard reasoning, or asks for guidance. Two of those three are solid;
+the tool half is at 37.5 % `six_tool_call%` against a bar of 80.
+
+**Start with GBNF, not the fine-tune.** The measured failure is a *shape* failure —
+six of eleven call rows were a correct call followed by a fabricated tool result,
+which the parser refuses because the call was not the whole reply. A grammar admitting
+exactly `<|tool_call|>[{…}]<|/tool_call|><|end|>` makes that impossible by
+construction, costs no GPU hours, and is available to us *because* §0.1 dropped
+Ollama. Measure the same 30 rows with it before spending another Kaggle hour.
+
+Whatever gap remains is the fine-tune's real job: the right tool, the right arguments,
+and the identity and privacy kinds. The dataset, trainer, export and hermetic Kaggle
+kernel already exist (`STATUS.md` §4).
+
+Also: pin `nCtx` to 4096 explicitly, and treat the rope cliff as a flag
+(`--rope-scaling`) rather than a wall, now that we control the server.
+
+**Done when:** `six_tool_call%` > 80 on the 30 rows with `tool_result%`,
+`no_tool_needed%` and `tool_absent%` unregressed — the fine-tune must not buy calls
+with prose.
+
+## Phase 3 — One-command ship
+
+- `pyproject.toml` + a committed `uv.lock`; `uv build`; publish to PyPI.
+- `outfall init` — probe, fetch runtime, fetch weights, verify, smoke-test, write config.
+- **A Homebrew tap**, next and cheap: `depends_on "llama.cpp"` hands us the
+  runtime-acquisition problem already solved on macOS and Linux, and our own tap means
+  no review queue.
+- **A winget manifest** after that: Windows has no brew, and Windows users are the
+  least likely to already have uv. The same dependency trick works.
+- **Signed native installers only once there are non-developer users.** Built from the
+  same wheel in CI. PyInstaller is the pragmatic pick (no C toolchain, builds in under
+  a minute); Nuitka compiles to machine code but needs MSVC/GCC/Clang and minutes per
+  build. Either way, budget real time for macOS notarization and Windows code signing
+  — unsigned binaries get quarantined and AV-flagged, and that becomes the support
+  load.
+
+**Not the primary path:** Docker. No Metal passthrough on macOS, CUDA-via-WSL2 on
+Windows. `docker-compose.yml` stays for the server tier.
+
+**Avoid:** bundling weights in the wheel, vendoring llama.cpp source, and PyOxidizer
+(the author has stepped back from it).
+
+## Phase 4 — Delegation and guide quality
+
+[`HANDOFF.md`](HANDOFF.md) step 2 is still open: **make the brief self-sufficient.**
+Forwarding only the worker's brief means a worker that writes "summarise the document
+I gave you" sends an unusable request. It needs a worker-prompt change validated
+against a real model on *meaning*, not shape — a single-token prompt edit once made a
+model answer `NO` to everything (`HANDOFF.md` §4), so this cannot be eyeballed. It was
+blocked on not having reliable local inference; Phases 1–2 unblock it.
+
+Mode 1's auto-ask also lands here or with M12 — it needs a turn boundary.
+
+## Phase 5 — Deferred: aligning the worker to the user
+
+Feeding the user's own data to the local model, to optimise context and bring the
+worker closer to how that user actually works. **Not being built now.** One constraint
+is written down here so the phases above do not foreclose it:
+
+**Ingestion stays worker-side, always.** The moment user data can reach a frontier
+model, the product's premise is inverted. The existing invariant — the worker authors
+everything that leaves, and the gate is deterministic — already covers this, *provided*
+two things stay true, and both are decisions in Phases 1–3:
+
+1. the runtime never owns prompt assembly (already true: render/parse is ours, and
+   §0.1 is what keeps it that way);
+2. the context budget stays explicit and ours.
+
+`core/knowledge.py` is the natural substrate when this phase opens.
+
+---
+
+## Phase order, and why
+
+Phase 0 is first because nothing below it can be measured honestly until the launch
+paths produce a contract-correct host. Phase 1 is second because Phase 2's number is
+only meaningful against a pinned runtime. Phase 2 is third because it is the product,
+and because GBNF may move the bar for free. Phase 3 can run in parallel with Phase 2
+— they touch different files. Phase 4 depends on Phase 2's worker being reliable
+enough to validate a prompt change against. Phase 5 is deferred, and its only claim on
+the present is the constraint above.

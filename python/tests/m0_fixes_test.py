@@ -1,88 +1,19 @@
-"""Regression tests for the still-relevant M0 fixes (num_ctx, hardware advisory,
+"""Regression tests for the still-relevant M0 fixes (hardware advisory,
 delegate parsing, hermetic init).
 
 The tool-protocol sections that used to live here were removed with the
 hand-rolled harness: the router no longer parses `TOOL ...` lines out of model
 text. `tests/router_tools_test.py` pins that model text can no longer execute
 anything.
+
+The `num_ctx` section went the same way with the Ollama worker provider: the
+worker's context is set when `llama-server` starts (`--ctx-size`), not per
+request, so `runners_test.py` is where that assertion lives now.
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
-
-import httpx
-
 from outfall.core.runners.hardware import HardwareProbe, advise, estimate_cpu_tps
-from outfall.providers.local.base import GenerateOptions
-from outfall.providers.local.ollama import OllamaProvider
-
-# ---------------------------------------------------------------------------
-# 5. num_ctx reaches the ollama runtime
-# ---------------------------------------------------------------------------
-
-
-def _mock_ollama(captured: dict, n_ctx: int = 8192) -> OllamaProvider:
-    """Provider wired to a mock transport, without touching the network in load()."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured.update(json.loads(request.content))
-        return httpx.Response(
-            200,
-            json={
-                "message": {"role": "assistant", "content": "ok"},
-                "eval_count": 1,
-                "prompt_eval_count": 1,
-            },
-        )
-
-    provider = OllamaProvider()
-    provider.model_id = "qwen2.5:3b"
-    provider._loaded = True
-    provider._context_max = n_ctx
-    provider._client = httpx.AsyncClient(
-        base_url="http://mock", transport=httpx.MockTransport(handler)
-    )
-    return provider
-
-
-def test_ollama_request_includes_num_ctx():
-    captured: dict = {}
-
-    async def run() -> None:
-        provider = _mock_ollama(captured, n_ctx=8192)
-        await provider.generate([{"role": "user", "content": "hi"}], GenerateOptions(max_tokens=32))
-        await provider.aclose()
-
-    asyncio.run(run())
-    assert captured["options"]["num_ctx"] == 8192
-
-
-def test_ollama_drops_empty_stop_sequences():
-    captured: dict = {}
-
-    async def run() -> None:
-        provider = _mock_ollama(captured)
-        await provider.generate([{"role": "user", "content": "hi"}], GenerateOptions(stop=[""]))
-        await provider.aclose()
-
-    asyncio.run(run())
-    assert "stop" not in captured["options"]
-
-
-def test_ollama_keeps_real_stop_sequences():
-    captured: dict = {}
-    marker = chr(60) + "|im_end|" + chr(62)
-
-    async def run() -> None:
-        provider = _mock_ollama(captured)
-        await provider.generate([{"role": "user", "content": "hi"}], GenerateOptions(stop=[marker]))
-        await provider.aclose()
-
-    asyncio.run(run())
-    assert captured["options"]["stop"] == [marker]
-
 
 # ---------------------------------------------------------------------------
 # 6. hardware viability advisory
@@ -218,7 +149,7 @@ def test_ordinary_answer_is_not_a_delegate_signal():
 
 
 # ---------------------------------------------------------------------------
-# 8. the suite must not depend on a live Ollama
+# 8. the suite must not depend on a live worker host
 # ---------------------------------------------------------------------------
 
 
@@ -226,7 +157,14 @@ def _cfg(tmp_path, local: dict | None = None) -> str:
     import json
 
     payload = {
-        "local": local if local is not None else {"provider": "ollama", "modelPath": "qwen2.5:3b"},
+        "local": local
+        if local is not None
+        else {
+            "provider": "completions",
+            "modelPath": "worker",
+            "baseUrl": "http://127.0.0.1:8080/v1",
+            "nCtx": 4096,
+        },
         "providers": [],
         "delegation": {
             "targets": [],

@@ -1,15 +1,26 @@
 # Local Model Command Center — model runners
 
 The dashboard is a control plane for the machine's local models, not a status
-page. Three runners converge on the same thing — a local OpenAI-compatible
-endpoint — so the router's worker stack, ASK/privacy/delegation pipeline never
-changes: the panel just points `config.local` at whichever runner is live.
+page.
+
+> **One runner.** The worker is served by **llama.cpp only**, as a bare
+> completion engine (`local.provider: "completions"`) — see
+> [`ROADMAP.md`](ROADMAP.md) §0.1 for why, and
+> [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 for the measurement. Every
+> launch path writes that provider and nothing else, which
+> `tests/worker_host_conformance_test.py` enforces by scanning the source. The
+> Ollama rows below describe a daemon/pull surface that is no longer a worker
+> host.
+
+The runners still converge on the same thing — a local OpenAI-compatible
+endpoint — so the router's worker stack and the ASK/privacy/delegation pipeline
+never change: the panel just points `config.local` at the live server.
 
 ## Runners
 
 | runner     | role                   | detection                                                | managed process            |
 |------------|------------------------|----------------------------------------------------------|----------------------------|
-| `ollama`   | daemon + library       | HTTP probe `GET /api/version` · `ollama` binary          | `ollama serve` (one click) |
+| `ollama`   | ~~worker host~~ — **retired** (`docs/ROADMAP.md` §0.1); the daemon/pull surface is still here but cannot serve the worker | HTTP probe `GET /api/version` · `ollama` binary | `ollama serve` (one click) |
 | `llama.cpp`| GGUF server            | `llama-server` binary (PATH or env) · models dir scan    | `llama-server` subprocess  |
 | `unsloth`  | GGUF builder (not a server) | `import unsloth` probe via `python3` (env override)  | conversion subprocess      |
 | `codespace`| the same llama.cpp, hosted elsewhere | authenticated `gh` CLI (`gh auth status`) | codespace + `gh cs ports forward` |
