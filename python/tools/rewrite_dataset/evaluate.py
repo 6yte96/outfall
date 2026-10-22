@@ -36,6 +36,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from outfall.contracts.tool_grammar import tool_call_grammar
+
 from .tool_seeds import TOOL_KINDS
 
 DEFAULT_DATASET = Path(__file__).resolve().parent.parent / "data" / "worker_identity.jsonl"
@@ -330,6 +332,7 @@ def run_completions(
     limit: int | None = None,
     temperature: float = 0.1,
     kinds: set[str] | None = None,
+    grammar: bool = False,
 ) -> list[RowResult]:
     """Score rows against a raw completions host — the worker's real runtime.
 
@@ -342,6 +345,7 @@ def run_completions(
 
     rows = _select_rows(dataset, kinds, limit, rendered=True)
     results: list[RowResult] = []
+    constrained = 0
     with httpx.Client(timeout=600) as client:
         for row in rows:
             body = {
@@ -352,12 +356,30 @@ def run_completions(
                 "stop": ["<|end|>"],
                 "cache_prompt": True,
             }
+            # The release bar is measured on both arms. The grammar makes a
+            # malformed call unsamplable (docs/ROADMAP.md §2), so the
+            # comparison answers how much of the gap was shape and how much is
+            # the model not knowing which tool to pick — which is what decides
+            # how much the fine-tune still has to do.
+            if grammar:
+                constraint = tool_call_grammar(row.get("tools"))
+                if constraint is not None:
+                    body["grammar"] = constraint
+                    constrained += 1
             t0 = time.perf_counter()
             resp = client.post(f"{base_url.rstrip('/')}/completions", json=body)
             resp.raise_for_status()
             text = resp.json()["choices"][0].get("text", "")
             results.append(score_row(row, _extract(text)))
             print(f"  [{len(results)}/{len(rows)}] {row['seed_key']:<26} {time.perf_counter() - t0:5.1f}s", flush=True)
+    if grammar:
+        # A `--grammar` run that constrained nothing looks exactly like a
+        # successful one in the report. Rows offering no tools legitimately get
+        # no grammar, so the count is printed rather than asserted — but it is
+        # printed, because an unnoticed no-op is how a measurement lies.
+        print(f"\n  grammar applied to {constrained}/{len(rows)} rows (rows offering no tools get none)")
+        if constrained == 0:
+            print("  WARNING: --grammar was given but no row offered tools — this arm equals the baseline")
     return results
 
 
@@ -411,6 +433,12 @@ def main() -> None:
         "raw completions host — the last two score the rendered tool rows",
     )
     ap.add_argument("--base-url", default="http://localhost:11434")
+    ap.add_argument(
+        "--grammar",
+        action="store_true",
+        help="constrain sampling with the GBNF grammar (completions provider only). "
+        "Run with and without to separate shape failures from choice failures.",
+    )
     ap.add_argument("--limit", type=int)
     ap.add_argument(
         "--kinds",
@@ -427,9 +455,14 @@ def main() -> None:
         print("\nPass --model <name> to score a live model.")
         return
 
-    print(f"Evaluating {args.model} via {args.base_url} ({args.provider})\n")
+    if args.grammar and args.provider != "completions":
+        ap.error("--grammar only applies to --provider completions (the worker's real runtime)")
+    arm = " + grammar" if args.grammar else ""
+    print(f"Evaluating {args.model} via {args.base_url} ({args.provider}{arm})\n")
     if args.provider == "completions":
-        results = run_completions(args.dataset, args.model, args.base_url, args.limit, kinds=kinds)
+        results = run_completions(
+            args.dataset, args.model, args.base_url, args.limit, kinds=kinds, grammar=args.grammar
+        )
     elif args.provider == "ollama-raw":
         results = run_ollama_raw(args.dataset, args.model, args.base_url, args.limit, kinds=kinds)
     else:

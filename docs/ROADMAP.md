@@ -144,35 +144,81 @@ asset listed and loudly skipped for one that is not, because a fabricated
 digest is worse than an absent one. `acquire` records the digest of whatever it
 fetched, so a deployment that pins a build can promote those values.
 
-## Phase 2 — Make the worker correct
+## Phase 2 — Make the worker correct 🔶
+
+**In progress. The grammar is built; the measurement is not taken.**
 
 **This is the product.** The worker handles the ordinary work and the tool calls
-itself, delegates hard reasoning, or asks for guidance. Two of those three are solid;
-the tool half is at 37.5 % `six_tool_call%` against a bar of 80.
+itself, delegates hard reasoning, or asks for guidance. Two of those three are
+solid; the tool half is at 37.5 % `six_tool_call%` against a bar of 80.
 
-**Start with GBNF, not the fine-tune.** The measured failure is a *shape* failure —
-six of eleven call rows were a correct call followed by a fabricated tool result,
-which the parser refuses because the call was not the whole reply. A grammar admitting
-exactly `<|tool_call|>[{…}]<|/tool_call|><|end|>` makes that impossible by
-construction, costs no GPU hours, and is available to us *because* §0.1 dropped
-Ollama. Measure the same 30 rows with it before spending another Kaggle hour.
+**Start with GBNF, not the fine-tune.** The measured failure is a *shape*
+failure — six of eleven call rows were a correct call followed by a fabricated
+tool result, which the parser refuses because the call was not the whole reply.
+A grammar makes that impossible by construction, costs no GPU hours, and is
+available to us *because* §0.1 dropped Ollama.
 
-Whatever gap remains is the fine-tune's real job: the right tool, the right arguments,
-and the identity and privacy kinds. The dataset, trainer, export and hermetic Kaggle
-kernel already exist (`STATUS.md` §4).
+### What is built
 
-Also: pin `nCtx` to 4096 explicitly, and treat the rope cliff as a flag
-(`--rope-scaling`) rather than a wall, now that we control the server.
+`contracts/tool_grammar.py` + `local.grammar` (on by default) +
+`evaluate.py --grammar`. A tools turn carries a GBNF grammar that makes three
+measured failures unsamplable rather than rejected afterwards: a call cannot be
+followed by a fabricated result, cannot name a tool nobody offered, and cannot
+invent an argument key. Prose stays reachable, so whether to call at all is
+still the model's decision — a grammar that forced a call would buy
+`six_tool_call%` by destroying the other rates, which the bar below exists to
+prevent. [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 has the table and the two
+stated costs.
+
+**One correction worth recording.** The first version of this grammar required
+the tagged `<|tool_call|>…<|/tool_call|>` form — and an earlier draft of this
+page said so. That was wrong twice over: the dataset's `tool_call` target is a
+**bare JSON array** (`tools/rewrite_dataset/build.py`), and both runtimes hide
+generated special tokens from returned text, so the parser sees the bare array
+whether or not the model emitted the tags. A grammar demanding tags would have
+fought the weights *and* depended on detokenisation. It now constrains the shape
+the dataset trains, which is the same `train == inference` property the
+rendering decision exists for.
+
+### What is *not* established
+
+The grammar is checked against `parse_worker_reply` by a small GBNF recognizer
+(`tests/gbnf.py`), so the two agree by test and each failure above is shown
+unreachable. **llama.cpp is not in the suite**, so nothing here shows that
+llama.cpp reads the grammar the same way that recognizer does. Until a run on
+real hardware, the grammar is a mechanism with an argument behind it, not a
+measured improvement, and the number in [`STATUS.md`](STATUS.md) §3 is still
+37.5.
+
+### The run that settles it
+
+```bash
+cd python
+# baseline arm, then the constrained arm — same rows, same host
+uv run python -m tools.rewrite_dataset.evaluate --model worker \
+    --provider completions --base-url http://127.0.0.1:8899/v1
+uv run python -m tools.rewrite_dataset.evaluate --model worker \
+    --provider completions --base-url http://127.0.0.1:8899/v1 --grammar
+```
+
+The gap between those arms is the part of the shortfall that was shape; what
+remains is what the fine-tune actually has to teach. Run it before spending
+another GPU hour. The run prints how many rows the grammar applied to, because
+an arm that constrained nothing reads exactly like a successful one.
+
+### Then the fine-tune
+
+Whatever gap remains is its real job: the right tool, the right arguments, and
+the identity and privacy kinds. The dataset, trainer, export and hermetic Kaggle
+kernel already exist ([`STATUS.md`](STATUS.md) §4).
+
+Also: `nCtx` is pinned to 4096 in the config defaults and in `outfall init`, and
+the rope cliff is a flag (`--rope-scaling`) rather than a wall now that we
+control the server.
 
 **Done when:** `six_tool_call%` > 80 on the 30 rows with `tool_result%`,
-`no_tool_needed%` and `tool_absent%` unregressed — the fine-tune must not buy calls
-with prose.
-
-## Phase 2 — the next phase
-
-**This is where the work goes next.** See §Phase 2 above for the GBNF-first
-order; the runtime it will be measured on is now pinned, acquired and proved,
-which is what Phase 1 was for.
+`no_tool_needed%` and `tool_absent%` unregressed — the fine-tune must not buy
+calls with prose.
 
 ## Phase 3 — One-command ship
 

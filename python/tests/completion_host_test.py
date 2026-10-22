@@ -12,10 +12,13 @@ import httpx
 import pytest
 import respx
 
+from outfall.contracts.tool_grammar import tool_call_grammar
 from outfall.contracts.types import LocalModelConfig
 from outfall.contracts.worker_protocol import render_worker_prompt
 from outfall.providers.local.base import GenerateOptions, LoadOptions
 from outfall.providers.local.completion_host import CompletionHostProvider
+
+from .gbnf import parse_grammar
 
 BASE = "http://worker.test/v1"
 TOOLS = [
@@ -81,6 +84,105 @@ async def test_host_sends_the_protocol_bytes() -> None:
     assert sent["prompt"] == render_worker_prompt(MESSAGES, TOOLS)
     assert "<|tool|>[{" in sent["prompt"]
     assert sent["stop"] == ["<|end|>"]
+
+
+@respx.mock
+async def test_a_tools_turn_carries_a_grammar_the_parser_agrees_with() -> None:
+    """Phase 2: a malformed call is unsamplable, not merely rejected after.
+
+    llama.cpp constrains sampling to this grammar, so the measured shape
+    failure — a correct call followed by a fabricated tool result — cannot be
+    produced at all (docs/ROADMAP.md §2).
+    """
+    route = respx.post(f"{BASE}/completions").mock(
+        return_value=httpx.Response(200, json=_completion(CALL_TEXT))
+    )
+    provider = await _provider()
+    try:
+        await provider.generate(MESSAGES, GenerateOptions(tools=TOOLS))
+    finally:
+        await provider.unload()
+
+    sent = json.loads(route.calls[0].request.content)
+    assert sent["grammar"] == tool_call_grammar(TOOLS)
+    # The grammar describes the tools this very request offered; a stale or
+    # pooled grammar would constrain the model to the wrong tool set.
+    grammar = parse_grammar(sent["grammar"])
+    # CALL_TEXT is the bare JSON array — the shape the dataset trains and the
+    # shape the parser sees even when a model emits the special tokens.
+    assert grammar.accepts(CALL_TEXT) is True
+    assert grammar.accepts(CALL_TEXT + "\nResult: ok") is False
+
+
+@respx.mock
+async def test_a_text_turn_carries_no_grammar() -> None:
+    """No tools, nothing to shape. A grammar here would only be a new way to fail."""
+    route = respx.post(f"{BASE}/completions").mock(
+        return_value=httpx.Response(200, json=_completion("Paris"))
+    )
+    provider = await _provider()
+    try:
+        await provider.generate(MESSAGES, GenerateOptions())
+    finally:
+        await provider.unload()
+
+    assert "grammar" not in json.loads(route.calls[0].request.content)
+
+
+@respx.mock
+async def test_the_grammar_can_be_switched_off_without_a_code_change() -> None:
+    """Two real reasons: the release bar is measured both ways, and a host that
+    rejects an unknown `grammar` field has to stay usable."""
+    route = respx.post(f"{BASE}/completions").mock(
+        return_value=httpx.Response(200, json=_completion(CALL_TEXT))
+    )
+    provider = CompletionHostProvider(BASE, "phi4-mini", grammar=False)
+    await provider.load("phi4-mini", LoadOptions(n_ctx=4096))
+    try:
+        result = await provider.generate(MESSAGES, GenerateOptions(tools=TOOLS))
+    finally:
+        await provider.unload()
+
+    assert "grammar" not in json.loads(route.calls[0].request.content)
+    # The parser is still the authority, so the call is relayed either way.
+    assert result.tool_calls
+
+
+def test_the_config_flag_reaches_the_host() -> None:
+    """`local.grammar: false` must actually turn it off at the provider."""
+    import asyncio
+
+    from outfall.contracts.types import LocalModelConfig
+    from outfall.core.router import Outfall
+
+    async def build(grammar: bool) -> CompletionHostProvider:
+        cfg = LocalModelConfig(
+            provider="completions",
+            modelPath="worker.gguf",
+            nCtx=4096,
+            baseUrl=BASE,
+            grammar=grammar,
+        )
+        host = await Outfall._build_local(cfg)
+        assert isinstance(host, CompletionHostProvider)
+        return host
+
+    async def check() -> None:
+        on = await build(True)
+        off = await build(False)
+        try:
+            assert on.grammar is True
+            assert off.grammar is False
+        finally:
+            # Each build opens an httpx client; leaving them open warns and
+            # leaks sockets into whatever test runs next.
+            await on.unload()
+            await off.unload()
+
+    asyncio.run(check())
+    assert LocalModelConfig(
+        provider="completions", modelPath="w.gguf", nCtx=4096, baseUrl=BASE
+    ).grammar is True
 
 
 @respx.mock

@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from outfall.contracts.tool_grammar import tool_call_grammar
 from outfall.contracts.worker_protocol import (
     history_tool_names,
     parse_worker_reply,
@@ -45,8 +46,14 @@ class CompletionHostProvider(ILocalProvider):
         model_id: str = "worker",
         timeout_sec: float | None = None,
         api_key: str | None = None,
+        grammar: bool = True,
     ) -> None:
         self.model_id = model_id
+        #: Send a GBNF grammar with a tools turn, so a malformed call cannot be
+        #: sampled at all (docs/ROADMAP.md §2). Off is the baseline arm: the
+        #: release bar is measured both ways, and a host that rejects an unknown
+        #: `grammar` field needs a way out that is not a code change.
+        self.grammar = grammar
         self._base_url = base_url.rstrip("/")
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         # Same trap as the remote providers: httpx's 5s default would kill a
@@ -95,6 +102,14 @@ class CompletionHostProvider(ILocalProvider):
             "stop": STOP_SEQUENCES,
             "cache_prompt": True,
         }
+        # llama.cpp constrains sampling to this grammar, which makes the
+        # measured shape failures unsamplable rather than merely rejected
+        # afterwards: a call cannot carry a fabricated result, name a tool
+        # nobody offered, or invent an argument key. Prose stays reachable, so
+        # whether to call at all remains the model's decision.
+        grammar = tool_call_grammar(opts.tools) if self.grammar else None
+        if grammar is not None:
+            body["grammar"] = grammar
         # A call is the *whole* reply, so a streamed prefix could be call text:
         # the caller would receive the JSON as content and then again as a call.
         # With tools offered the reply is classified before anything is handed

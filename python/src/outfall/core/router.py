@@ -517,7 +517,10 @@ class Outfall:
                 # prompt (contracts/worker_protocol.py) and parses the reply, so
                 # the model sees exactly the bytes it was trained on.
                 host = CompletionHostProvider(
-                    ls.base_url or "", ls.model_path, api_key=ls.api_key or None
+                    ls.base_url or "",
+                    ls.model_path,
+                    api_key=ls.api_key or None,
+                    grammar=ls.grammar,
                 )
                 await host.load(ls.model_path, LoadOptions(n_ctx=ls.n_ctx))
                 return host

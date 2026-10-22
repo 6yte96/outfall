@@ -169,6 +169,45 @@ When tools are offered the provider **does not stream** the reply: a call is the
 whole answer, so a streamed prefix could be call text, and the harness would then
 receive the JSON as content *and* as a call. Text turns stream normally.
 
+### The grammar — a malformed call becomes unsamplable
+
+A tools turn also carries a **GBNF grammar** (`contracts/tool_grammar.py`,
+`local.grammar`, on by default). llama.cpp constrains sampling to it, so three
+of the measured failures stop being possible rather than being rejected after
+the fact:
+
+| constraint | the failure it removes |
+|---|---|
+| the call is **terminal** — nothing may follow the closing bracket | a correct call followed by a fabricated tool result: **6 of 11** call rows in the baseline |
+| `name` is a literal alternation of the tools *this request* offered | a call for a tool nobody offered |
+| argument **keys** come from that tool's own schema, correlated with the name | invented argument names, which the parser cannot catch because it passes `arguments` through as text |
+
+What it constrains is the *shape* of a call, never whether this turn should be
+one. Prose stays reachable, because `no_tool_needed` and `tool_absent` are
+failures when they produce a call — a grammar that forced a call would buy
+`six_tool_call%` by destroying the other rates, which §5's bar exists to prevent.
+
+The constrained form is a **bare JSON array**, the shape `build.py` writes as
+every `tool_call` target. That is not a simplification: both runtimes hide
+generated special tokens from returned text, so the parser sees the bare array
+whether or not the model emitted `<|tool_call|>`. A grammar demanding the tagged
+form would fight the weights *and* depend on whether special tokens survive
+detokenisation. The grammar follows the dataset, so the constraint and the
+training describe the same move.
+
+Two stated costs: prose may not *begin* with `<`, `[` or `{` (anywhere after the
+first character is fine, and a reply may start with a code fence), and required
+arguments are not enforced — keys are constrained, presence is not, because
+requiring presence means enumerating key permutations.
+
+**What is verified, and what is not.** `tests/tool_grammar_test.py` checks the
+grammar against `parse_worker_reply` using a small GBNF recognizer
+(`tests/gbnf.py`), so the two agree by test rather than by inspection, and each
+failure above is shown unreachable. It does **not** show that llama.cpp reads
+the grammar the same way that recognizer does — that needs a run on real
+hardware, and until then the grammar is a mechanism with an argument, not a
+measured improvement.
+
 Proven live on 2026-10-19 through a 2-core GitHub codespace host (llama.cpp
 b11724, phi4-mini Q4_K_M, ~7s/turn): tools + a weather request → a structured
 `tool_calls` on the wire (`finish_reason: "tool_calls"`, empty content), the same
@@ -224,7 +263,11 @@ follow-up call for a *different* tool is still worth rows).
   there fails, and the answer has to carry what was asked for.
 
 It runs against the worker's real runtime (`--provider completions`, llama.cpp) or
-against local Ollama (`--provider ollama-raw`). Ollama's OpenAI-compatible
+against local Ollama (`--provider ollama-raw`). `--grammar` adds the constrained
+arm; running both is what separates a shape failure from the model not knowing
+which tool to pick, and therefore how much the fine-tune still has to do. The
+run prints how many rows the grammar actually applied to, because an arm that
+constrained nothing reads exactly like a successful one in the report. Ollama's OpenAI-compatible
 `/v1/completions` is **not** used: it runs the prompt through Ollama's own
 template and appends a synthesised tool result, so a run through it would be
 measuring something else.

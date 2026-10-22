@@ -184,6 +184,12 @@ class LocalModelConfig(BaseModel):
     n_gpu_layers: int = Field(default=-1, alias="nGpuLayers")
     base_url: str | None = Field(default=None, alias="baseUrl")
     api_key: str | None = Field(default=None, alias="apiKey")
+    #: Constrain a tools turn with a GBNF grammar so a malformed call cannot be
+    #: sampled (docs/ROADMAP.md §2). On by default. The off switch exists for
+    #: two real reasons: the release bar is measured both ways, and a completion
+    #: host that rejects an unknown `grammar` field must be usable without
+    #: editing the product.
+    grammar: bool = Field(default=True, alias="grammar")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
