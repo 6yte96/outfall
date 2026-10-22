@@ -13,6 +13,11 @@ from outfall.gateway.gateway import SCOPE_LLM, ApiKey, LlmGateway
 from .util import opt_num, opt_str
 
 
+def _is_address_in_use(message: str) -> bool:
+    low = message.lower()
+    return "address already in use" in low or "eaddrinuse" in low
+
+
 async def main(args: list[str], config_path: str | None = None) -> None:
     port = 8787
     host = "127.0.0.1"
@@ -85,7 +90,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         actual = await gateway.start()
     except Exception as err:
         msg = str(err)
-        if "address already in use" in msg or "EADDRINUSE" in msg:
+        if _is_address_in_use(msg):
             print(f"[outfall] port {port} is already in use — is another instance running?", file=sys.stderr)
             print(f"[outfall]   check: ss -ltnp | grep :{port}", file=sys.stderr)
             print(f"[outfall]   stop it, or serve on another port: --port {port + 1}", file=sys.stderr)

@@ -6,6 +6,7 @@ import json
 
 from outfall.cli.chat import describe
 from outfall.cli.kill import find_serve_pids
+from outfall.cli.serve import _is_address_in_use
 from outfall.cli.status import status_text
 from outfall.cli.validate import validate_issues
 from outfall.contracts import RouterEvent
@@ -20,6 +21,15 @@ def _cfg(tmp_path, **extra) -> str:
     with open(p, "w") as f:
         json.dump(cfg, f)
     return p
+
+
+def test_busy_port_detection_is_case_insensitive() -> None:
+    # OSError's strerror is capitalised ("Address already in use"); uvicorn's
+    # historical message was lowercase. Both must reach the friendly hint.
+    assert _is_address_in_use("gateway could not bind 127.0.0.1:8787: [Errno 98] Address already in use")
+    assert _is_address_in_use("bind failed: address already in use")
+    assert _is_address_in_use("EADDRINUSE")
+    assert not _is_address_in_use("permission denied")
 
 
 async def test_chat_describe_helpers() -> None:

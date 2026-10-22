@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import socket
 import time
 
 import httpx
+import pytest
 
 from outfall.core.router import Outfall, RouterDeps
 from outfall.gateway.gateway import LlmGateway
@@ -473,6 +476,27 @@ async def test_mutating_api_calls_must_be_json(tmp_path) -> None:
             assert same_origin.status_code == 200
     finally:
         await gw.close()
+
+
+async def test_start_fails_fast_when_the_port_is_taken(tmp_path) -> None:
+    """A busy port must be an error, not an infinite wait.
+
+    uvicorn reports the bind failure inside `server.serve()` and exits that
+    task. `start()` used to poll `server.started` forever, so `outfall serve`
+    hung with no message when another process owned the port.
+    """
+    router = await Outfall.init(str(tmp_path / "config.json"), RouterDeps(local=FakeLocal(["ok"]), remotes=[]))
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        port = sock.getsockname()[1]
+        gw = LlmGateway(router, port=port, auth_token="secret")
+        with pytest.raises(RuntimeError, match="could not bind"):
+            await asyncio.wait_for(gw.start(), timeout=5)
+    finally:
+        sock.close()
+        await router.stop()
 
 
 async def test_provider_and_delegation_changes_need_confirmation(tmp_path) -> None:

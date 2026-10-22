@@ -160,6 +160,7 @@ class LlmGateway:
         self.on_quit = on_quit
         self._server: uvicorn.Server | None = None
         self._serve_task: asyncio.Task | None = None
+        self._listen_socket: socket.socket | None = None
         # Host allow-list: loopback names plus this machine's own names. A
         # browser page on another origin cannot choose the Host header, so
         # rejecting anything else stops DNS rebinding from reaching the
@@ -195,10 +196,37 @@ class LlmGateway:
         p = self._bound_port()
         return f"http://{self.host}:{p}"
 
+    def _bind_listen_socket(self) -> socket.socket:
+        """Bind before uvicorn starts.
+
+        uvicorn calls `sys.exit()` when its bind fails, and asyncio re-raises
+        `SystemExit` from a task into the loop, so a `try/except` around
+        `server.serve()` cannot catch it. Binding here keeps a busy port a
+        normal exception and removes the race between a preflight check and
+        the server's own bind. `port=0` also resolves here, so the returned
+        socket is the source of truth for the bound port.
+        """
+        infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+        if not infos:
+            raise RuntimeError(f"gateway could not resolve {self.host}")
+        family, socktype, proto, _, address = infos[0]
+        sock = socket.socket(family, socktype, proto)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(address)
+            sock.listen(2048)
+            sock.setblocking(False)
+        except OSError as exc:
+            sock.close()
+            raise RuntimeError(f"gateway could not bind {self.host}:{self.port}: {exc}") from exc
+        return sock
+
     def _bound_port(self) -> int:
         if self._server and self._server.servers and self._server.servers[0].sockets:
             sock = self._server.servers[0].sockets[0]
             return int(sock.getsockname()[1])
+        if self._listen_socket is not None:
+            return int(self._listen_socket.getsockname()[1])
         return self.port
 
     def _host_allowed(self, header: str | None) -> bool:
@@ -655,6 +683,8 @@ class LlmGateway:
             return self._bound_port()
         if not self.api_keys and self.host not in _LOOPBACK_HOSTS:
             raise ValueError("auth_token is required when binding to a non-loopback address; pass --api-key")
+        listen_socket = self._bind_listen_socket()
+        self._listen_socket = listen_socket
         config = uvicorn.Config(
             self.app,
             host=self.host,
@@ -664,8 +694,20 @@ class LlmGateway:
         )
         server = uvicorn.Server(config)
         self._server = server
-        self._serve_task = asyncio.create_task(server.serve())
+        task = asyncio.create_task(server.serve(sockets=[listen_socket]))
+        self._serve_task = task
         while not server.started:
+            if task.done():
+                # uvicorn logs a bind failure and exits its task. Without this
+                # check the loop below waits forever and `outfall serve` hangs
+                # instead of telling the user the port is taken.
+                exc = None if task.cancelled() else task.exception()
+                self._server = None
+                self._serve_task = None
+                if self._listen_socket is not None:
+                    self._listen_socket.close()
+                    self._listen_socket = None
+                raise RuntimeError(f"gateway could not bind {self.host}:{self.port}") from exc
             await asyncio.sleep(0.01)
         return self._bound_port()
 
@@ -681,6 +723,9 @@ class LlmGateway:
                 task.cancel()
         self._server = None
         self._serve_task = None
+        if self._listen_socket is not None:
+            self._listen_socket.close()
+            self._listen_socket = None
         with contextlib.suppress(Exception):
             await self.runners.aclose()
 

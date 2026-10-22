@@ -26,7 +26,7 @@ State at review time: 522 tests passing, ruff and mypy clean, tree clean at `a38
 ## Resolution — 2026-10-21
 
 Every item is resolved except **7**, which is deliberately deferred, and **15**, which
-was a review rather than a fix. The suite is **554 passing**; ruff and `mypy --strict`
+was a review rather than a fix. The suite is **556 passing**; ruff and `mypy --strict`
 are clean. Each behavioural change has a Python test that pins it.
 
 | item | state | what landed |

@@ -269,7 +269,7 @@ directly to the raw response, so live output is untouched by framework overhead.
 
 ```bash
 # from the repository root
-uv run --project python outfall serve --config outfall.config.json \\
+uv run --project python outfall serve --config outfall.config.json \
   --port 8787 --api-key sk-local                     # http://127.0.0.1:8787
 ```
 
@@ -331,9 +331,31 @@ leaks to the client).
 # from the repository root
 uv run --project python outfall chat --config outfall.config.json "write a haiku about routers"
 uv run --project python outfall chat --config outfall.config.json "build me a full blog platform"
-uv run --project python outfall serve --config outfall.config.json \\
+uv run --project python outfall serve --config outfall.config.json \
   --port 8787 --api-key sk-local   # then point OpenAI/Anthropic clients at it
 ```
+
+### Offline scripted demo
+
+For a fast demo with no provider key and no model download, run the scripted
+harness. The worker and frontier replies are canned; the gateway, routing,
+privacy gate, vault, audit log and dashboard are the real implementation.
+
+```bash
+cd python
+uv run python tools/demo_offline.py
+```
+
+Open the dashboard URL it prints and ask something containing a path or email:
+
+```text
+Refactor /home/you/project/auth.py and email alice@corp.com
+```
+
+The terminal prints the brief the frontier model actually received (`[file]`,
+`[email]`), while the answer you see has the original values restored locally.
+The demo writes its config and audit log under `/tmp/outfall-demo-*` and never
+touches your real config.
 
 ## CLI
 

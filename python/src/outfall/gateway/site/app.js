@@ -2309,6 +2309,10 @@ function renderAll() {
   if (!state.snap) return;
   renderHeader();
   renderOverview();
+  // `/api/status` and `/api/runners` load in parallel. If status wins the
+  // race, its KPIs see an empty snapshot and say "no worker"; re-render them
+  // once the snapshot arrives. (Caught live on a remote completion host.)
+  renderKpis();
   renderModels();
   renderRunnerCards();
   renderWorker();
