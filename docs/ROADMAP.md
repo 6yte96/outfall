@@ -176,6 +176,22 @@ asset listed and loudly skipped for one that is not, because a fabricated
 digest is worse than an absent one. `acquire` records the digest of whatever it
 fetched, so a deployment that pins a build can promote those values.
 
+### Still open in Phase 1: nothing relaunches the worker
+
+`init` proves a `llama-server` and then **stops it** (`manager.aclose()` in its
+`finally`), `serve` builds a completion-host client for the configured endpoint
+without starting anything, and `POST /api/runners/boot` only validates the
+binary. So `outfall init` → `outfall serve` ends with `worker.status: "down"`,
+and the managed server exists only while something holds it.
+
+The fix belongs in `serve`: it is the long-running process, it already owns the
+`RunnerManager`, and a server left behind by `init` would not survive a reboot.
+On startup, when `local.provider` is `completions`, the `baseUrl` is loopback,
+the model file is in the managed models directory, and the endpoint does not
+answer — relaunch it. Found while writing
+[`COLAB-MEASURE.md`](COLAB-MEASURE.md), where the measurement needs a worker
+that is actually up.
+
 ## Phase 2 — Make the worker correct 🔶
 
 **In progress. The grammar is built; the measurement is not taken.**

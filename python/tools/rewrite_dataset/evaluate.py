@@ -35,6 +35,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from outfall.contracts.tool_grammar import tool_call_grammar
 
@@ -325,6 +326,55 @@ def run_ollama(
     return results
 
 
+#: A grammar with exactly one sentence in its language. If the host honours
+#: `grammar`, this is the only thing it can produce; if it ignores the field,
+#: the model answers the question instead and the marker is absent.
+_PROBE_MARKER = "ZEBRA9"
+_PROBE_GRAMMAR = f'root ::= "{_PROBE_MARKER}"'
+
+
+def grammar_is_honoured(client: Any, base_url: str, model: str) -> tuple[bool, str]:
+    """Does this host actually apply `grammar` on /completions?
+
+    R21: probe before the expensive part. The `--grammar` arm sends the field
+    and reports how many rows it was attached to, but that only proves *we*
+    sent it. A host that ignores an unknown body field returns 200 and normal
+    text, so the arm would score exactly like the baseline and the honest
+    conclusion ("the grammar changed nothing") would be indistinguishable from
+    the real one ("the grammar was never applied"). That is the measurement
+    lying, which is the failure mode this whole file exists to avoid.
+
+    The probe is one request with a grammar whose language is a single string.
+    Honoured → that string comes back. Ignored → anything else.
+    """
+    try:
+        resp = client.post(
+            f"{base_url.rstrip('/')}/completions",
+            json={
+                "model": model,
+                "prompt": "What is the capital of France?",
+                "grammar": _PROBE_GRAMMAR,
+                "max_tokens": 16,
+                "temperature": 0.0,
+            },
+        )
+    except Exception as err:  # noqa: BLE001 — any transport failure is a failed probe
+        return False, f"the probe request failed: {err}"
+    if resp.status_code >= 400:
+        return False, f"the host rejected `grammar` with HTTP {resp.status_code}: {resp.text[:200]}"
+    try:
+        text = resp.json()["choices"][0].get("text", "")
+    except (KeyError, IndexError, ValueError) as err:
+        return False, f"could not read the probe reply: {err}"
+    if _PROBE_MARKER in text:
+        return True, f"honoured (constrained output: {text.strip()!r})"
+    return False, (
+        f"the host ignored `grammar` — a grammar whose only sentence is {_PROBE_MARKER!r} "
+        f"returned {text.strip()[:120]!r}. The constrained arm would score identically to "
+        "the baseline, so this run would measure nothing."
+    )
+
+
 def run_completions(
     dataset: Path,
     model: str,
@@ -347,6 +397,14 @@ def run_completions(
     results: list[RowResult] = []
     constrained = 0
     with httpx.Client(timeout=600) as client:
+        if grammar:
+            ok, detail = grammar_is_honoured(client, base_url, model)
+            print(f"  grammar support: {detail}")
+            if not ok:
+                raise SystemExit(
+                    "refusing to run the constrained arm against a host that does not apply "
+                    "the grammar — fix the host or drop --grammar (docs/ROADMAP.md \u00a72)"
+                )
         for row in rows:
             body = {
                 "model": model,

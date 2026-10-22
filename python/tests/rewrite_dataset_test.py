@@ -111,6 +111,72 @@ def test_validator_would_catch_a_bare_delegate() -> None:
     assert any("bare DELEGATE" in p for p in problems), problems
 
 
+# ---------------------------------------------------------------------------
+# The grammar arm has to prove the host applies the grammar
+# ---------------------------------------------------------------------------
+
+
+def _probe(handler) -> tuple[bool, str]:  # noqa: ANN001
+    import httpx
+    from rewrite_dataset.evaluate import grammar_is_honoured
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        return grammar_is_honoured(client, "http://host/v1", "worker")
+
+
+def test_a_host_that_applies_the_grammar_passes_the_probe() -> None:
+    import httpx
+    from rewrite_dataset.evaluate import _PROBE_MARKER
+
+    def honouring(request: httpx.Request) -> httpx.Response:
+        assert _PROBE_MARKER in request.read().decode(), "the probe must send its grammar"
+        return httpx.Response(200, json={"choices": [{"text": _PROBE_MARKER}]})
+
+    ok, detail = _probe(honouring)
+    assert ok, detail
+
+
+def test_a_host_that_ignores_the_grammar_fails_the_probe() -> None:
+    """The failure this probe exists for (R21: probe before the expensive part).
+
+    A host that ignores an unknown body field answers 200 with normal text, so
+    the constrained arm scores exactly like the baseline — and "the grammar
+    changed nothing" becomes indistinguishable from "the grammar was never
+    applied". That is the measurement lying, which is worse than no measurement.
+    """
+    import httpx
+
+    def ignoring(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"text": "The capital of France is Paris."}]})
+
+    ok, detail = _probe(ignoring)
+    assert not ok
+    assert "ignored" in detail
+    assert "identically to the baseline" in detail, "the message has to say what it costs"
+
+
+def test_a_host_that_rejects_the_field_fails_with_its_own_words() -> None:
+    import httpx
+
+    def rejecting(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text='{"error":"unknown field grammar"}')
+
+    ok, detail = _probe(rejecting)
+    assert not ok
+    assert "400" in detail and "unknown field grammar" in detail
+
+
+def test_an_unreachable_host_is_a_failed_probe_not_a_crash() -> None:
+    import httpx
+
+    def exploding(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    ok, detail = _probe(exploding)
+    assert not ok
+    assert "connection refused" in detail
+
+
 def test_validator_would_catch_a_brief_that_points_at_absent_material() -> None:
     """R34. A brief is the whole request, so a label may not gesture at content.
 
