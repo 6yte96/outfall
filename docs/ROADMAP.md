@@ -223,21 +223,63 @@ control the server.
 `no_tool_needed%` and `tool_absent%` unregressed — the fine-tune must not buy
 calls with prose.
 
-## Phase 3 — One-command ship
+## Phase 3 — One-command ship 🔶
 
-- `pyproject.toml` + a committed `uv.lock`; `uv build`; publish to PyPI.
-- `outfall init` — probe, fetch runtime, fetch weights, verify, smoke-test, write config.
-- **A Homebrew tap**, next and cheap: `depends_on "llama.cpp"` hands us the
-  runtime-acquisition problem already solved on macOS and Linux, and our own tap means
-  no review queue.
-- **A winget manifest** after that: Windows has no brew, and Windows users are the
-  least likely to already have uv. The same dependency trick works.
-- **Signed native installers only once there are non-developer users.** Built from the
-  same wheel in CI. PyInstaller is the pragmatic pick (no C toolchain, builds in under
-  a minute); Nuitka compiles to machine code but needs MSVC/GCC/Clang and minutes per
-  build. Either way, budget real time for macOS notarization and Windows code signing
-  — unsigned binaries get quarantined and AV-flagged, and that becomes the support
-  load.
+**In progress.** The wheel is shippable; the channels are not all open.
+[`packaging/README.md`](../packaging/README.md) is the per-channel state.
+
+### Done
+
+- `pyproject.toml` with full PyPI metadata (urls, classifiers, keywords), a
+  committed `uv.lock`, and `py.typed` — the package is `mypy --strict` clean, so
+  the marker is earned rather than claimed. `uv build` produces a wheel and an
+  sdist.
+- `outfall init` (Phase 1) — probe, fetch runtime, fetch weights, verify,
+  smoke-test, write config.
+- **Verified from a clean venv**, which is the only way these are found: the
+  dashboard assets ship and resolve from the installed package, the console
+  script runs, and `outfall init` works from outside the repo.
+- `python/tests/packaging_test.py` — the installed-only invariants, because the
+  suite otherwise runs from a checkout.
+
+### Two bugs that only existed when installed
+
+- **`outfall train` raised `ModuleNotFoundError`** from three frames down. The
+  dataset builder lives in `tools/rewrite_dataset`, which the wheel does not
+  package — a deliberate decision, since every training doc starts from a clone
+  — so it now raises `SourceCheckoutRequired` and the CLI prints the fix instead
+  of a traceback. A distinct exception type, so a real failure inside a command
+  keeps its traceback.
+- **`OUTFALL_DASHBOARD_DIR` never applied.** `_dashboard_root` checked the
+  packaged `site/` first and the override only if that was missing — and on an
+  install the packaged directory always exists. An override that fires only when
+  the thing it overrides is absent is not an override, and both `AGENTS.md` and
+  [`MODEL-RUNNERS.md`](MODEL-RUNNERS.md) documented it as working.
+
+### Next
+
+- **Publish.** A release tag and `uv publish`; then
+  `brew update-python-resources` can complete the drafted formula, which needs
+  the sdist on PyPI first.
+- **A Homebrew tap** (`packaging/homebrew/outfall.rb`, drafted): worth it for
+  `depends_on "llama.cpp"` alone, which hands §1's acquisition problem to
+  Homebrew on macOS and Linux so `outfall init` never downloads a runtime. Our
+  own tap means no review queue. The hashes and `resource` blocks are generated,
+  not hand-written — same rule as `KNOWN_DIGESTS`.
+- **Signed native installers**, only once there are non-developer users. Built
+  from the same wheel in CI. PyInstaller is the pragmatic pick (no C toolchain,
+  builds in under a minute); Nuitka compiles to machine code but needs
+  MSVC/GCC/Clang and minutes per build. Budget real time for macOS notarization
+  and Windows code signing — unsigned binaries get quarantined and AV-flagged,
+  and that becomes the support load.
+
+**A correction to this plan.** It previously put a winget manifest straight
+after the brew tap. That is not possible: **winget distributes installers**
+(`.exe`, `.msi`, a zipped portable), not Python wheels, so there is nothing for
+a manifest to point at until the installer exists. winget comes *with* the
+native installer, not before it. Until then the Windows path is
+`uv tool install outfall`, which works — and Windows users are the least likely
+to already have uv, which is who the installer is really for.
 
 **Not the primary path:** Docker. No Metal passthrough on macOS, CUDA-via-WSL2 on
 Windows. `docker-compose.yml` stays for the server tier.

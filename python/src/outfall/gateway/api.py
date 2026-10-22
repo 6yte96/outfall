@@ -512,13 +512,20 @@ MIME: dict[str, str] = {
 
 
 def _dashboard_root() -> str | None:
-    site = str(Path(__file__).parent / "site")
-    if Path(site).is_dir():
-        return site
-    # Override for running the SPA from outside the installed package.
+    """Where the dashboard SPA is served from.
+
+    The override is checked **first**. It used to be checked only when the
+    packaged `site/` was missing, which meant it never applied on a real
+    install — the packaged directory always exists there, so an override that
+    only fires when the thing it overrides is absent is not an override. Two
+    docs described it as working (`AGENTS.md`, `docs/MODEL-RUNNERS.md`).
+    """
     override = os.environ.get("OUTFALL_DASHBOARD_DIR", "")
     if override and Path(override).is_dir():
         return override
+    site = str(Path(__file__).parent / "site")
+    if Path(site).is_dir():
+        return site
     return None
 
 

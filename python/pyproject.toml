@@ -5,6 +5,33 @@ description = "Local-first AI router: a local worker answers first, and anything
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
+keywords = [
+    "llm",
+    "router",
+    "local-first",
+    "privacy",
+    "llama.cpp",
+    "openai-compatible",
+    "gateway",
+]
+# Beta is what README.md claims, so this claims it too: the two disagreeing is
+# how a package ends up advertising stability it does not have.
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Internet :: Proxy Servers",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
 # Kept deliberately small: four deps (orjson, anyio, typer, psutil) were
 # declared but never imported, which made the install 45% larger than the code
 # needed. Verified with a grep across src, tests and tools before removal.
@@ -18,8 +45,12 @@ dependencies = [
 
 [project.optional-dependencies]
 # `outfall train` needs these. They are NOT gateway dependencies: a normal
-# install stays at four packages, and the wheel stays small. Installing the
-# extra is what makes fine-tuning possible without knowing what a LoRA is.
+# install stays at four packages, and the wheel stays small.
+#
+# The extra is for a **source checkout** (`uv sync --all-extras`), not for a
+# wheel install: the dataset builder lives in `tools/rewrite_dataset`, which
+# this wheel does not package, and every training doc starts from a clone. An
+# installed `outfall train` says so rather than failing on an import.
 train = [
     "torch>=2.2",
     "transformers>=4.44",
@@ -29,6 +60,12 @@ train = [
 
 [project.scripts]
 outfall = "outfall.cli:main"
+[project.urls]
+Homepage = "https://github.com/6yte96/alone-router"
+Repository = "https://github.com/6yte96/alone-router"
+Documentation = "https://github.com/6yte96/alone-router/blob/master/docs/README.md"
+Issues = "https://github.com/6yte96/alone-router/issues"
+Changelog = "https://github.com/6yte96/alone-router/blob/master/docs/CHANGELOG.md"
 
 [dependency-groups]
 dev = [

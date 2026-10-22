@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from outfall.core.errors import SourceCheckoutRequired
 from outfall.core.runners import hardware
 
 DEFAULT_BASE = "Qwen/Qwen2.5-1.5B-Instruct"
@@ -376,6 +377,21 @@ def plan_model(base_override: str | None = None) -> TrainPlan:
     )
 
 
+#: `outfall train` is a maintainer path, not a shipped feature: the dataset
+#: builder lives in `python/tools/rewrite_dataset`, which the wheel does not
+#: carry (`pyproject.toml` packages `src/outfall` only), and every training doc
+#: starts from a checkout. That is a decision, so the failure says so instead
+#: of surfacing a ModuleNotFoundError from three frames down.
+_NO_DATASET_PACKAGE = (
+    "`outfall train` needs a source checkout: the dataset builder "
+    "(python/tools/rewrite_dataset) is not shipped in the wheel.\n"
+    "  git clone https://github.com/6yte96/alone-router && cd alone-router/python\n"
+    "  uv sync --all-extras && uv run outfall train data\n"
+    "See docs/QUICK-TRAIN.md. Everything else — serve, chat, init, status — "
+    "works from an installed wheel."
+)
+
+
 def _dataset_module() -> tuple[Any, Any]:
     """Import the dataset package from the repo, wherever we are running from."""
     try:
@@ -390,7 +406,7 @@ def _dataset_module() -> tuple[Any, Any]:
         else:
             cand = Path("python/tools/rewrite_dataset").resolve()
             if not cand.is_dir():
-                raise
+                raise SourceCheckoutRequired(_NO_DATASET_PACKAGE) from None
             sys.path.insert(0, str(cand.parent))
 
     # Submodules are not re-exported by __init__ (its __all__ is empty by

@@ -6,6 +6,7 @@ import asyncio
 import sys
 
 from outfall.core.config import ConfigError
+from outfall.core.errors import SourceCheckoutRequired
 
 from .validate import validate_issues
 
@@ -147,6 +148,12 @@ def main(argv: list[str] | None = None) -> None:
     except ConfigError as err:
         print(f"outfall: {err}", file=sys.stderr)
         print("fix the config, or pass --config <path> to use a different one", file=sys.stderr)
+        sys.exit(2)
+    except SourceCheckoutRequired as err:
+        # The command exists but this install cannot run it. A message, not a
+        # traceback — and a distinct exception type, so a real failure inside
+        # the command keeps its traceback.
+        print(f"outfall: {err}", file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt:
         print(file=sys.stderr)
