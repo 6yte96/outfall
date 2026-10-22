@@ -385,7 +385,7 @@ def plan_model(base_override: str | None = None) -> TrainPlan:
 _NO_DATASET_PACKAGE = (
     "`outfall train` needs a source checkout: the dataset builder "
     "(python/tools/rewrite_dataset) is not shipped in the wheel.\n"
-    "  git clone https://github.com/6yte96/alone-router && cd alone-router/python\n"
+    "  git clone https://github.com/6yte96/outfall && cd outfall/python\n"
     "  uv sync --all-extras && uv run outfall train data\n"
     "See docs/QUICK-TRAIN.md. Everything else — serve, chat, init, status — "
     "works from an installed wheel."

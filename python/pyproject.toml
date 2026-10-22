@@ -61,11 +61,11 @@ train = [
 [project.scripts]
 outfall = "outfall.cli:main"
 [project.urls]
-Homepage = "https://github.com/6yte96/alone-router"
-Repository = "https://github.com/6yte96/alone-router"
-Documentation = "https://github.com/6yte96/alone-router/blob/master/docs/README.md"
-Issues = "https://github.com/6yte96/alone-router/issues"
-Changelog = "https://github.com/6yte96/alone-router/blob/master/docs/CHANGELOG.md"
+Homepage = "https://github.com/6yte96/outfall"
+Repository = "https://github.com/6yte96/outfall"
+Documentation = "https://github.com/6yte96/outfall/blob/master/docs/README.md"
+Issues = "https://github.com/6yte96/outfall/issues"
+Changelog = "https://github.com/6yte96/outfall/blob/master/docs/CHANGELOG.md"
 
 [dependency-groups]
 dev = [

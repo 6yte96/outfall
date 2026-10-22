@@ -270,11 +270,20 @@ def test_the_project_links_somewhere_a_user_can_go(pyproject: dict) -> None:
     assert {"Homepage", "Repository", "Issues"} <= set(urls)
     for name, url in urls.items():
         assert url.startswith("https://"), f"{name} is not https"
-        assert "6yte96/alone-router" in url, f"{name} points at the wrong repo: {url}"
+        assert "6yte96/outfall" in url, f"{name} points at the wrong repo: {url}"
 
 
 def test_the_train_message_names_the_real_repository() -> None:
-    """The first draft of this message cloned a repo that does not exist."""
+    """Two drafts of this message got it wrong in opposite directions.
+
+    The first cloned `6yte96/outfall` when the repo was still `alone-router`;
+    the second was corrected to `alone-router` and then the repo was renamed to
+    `outfall`. A clone command is copy-pasted, so it is pinned here — including
+    the directory, because `git clone` names it after the repo and the message
+    once said to `cd` somewhere that would not exist.
+    """
     from outfall.core.worker_train import _NO_DATASET_PACKAGE
 
-    assert "6yte96/alone-router" in _NO_DATASET_PACKAGE
+    assert "6yte96/outfall" in _NO_DATASET_PACKAGE
+    assert "alone-router" not in _NO_DATASET_PACKAGE
+    assert "cd outfall/python" in _NO_DATASET_PACKAGE
