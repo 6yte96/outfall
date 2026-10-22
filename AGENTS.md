@@ -282,6 +282,9 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   the cause, and the probe or helper that now stands in front of it — plus the method
   failures behind them (documenting a cause before measuring it, piping away the one line
   that mattered, verifying a listing instead of the artifact).
+- `docs/FINE-TUNE-RULES.md` — **read before touching the dataset or queuing a run.**
+  The rules a row and a run must obey, numbered so a review can cite one, and split
+  into the ones code enforces and the ones that decay unless cited.
 - `docs/HARNESS-INTEGRATION.md` — **start here for harness work.** The
   harness-agnostic contract: `GET /v1/capabilities`, which request fields are
   honoured, why the others 400 instead of being dropped, and how to prove the

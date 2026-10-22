@@ -23,6 +23,7 @@ for tools to find them: [`../README.md`](../README.md) (the front door),
 | doc | what it covers |
 |---|---|
 | [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) | the worker's wire format and the dataset contract; §3 carries the measurements |
+| [`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md) | the rules a worker fine-tune and its dataset must obey — what a row may be, what a run may claim, and which rules are machine-checked |
 | [`ASK-SPEC.md`](ASK-SPEC.md) | the ask/envelope protocol (Mode 1) |
 | [`MODEL-RUNNERS.md`](MODEL-RUNNERS.md) | the dashboard runner layer — ollama, llama.cpp, unsloth, codespaces — and the nCtx window |
 | [`PYTHON-MIGRATION.md`](PYTHON-MIGRATION.md) | the TS→Python migration map and milestone status |

@@ -210,7 +210,10 @@ an arm that constrained nothing reads exactly like a successful one.
 
 Whatever gap remains is its real job: the right tool, the right arguments, and
 the identity and privacy kinds. The dataset, trainer, export and hermetic Kaggle
-kernel already exist ([`STATUS.md`](STATUS.md) §4).
+kernel already exist ([`STATUS.md`](STATUS.md) §4), and
+[`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md) is the rule set they have to satisfy
+— including **R4**, which says to re-measure the two arms before adding rows,
+because the grammar may have taken over what some of them were teaching.
 
 Also: `nCtx` is pinned to 4096 in the config defaults and in `outfall init`, and
 the rope cliff is a flag (`--rope-scaling`) rather than a wall now that we
