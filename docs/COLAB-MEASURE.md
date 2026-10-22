@@ -42,81 +42,81 @@ So the VPS is not a prerequisite for the number. It is a prerequisite for
 
 ## The cells
 
+These are what actually ran, on a `Tesla T4, 15360 MiB · avx2+fma · 2 cores ·
+70 GB free`. Six corrections to the first draft of this page are folded in, each
+of which cost a round trip:
+
+| the draft said | reality |
+|---|---|
+| `git clone` the repo | it is **private**, so the clone asks for a username and fails. Upload the source instead — a GitHub token does not belong in a VM |
+| `~/.local/bin/uv` | the installer puts it at **`/usr/local/bin/uv`** on this image |
+| config at `~/.outfall/config.json` | `init` writes **`./outfall.config.json`**, the first candidate in the search order, relative to where it ran |
+| the worker on port 8899 | `launch` takes a **free ephemeral port** (49231 here). The port lives in the config's `baseUrl` |
+| drive the worker through `outfall serve` | the gateway is fine, but Colab reaps process groups when a cell ends and this took three attempts. `setsid nohup` on `llama-server` is one line and cannot be reaped |
+| minutes | **~6 minutes of setup**: 165 MB runtime, 2.4 GB GGUF, and `llama-server` needs ~120 s to load the model on 2 vCPUs |
+
 ```python
-# 1 · the checkout and uv
-!git clone -q https://github.com/6yte96/outfall
-%cd outfall/python
-!curl -LsSf https://astral.sh/uv/install.sh | sh
-!~/.local/bin/uv sync --frozen
+# 1 · the source. Build the tarball locally first:
+#     tar czf outfall-src.tgz --exclude=.venv --exclude=__pycache__ \
+#         --exclude=dist --exclude=worker-t4 --exclude=tools/data python/
+#     colab upload -s <session> outfall-src.tgz /content/outfall-src.tgz
+import subprocess
+sh = lambda c, cwd=None: print(subprocess.run(c, shell=True, cwd=cwd, capture_output=True,
+                                              text=True).stdout[-400:])
+sh("mkdir -p /content/outfall && tar xzf /content/outfall-src.tgz -C /content/outfall "
+   "--strip-components=1")
+sh("curl -LsSf https://astral.sh/uv/install.sh | sh")
+sh("/usr/local/bin/uv sync --frozen", cwd="/content/outfall")
 ```
 
 ```python
 # 2 · the runtime and the worker, both proved before they are adopted
-#     --accelerator cuda is explicit: the probe would pick it anyway, but a
-#     silent fallback to the CPU build is the kind of thing that shows up as a
-#     mysteriously slow run rather than as an error.
-!~/.local/bin/uv run outfall init --accelerator cuda --n-ctx 4096
+!cd /content/outfall && /usr/local/bin/uv run outfall init --accelerator cuda --n-ctx 4096
 ```
 
 `init` writes the config only on success, and the last thing it does before
-writing is ask the server for one token. If that fails you get a sentence and a
-log path, not a half-configured machine.
-
-> **`init` does not leave the server running.** It stops it in a `finally`
-> (`cli/init.py` → `manager.aclose()` → `llamacpp.stop()`), so when the command
-> returns, `~/.outfall/config.json` points at `127.0.0.1:8899` and nothing is
-> listening there. Nothing relaunches it either: `outfall serve` builds a
-> completion-host client from the config but does not start a `llama-server`,
-> and `POST /api/runners/boot` only validates the binary. So after `init` the
-> worker reads as **down** until something launches it — see the gap recorded at
-> the bottom of this page.
+writing is ask the server for one token. It then **stops** that server (see the
+gap below), so the next cell starts one that stays up.
 
 ```python
-# 3 · bring the worker up, through the product's own launch path rather than a
-#     hand-written llama-server command line (which would drift from it).
-import secrets, subprocess, time, httpx, json, os
+# 3 · the worker, detached. setsid keeps it outside the kernel's process tree,
+#     so a finished cell cannot reap it.
+import glob, subprocess, time, httpx
 
-TOKEN = secrets.token_hex(16)   # loopback-only, thrown away with the session
-subprocess.Popen(
-    ["/root/.local/bin/uv", "run", "outfall", "serve", "--port", "8787", "--api-key", TOKEN],
-    stdout=open("/content/serve.log", "wb"), stderr=subprocess.STDOUT, start_new_session=True,
-)
-h = {"Authorization": f"Bearer {TOKEN}"}
-for _ in range(90):
+binary = glob.glob("/root/.outfall/runtime/llama.cpp/*/**/llama-server", recursive=True)[0]
+model = glob.glob("/root/.outfall/models/*.gguf")[0]
+subprocess.run("pkill -f llama-server; sleep 2", shell=True)
+subprocess.run(f"setsid nohup {binary} -m {model} --port 8899 --ctx-size 4096 -ngl -1 "
+               f"> /content/llama.log 2>&1 < /dev/null &", shell=True)
+for i in range(300):
     try:
-        if httpx.get("http://127.0.0.1:8787/health", timeout=2).status_code == 200:
-            break
+        if httpx.get("http://127.0.0.1:8899/health", timeout=2).status_code == 200:
+            print(f"healthy after {i}s"); break
     except Exception:
         time.sleep(1)
-
-model = json.load(open(os.path.expanduser("~/.outfall/config.json")))["local"]["modelPath"]
-out = httpx.post("http://127.0.0.1:8787/api/runner/launch", headers=h,
-                 json={"model": model, "nCtx": 4096}, timeout=900).json()
-print(out)                      # {"ok": true, "runner": "llama.cpp", "endpoint": "...:8899/v1"}
-assert out.get("ok"), out
+else:
+    print(open("/content/llama.log").read()[-1500:])
 ```
-
-The launch path probes the server for a token before it adopts it, so an `ok`
-here means a worker that actually generates — not just a port that accepted a
-connection. Keep `/content/serve.log`; it is where a failure explains itself.
 
 ```python
 # 4 · the dataset (gitignored — it is built, not committed)
-!~/.local/bin/uv run python -m tools.rewrite_dataset.build
-!~/.local/bin/uv run python -m tools.rewrite_dataset.validate
+!cd /content/outfall && /usr/local/bin/uv run python -m tools.rewrite_dataset.build
+!cd /content/outfall && /usr/local/bin/uv run python -m tools.rewrite_dataset.validate
 ```
 
 ```python
 # 5 · the two arms. Same rows, same host, one flag apart.
-!~/.local/bin/uv run python -m tools.rewrite_dataset.evaluate --model worker \
-    --provider completions --base-url http://127.0.0.1:8899/v1 | tee /content/baseline.txt
-!~/.local/bin/uv run python -m tools.rewrite_dataset.evaluate --model worker \
-    --provider completions --base-url http://127.0.0.1:8899/v1 --grammar | tee /content/grammar.txt
+!cd /content/outfall && /usr/local/bin/uv run python -m tools.rewrite_dataset.evaluate \
+    --model worker --provider completions --base-url http://127.0.0.1:8899/v1 \
+    | tee /content/baseline.txt
+!cd /content/outfall && /usr/local/bin/uv run python -m tools.rewrite_dataset.evaluate \
+    --model worker --provider completions --base-url http://127.0.0.1:8899/v1 --grammar \
+    | tee /content/grammar.txt
 ```
 
-Save both files off the runtime before the session ends. Per **R24**, keep the
-whole output rather than the summary line: the per-row trace is what tells you
-*which* rows moved.
+Pull both files off the runtime (`colab download`) before the session ends. Per
+**R24**, keep the whole output rather than the summary line: the per-row trace is
+what says *which* rows moved.
 
 ## The probe that makes the second arm mean something
 
@@ -160,6 +160,27 @@ And per **R30**: the gap between the arms is the share of the shortfall that was
 *shape*. What is left after the grammar is what the fine-tune actually has to
 teach — which is the decision this run exists to inform, and the reason to take
 it before spending a GPU hour on training.
+
+## Three bugs this trip found
+
+All three were unreachable from the development box, which `unsupported_reason()`
+refuses before any of this code runs. A T4 hit all three inside ten minutes.
+
+1. **Every GPU machine downloaded NVIDIA's CUDA runtime instead of llama.cpp.**
+   The release ships `cudart-llama-…-bin-ubuntu-cuda-12.8-x64.tar.gz` beside
+   `llama-…-bin-ubuntu-cuda-12.8-x64.tar.gz`; identical tails, the cudart
+   archive sorts first and holds no `llama-server`. 566 MB, then
+   `✗ … unpacked but contains no llama-server`. The patterns are now anchored on
+   `^llama-…-bin-`, and the real 36-asset listing of `b11724` is a test fixture —
+   the synthetic one had no `cudart-` entry, which is why the suite was green.
+2. **`outfall init` was the only thing that could see its own work.** It adopts
+   the binary it proved by calling `use_binary()` on its own runner, so a
+   gateway started afterwards found nothing and answered a launch with "no
+   llama-server binary — … or run `outfall init`" to someone who had just run
+   it. `LlamaCppRunner.binary` now falls back to the acquired runtime cache.
+3. **The worker was saved as a 64-character hash.** Hugging Face resolves a
+   `.gguf` link to a CDN path whose basename is the blob SHA-256, and the
+   destination came from the final hop. Named from the requested URL now.
 
 ## A gap this page uncovered
 
