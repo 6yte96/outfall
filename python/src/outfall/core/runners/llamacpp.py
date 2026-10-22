@@ -238,7 +238,15 @@ class LlamaCppRunner:
                             file=sys.stderr,
                         )
                         return None
-                    dest = self._dest_for(current)
+                    # Named from the URL that was *asked for*, not from
+                    # wherever the redirects ended. Hugging Face resolves a
+                    # `.gguf` link to a CDN path whose basename is the blob's
+                    # SHA-256, so `outfall init` saved the worker as
+                    # `a76437bf…ffa0.gguf` and the model library showed 64 hex
+                    # characters where a name belongs. It is also the safer
+                    # rule: a redirect should not get to choose a filename on
+                    # this disk.
+                    dest = self._dest_for(url)
                     tmp = f"{dest}.part"
                     written = 0
                     try:
@@ -273,10 +281,11 @@ class LlamaCppRunner:
         return None
 
     def _dest_for(self, url: str) -> str:
-        """Filesystem destination derived from the URL path.
+        """Filesystem destination derived from the requested URL's path.
 
         Uses only the basename, so a crafted path cannot traverse out of
-        `models_dir`.
+        `models_dir`, and the *requested* URL rather than the final hop — see
+        `download_url`.
         """
         os.makedirs(self.models_dir, exist_ok=True)
         name = os.path.basename(urlparse(url).path.rstrip("/")) or "model.gguf"

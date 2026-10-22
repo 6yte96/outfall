@@ -554,6 +554,41 @@ def test_download_url_streams_gguf(tmp_path) -> None:  # noqa: ANN001
     asyncio.run(run())
 
 
+def test_a_redirect_does_not_get_to_name_the_file(tmp_path) -> None:  # noqa: ANN001
+    """What `outfall init` actually saved on a Colab T4.
+
+    Hugging Face resolves a `.gguf` link to a CDN path whose basename is the
+    blob's SHA-256, and the destination was computed from the *final* hop — so
+    the worker landed as `a76437bf…ffa0.gguf` and the model library, the config
+    and every log line showed 64 hex characters where a name belongs. Naming
+    from the requested URL is also the safer rule: a redirect should not choose
+    a filename on this disk.
+    """
+    import asyncio
+
+    blob = "a76437bf7f769e2366be97a14d1fdd2163f5a49838764ea6834e427102b3ffa0"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("Phi-4-mini-instruct-Q4_K_M.gguf"):
+            # Same host: each hop is re-validated against DNS, and the point
+            # here is the *basename* of the final URL, not its host.
+            return httpx.Response(302, headers={"location": f"https://example.com/xet/{blob}"})
+        return httpx.Response(200, content=b"GGUF-DATA")
+
+    async def run():
+        lc = LlamaCppRunner(
+            str(tmp_path / "models"),
+            http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        path = await lc.download_url("https://example.com/repo/Phi-4-mini-instruct-Q4_K_M.gguf")
+        assert path is not None
+        assert os.path.basename(path) == "Phi-4-mini-instruct-Q4_K_M.gguf", os.path.basename(path)
+        assert blob not in path
+        await lc.aclose()
+
+    asyncio.run(run())
+
+
 def test_register_model_file_links_and_validates(tmp_path) -> None:  # noqa: ANN001
     import asyncio
 
