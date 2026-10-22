@@ -97,8 +97,15 @@ uv sync                      # or: pip install -e ".[dev]"
 uv run pytest                # hermetic suite, no network needed
 ```
 
-Copy `outfall.config.example.json` to `outfall.config.json` and fill in
-your providers, or point the router at any of the other config locations.
+From the **repository root**, copy `outfall.config.example.json` to
+`outfall.config.json` and fill in your providers, or point the router at any of the
+other config locations.
+
+> **Running from this checkout:** config discovery is relative to the current
+> directory. The repository's `outfall.config.json` lives at the root, not in
+> `python/`. From the root, use `uv run --project python outfall ...`; from
+> `python/`, pass `--config ../outfall.config.json`. Commands below show the
+> installed `outfall` binary for brevity.
 
 ## License
 
@@ -116,9 +123,9 @@ There is no build step and no bundler. The dashboard is a plain vanilla-JS/HTML/
 SPA committed as static assets under `python/src/outfall/gateway/site/` and
 served directly by the gateway. Edit it in place and reload the browser.
 
-Dependencies are kept minimal: `fastapi` + `uvicorn` + `httpx` + `pydantic` +
-`typer` + `anyio`. Ollama needs no install at all; `llama.cpp` models are managed
-by the dashboard control plane or `outfall setup`.
+Dependencies are kept minimal: `fastapi` + `uvicorn` + `httpx` + `pydantic`.
+Ollama needs no install at all; `llama.cpp` models are managed by the dashboard
+control plane.
 
 ## Documentation
 
@@ -261,7 +268,9 @@ directly to the raw response, so live output is untouched by framework overhead.
 | `GET /health` | — | liveness |
 
 ```bash
-uv run outfall serve --port 8787 --api-key sk-local   # http://127.0.0.1:8787
+# from the repository root
+uv run --project python outfall serve --config outfall.config.json \\
+  --port 8787 --api-key sk-local                     # http://127.0.0.1:8787
 ```
 
 ```python
@@ -319,9 +328,11 @@ leaks to the client).
 ## Demo
 
 ```bash
-uv run outfall chat "write a haiku about routers"
-uv run outfall chat "build me a full blog platform"
-uv run outfall serve --port 8787 --api-key sk-local   # then point OpenAI/Anthropic clients at it
+# from the repository root
+uv run --project python outfall chat --config outfall.config.json "write a haiku about routers"
+uv run --project python outfall chat --config outfall.config.json "build me a full blog platform"
+uv run --project python outfall serve --config outfall.config.json \\
+  --port 8787 --api-key sk-local   # then point OpenAI/Anthropic clients at it
 ```
 
 ## CLI
@@ -337,6 +348,9 @@ outfall usage                                 # usage analytics: per-provider sp
 outfall serve --port 8787 --api-key sk-local  # gateway + dashboard
 outfall kill                                 # stop serve instances (TERM → KILL) from anywhere
 ```
+
+From this checkout, prefix those with `uv run --project python` (run at the repo
+root) and add `--config outfall.config.json` if you have moved the config.
 
 Every command accepts `--config <path>` to point at a specific config file.
 
