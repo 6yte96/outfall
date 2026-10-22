@@ -357,6 +357,13 @@ The terminal prints the brief the frontier model actually received (`[file]`,
 The demo writes its config and audit log under `/tmp/outfall-demo-*` and never
 touches your real config.
 
+To show the dashboard from another device on the LAN, bind all interfaces. The
+script prints a LAN URL and generates a random token for this run:
+
+```bash
+uv run python tools/demo_offline.py --host 0.0.0.0
+```
+
 ## CLI
 
 Installed as `outfall` (or `uv run outfall` from `python/` in this repo):

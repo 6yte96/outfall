@@ -18,9 +18,9 @@ from outfall.providers.local.base import GenerateResult
 from .helpers import FakeLocal, FakeRemote
 
 
-async def _start(tmp_path, *, local=None, remotes=None, auth_token=None):
+async def _start(tmp_path, *, local=None, remotes=None, auth_token=None, host="127.0.0.1"):
     router = await Outfall.init(str(tmp_path / "config.json"), RouterDeps(local=local, remotes=remotes or []))
-    gw = LlmGateway(router, port=0, auth_token=auth_token)
+    gw = LlmGateway(router, port=0, host=host, auth_token=auth_token)
     port = await gw.start()
     base = f"http://127.0.0.1:{port}"
     return gw, router, base
@@ -474,6 +474,26 @@ async def test_mutating_api_calls_must_be_json(tmp_path) -> None:
                 content=json.dumps({}),
             )
             assert same_origin.status_code == 200
+    finally:
+        await gw.close()
+
+
+async def test_wildcard_bind_accepts_lan_ip_hosts_but_not_dns_names(tmp_path) -> None:
+    """Binding 0.0.0.0 must permit the LAN IP a browser actually used.
+
+    Linux commonly resolves the machine hostname to 127.0.1.1, so the
+    interface address is not in the allow-list. The wildcard bind is the
+    explicit opt-in; a DNS name (the rebinding vector) still fails.
+    """
+    gw, _, base = await _start(tmp_path, local=FakeLocal(["ok"]), auth_token="secret", host="0.0.0.0")
+    try:
+        async with httpx.AsyncClient() as client:
+            lan = await client.get(f"{base}/health", headers={"host": "192.168.18.54:8787"})
+            assert lan.status_code == 200
+            tailscale = await client.get(f"{base}/health", headers={"host": "100.89.215.103:8787"})
+            assert tailscale.status_code == 200
+            dns = await client.get(f"{base}/health", headers={"host": "evil.example"})
+            assert dns.status_code == 403
     finally:
         await gw.close()
 

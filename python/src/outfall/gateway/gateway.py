@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hmac
 import inspect
+import ipaddress
 import os
 import re
 import socket
@@ -85,6 +86,15 @@ def _host_only(value: str | None) -> str:
         if port.isdigit():
             v = name
     return v.rstrip(".")
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
 
 # Scopes. One token used to authorise everything at once — the dashboard's
 # control plane and the LLM surface. That is fine on loopback and too coarse as
@@ -230,7 +240,14 @@ class LlmGateway:
         return self.port
 
     def _host_allowed(self, header: str | None) -> bool:
-        return _host_only(header) in self._allowed_hosts
+        host = _host_only(header)
+        if host in self._allowed_hosts:
+            return True
+        # A wildcard bind is an explicit "serve on every interface" choice.
+        # Accept the IP literal the client used, even when this host's name
+        # resolves only to 127.0.1.1 (common on Linux) or the LAN address is
+        # not in DNS. DNS names stay restricted: that is what blocks rebinding.
+        return self.host in _WILDCARD_HOSTS and _is_ip_literal(host)
 
     def _origin_allowed(self, origin: str | None, request: Request) -> bool:
         """Reject cross-origin writes from a page this gateway did not serve.

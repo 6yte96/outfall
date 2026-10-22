@@ -25,6 +25,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import secrets
 import socket
 import sys
 import tempfile
@@ -45,6 +46,16 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _lan_ip() -> str | None:
+    """The address a LAN client would use, without sending a packet."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("8.8.8.8", 80))
+            return str(sock.getsockname()[0])
+        except OSError:
+            return None
 
 
 def _last_user(messages: list[dict[str, Any]]) -> str:
@@ -190,7 +201,7 @@ def write_config(root: Path, provider_port: int) -> Path:
     return path
 
 
-async def run(port: int, token: str) -> None:
+async def run(port: int, token: str, host: str) -> None:
     root = Path(tempfile.mkdtemp(prefix="outfall-demo-"))
     provider_port = _free_port()
     config_path = write_config(root, provider_port)
@@ -210,17 +221,30 @@ async def run(port: int, token: str) -> None:
 
     try:
         router = await Outfall.init(str(config_path))
-        gateway = LlmGateway(router, port=port, host="127.0.0.1", auth_token=token)
+        gateway = LlmGateway(router, port=port, host=host, auth_token=token)
         actual_port = await gateway.start()
+
+        wildcard = host in ("0.0.0.0", "::", "")
+        local_url = f"http://127.0.0.1:{actual_port}/dashboard?token={token}"
+        lan_ip = _lan_ip() if wildcard else None
+        lan_url = f"http://{lan_ip}:{actual_port}/dashboard?token={token}" if lan_ip else None
+        public_url = lan_url or (f"http://{host}:{actual_port}/dashboard?token={token}" if host else local_url)
 
         print()
         print("  outfall — offline scripted demo")
         print("  " + "-" * 54)
-        print(f"  dashboard   http://127.0.0.1:{actual_port}/dashboard?token={token}")
+        print(f"  dashboard   {public_url}")
+        if wildcard and lan_url:
+            print(f"  local       {local_url}")
         print(f"  api key     {token}")
         print(f"  config      {config_path}")
         print(f"  audit       {root / 'audit.jsonl'}")
         print()
+        if wildcard or host not in ("127.0.0.1", "::1", "localhost"):
+            print("  Bound beyond loopback: anyone who can reach this port and")
+            print("  has the token can use the demo control plane. Stop with Ctrl+C.")
+            print()
+        sys.stdout.flush()
         print("  The worker and frontier model are scripted; the gateway, router,")
         print("  privacy gate, vault, audit and dashboard are the real implementation.")
         print("  Try: Refactor /home/you/project/auth.py and email alice@corp.com")
@@ -243,11 +267,19 @@ async def run(port: int, token: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Offline scripted demo of the outfall gateway")
     parser.add_argument("--port", type=int, default=8787, help="gateway port (default: 8787)")
-    parser.add_argument("--token", default="demo-token", help="API key for the demo gateway")
+    parser.add_argument("--host", default="127.0.0.1", help="bind host (use 0.0.0.0 for a LAN demo)")
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="API key (default: demo-token on loopback, random for a non-loopback bind)",
+    )
     args = parser.parse_args()
+    token = args.token or (
+        "demo-token" if args.host in ("127.0.0.1", "::1", "localhost") else secrets.token_urlsafe(12)
+    )
     try:
         with contextlib.suppress(KeyboardInterrupt):
-            asyncio.run(run(args.port, args.token))
+            asyncio.run(run(args.port, token, args.host))
     except RuntimeError as exc:
         print(f"outfall demo: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
