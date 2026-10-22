@@ -72,6 +72,16 @@ function fmtTime(ts) {
     String(t.getMilliseconds()).padStart(3, "0");
 }
 
+// Audit timestamps are stored in UTC. Show them in the viewer's local zone so
+// an entry written seconds ago does not look hours old on a demo screen.
+function fmtDateTime(ts) {
+  if (!ts) return "—";
+  const t = new Date(ts);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ` +
+    `${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}`;
+}
+
 function fmtAgo(ts) {
   const t = new Date(ts).getTime();
   if (!t) return "—";
@@ -1722,13 +1732,14 @@ function renderAudit() {
   const rows = $("audit-rows");
   const entries = state.audit;
   rows.innerHTML = "";
-  $("audit-count").textContent = entries.length + " entries" + (state.auditAt ? " · updated " + fmtAgo(state.auditAt) : "");
+  const count = entries.length === 1 ? "1 entry" : entries.length + " entries";
+  $("audit-count").textContent = count + (state.auditAt ? " · updated " + fmtAgo(state.auditAt) : "");
   $("audit-empty").classList.toggle("hidden", entries.length > 0);
   for (const e of entries) {
     const hits = (e.hits || []).map((h) => h.kind || h.label || "hit").join(", ");
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td class="model-id" style="white-space:nowrap">${esc((e.timestamp || "").replace("T", " ").slice(0, 19))}</td>
+      <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(e.timestamp))}</td>
       <td>${esc(e.kind || "privacy")}</td>
       <td class="model-id">${esc(e.taskId || "—")}</td>
       <td>${esc(e.targetProvider || "—")}<span style="color:var(--faint)">/${esc(e.targetModel || "?")}</span></td>
