@@ -6,6 +6,39 @@ All notable changes to outfall are tracked here. Format follows
 
 ## [Unreleased]
 
+### Fixed — a delegation brief that the remote could not act on is repaired before it is sent
+
+The worker's brief is the whole request, and a brief that points at material still on
+this machine — "summarise the document I gave you" — is a request no external model can
+answer. **Nothing failed when that happened:** the provider was called, billed, and
+answered about a document it never saw.
+
+`core/brief.py` checks it deterministically, the way `privacy/generalise.py` is the floor
+under the prompt's request to generalise rather than a trust in the model's cooperation.
+A `DELEGATE` line is one line by construction (`extract_delegate_reason` matches `(.+)$`
+under `re.MULTILINE`), so a worker cannot paste a document into its brief however it is
+asked — which is what decides the repair:
+
+- **the material is in the conversation** → it is attached under the brief, no worker
+  turn spent;
+- **nothing to attach** (a short paste the worker gestured at) → one corrective turn,
+  bounded like `state.solo`, which the worker may answer instead of delegating.
+
+The brief stays first and stays the request; the caller's other turns and the harness's
+system prompt still do not travel, and the privacy gate runs over the result either way,
+so an attached document is redacted exactly like an authored brief. Both repairs emit a
+new `brief_incomplete` event, visible in the dashboard console under the delegate
+filter.
+
+`R34` in `docs/FINE-TUNE-RULES.md` makes the same check a build-time gate on the
+dataset: a label that needs the repair would train the worker to rely on it. All 20
+existing seed briefs pass.
+
+Pinned by 46 tests in `tests/brief_test.py`; the six router-level ones fail against the
+previous behaviour. Not claimed: any improvement in brief *quality* — the worker prompt
+was deliberately left unchanged (`R30`).
+
+
 ### Fixed — delegation now sends the worker's brief, not the user's conversation
 
 **The worker was a routing decision, not an author.** Delegation forwarded the original

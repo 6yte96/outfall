@@ -69,6 +69,13 @@ it is a wish. Everything in §2 follows from that.
 - **R8 (enforced).** An `ask` target must be an envelope the router would actually send:
   it parses, the goal is substantial, and it names tools so the teacher stays in scope.
   (`check_ask`)
+- **R34 (enforced).** A `delegate` target must not point at material the remote
+  cannot see. "Summarise the document I gave you" is not a brief; the one-line
+  protocol means the worker can never carry that document itself, so the router
+  repairs it at runtime by attaching the material (`core/brief.py`). A **repair is not
+  a label**: a row that needs it trains the worker to rely on it. Checked with the same
+  `outward_reference()` the runtime runs, for the same reason R10 uses the real
+  `generalise()`. (`check_delegate`)
 - **R9 (convention).** No judge model, ever. Invariants are enforced in the builder, so
   the data is honest without a second model's opinion in the loop. A rule that needs an
   LLM to check is a rule that is not yet written down properly.
@@ -179,9 +186,13 @@ to get wrong is the sentence afterwards.
 ## 5. How these are kept honest
 
 The split matters: **enforced** rules fail a build, **convention** rules decay unless
-someone cites them. R5–R8, R10–R12 and R16 live in
+someone cites them. R5–R8, R10–R12, R16 and R34 live in
 `python/tools/rewrite_dataset/validate.py`; R3 lives in `evaluate.py`; R21's probes live
 in the Kaggle cells and are tabulated in [`FAILURES.md`](FAILURES.md) §3.
+
+Numbers are **append-only**: a new rule takes the next unused number wherever it
+belongs, and no rule is ever renumbered or reused. That is why R34 sits in §2.1 — a
+citation has to keep meaning what it meant.
 
 The rest are conventions on purpose — they are judgements about method, and a check that
 pretended to enforce one would be worse than the convention. The way they survive is

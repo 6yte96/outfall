@@ -360,6 +360,9 @@ class RouterConfig(BaseModel):
 EventType = Literal[
     "delegation_sent",
     "delegation_result",
+    # A brief that pointed at material still on this machine: the worker was
+    # given a turn to rewrite it, or the material was attached (core/brief.py).
+    "brief_incomplete",
     "text",
     "error",
     "cost_update",

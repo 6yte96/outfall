@@ -32,6 +32,7 @@ from outfall.contracts import (
     TaskConstraints,
 )
 from outfall.contracts.tool_calls import serialize_tool_calls
+from outfall.core.brief import attach_material, brief_nudge, inspect_brief
 from outfall.core.config import ConfigManager
 from outfall.core.cost import CallRecord, CostTracker
 from outfall.core.decision import (
@@ -318,6 +319,16 @@ class WorkerState:
     # been told so and given a turn to answer directly. Guards the corrective
     # turn the same way `asked` guards the ask recovery: bounded to once.
     solo: bool = False
+    # Set once a worker whose brief pointed at material it did not carry has
+    # been told which phrase cannot travel and given a turn to rewrite it
+    # (`core/brief.py`). Bounded to once, like `asked` and `solo`: a worker that
+    # keeps pointing outward gets the material attached instead, not another
+    # turn.
+    rebriefed: bool = False
+    # Text the router itself appended to `messages`. The corrective turns are
+    # `user` messages because that is where the worker reads, which means they
+    # look exactly like material the caller brought — see `brief.payload_of`.
+    injected: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -805,6 +816,7 @@ class Outfall:
                     state.solo = True
                     state.messages.append({"role": "assistant", "content": response})
                     state.messages.append({"role": "user", "content": SOLO_NUDGE})
+                    state.injected.append(SOLO_NUDGE)
                     retry = await self._run_worker(state, track, events, on_token, signal)
                     if retry is not None:
                         return retry
@@ -822,6 +834,38 @@ class Outfall:
             # floor by `return None`, which meant the remote model was sent the
             # user's own conversation and never saw the task the worker wrote.
             state.delegate_brief = extract_delegate_reason(response)
+
+            # …and the payload has to be usable when it gets there. A brief that
+            # points at material still sitting on this machine ("summarise the
+            # document I gave you") is a request no external model can act on,
+            # and spending a frontier call to find that out is the worst of the
+            # available outcomes. `core/brief.py` decides this deterministically
+            # and splits the repair by what the one-line protocol allows: when
+            # the material is here the worker *cannot* carry it in one line, so
+            # `_delegate` attaches it and no turn is spent arguing with the
+            # model. Only the case with nothing to attach — a reference to
+            # something that is not in the conversation as a block — is the
+            # worker's to fix, and it gets one turn.
+            #
+            # The brief is assigned *before* that turn on purpose: if the second
+            # one produces nothing usable, the first is still what the worker
+            # authored, and still beats falling back to the conversation.
+            check = inspect_brief(state.delegate_brief, state.messages, state.injected)
+            if check.rewritable and not state.rebriefed:
+                state.rebriefed = True
+                track(create_event("brief_incomplete", {**check.to_event(), "action": "rewrite"}))
+                nudge = brief_nudge(check.phrase or "")
+                state.messages.append({"role": "assistant", "content": response})
+                state.messages.append({"role": "user", "content": nudge})
+                state.injected.append(nudge)
+                retry = await self._run_worker(state, track, events, on_token, signal)
+                if retry is not None:
+                    # It answered instead of delegating. That is the better
+                    # outcome and it is already the caller's result.
+                    return retry
+                # The retry escalated in its own right: its brief, its event.
+                return None
+
             track(
                 create_event(
                     "delegation_sent",
@@ -1411,12 +1455,38 @@ class Outfall:
         # means there was no local worker, or it returned nothing usable, so nobody
         # authored anything and there is nothing to honour but the user's words.
         # The floor still runs over either shape.
+        #
+        # One repair happens here, and only here, so every path that reaches a
+        # provider gets it — the ask-recovery escalation included: a brief that
+        # points at material it could not carry is sent with that material
+        # attached underneath it (`core/brief.py`). A `DELEGATE` line is one
+        # line by construction, so a worker cannot paste a document into it; the
+        # attachment is the mechanism for content, not a punishment for a bad
+        # brief. The brief stays first and stays the request — the rest of the
+        # conversation, and the harness's system prompt, still do not travel —
+        # and the gate runs over the result either way, so an attached document
+        # is redacted exactly like an authored one.
         brief = state.delegate_brief.strip()
-        context_messages: list[ChatMessage] = (
-            [{"role": "user", "content": brief}]
-            if brief
-            else [m for m in state.messages if m.get("role") != "system"]
-        )
+        context_messages: list[ChatMessage]
+        if brief:
+            request_text = brief
+            check = inspect_brief(brief, state.messages, state.injected)
+            if check.attachable and check.payload is not None:
+                request_text, omitted = attach_material(brief, check.payload)
+                track(
+                    create_event(
+                        "brief_incomplete",
+                        {
+                            **check.to_event(),
+                            "action": "attached",
+                            "attachedChars": check.payload.chars - omitted,
+                            "omittedChars": omitted,
+                        },
+                    )
+                )
+            context_messages = [{"role": "user", "content": request_text}]
+        else:
+            context_messages = [m for m in state.messages if m.get("role") != "system"]
         sanitized_by_provider: dict[str, dict] = {}
         prev: ChainEntry | None = None
         result: DelegationResult | None = None

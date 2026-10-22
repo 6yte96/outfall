@@ -1548,6 +1548,7 @@ const EV_LABEL = {
   knowledge_hit: "knowledge", delegation_sent: "delegate", delegation_result: "remote",
   privacy_sanitized: "privacy", tool_args_rehydrated: "tools",
   fallback: "fallback", quota_skip: "quota", budget_skip: "budget",
+  brief_incomplete: "brief",
   cost_update: "cost", error: "error", text: "worker",
 };
 
@@ -1555,7 +1556,7 @@ function evFilter(t) {
   if (state.evFilter === "all") return true;
   const map = { ask: ["ask_sent", "ask_result", "ask_rejected", "knowledge_hit"] };
   for (const [f, types] of Object.entries(map)) if (f === state.evFilter && types.includes(t)) return true;
-  if (state.evFilter === "delegate" && (t === "delegation_sent" || t === "delegation_result" || t === "fallback" || t === "budget_skip")) return true;
+  if (state.evFilter === "delegate" && (t === "delegation_sent" || t === "delegation_result" || t === "fallback" || t === "budget_skip" || t === "brief_incomplete")) return true;
   if (state.evFilter === "privacy" && (t === "privacy_sanitized" || t === "quota_skip" || t === "tool_args_rehydrated")) return true;
   if (state.evFilter === "error" && t === "error") return true;
   return false;
@@ -1586,6 +1587,14 @@ function evText(t, d) {
       return `tool args ${esc(d.mode || "always")}${restored ? " · restored " + esc(restored) : ""}${held ? " · withheld " + esc(held) : ""}`;
     }
     case "quota_skip": return `provider ${esc(d.provider)} quota exhausted (${d.percentUsed}%)`;
+    case "brief_incomplete": {
+      const what = d.phrase ? `brief refers to <b>${esc(d.phrase)}</b>` : "brief points outward";
+      if (d.action === "attached") {
+        const cut = d.omittedChars ? `, ${d.omittedChars} omitted` : "";
+        return `${what} — attached ${d.attachedChars || 0} chars of material${cut}`;
+      }
+      return `${what} — worker asked to rewrite it`;
+    }
     case "error": return esc(d.error || "error");
     case "text": return esc((d.text || "").slice(0, 220));
     default: return esc(JSON.stringify(d || {}).slice(0, 200));

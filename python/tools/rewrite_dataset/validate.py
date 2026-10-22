@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from outfall.contracts.worker_protocol import parse_worker_reply, render_worker_prompt
+from outfall.core.brief import outward_reference
 from outfall.core.decision import (
     canonical_envelope,
     extract_delegate_reason,
@@ -80,8 +81,20 @@ def check_delegate(ex: Example) -> list[str]:
         # to forwarding the conversation, which is exactly the behaviour the
         # worker-identity work exists to remove. Never ship a label that trains it.
         bad.append("target is a bare DELEGATE with no brief")
-    elif len(brief.split()) < 5:
+        return bad
+    if len(brief.split()) < 5:
         bad.append(f"brief is too short to act on: {brief!r}")
+    # R34. The brief is the whole request, so a label that points at material
+    # the remote cannot see trains the worker to send an unanswerable one. The
+    # router repairs this at runtime by attaching the material
+    # (`core/brief.py`), but a repair is not a label: training on a brief that
+    # needs the repair teaches the worker to rely on it, and the one-line
+    # protocol means it can never carry a document itself. Same check the
+    # runtime runs, for the same reason `check_gate_roundtrip` uses the real
+    # `generalise()`.
+    phrase = outward_reference(brief)
+    if phrase is not None:
+        bad.append(f"brief points at material the remote cannot see: {phrase!r}")
     return bad
 
 

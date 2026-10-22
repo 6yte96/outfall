@@ -27,7 +27,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 728 pytest tests. |
+| `python/tests/` | 775 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -69,7 +69,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 728 passed
+uv run pytest              # 775 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -102,7 +102,7 @@ it found in model text, and in an agentic relay turn it only moves tool calls
 between the harness and the model.
 
 Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask_sent`,
-`delegation_sent`, `privacy_sanitized`, `fallback`, `error`, … These feed
+`delegation_sent`, `privacy_sanitized`, `fallback`, `brief_incomplete`, `error`, … These feed
 `/api/events` (SSE) and the dashboard event console.
 
 ## Python module map (`python/src/outfall/`)
@@ -112,6 +112,7 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `contracts/types.py` | All pydantic models: `RouterConfig`, `Delegation`, `DelegationResult`, `RouterEvent`, `DelegationTarget`, `PrivacyConfig`, `LocalModelConfig`, … |
 | `protocol.py` | Event creation helper. |
 | `core/decision.py` | **Pure** routing decisions — `DELEGATE`/`ASK` parsing. No I/O, trivially testable. |
+| `core/brief.py` | **Pure** check on whether a delegation brief can stand on its own at the far end — does it point at material ("the document I gave you") it did not carry? A `DELEGATE` line is one line, so a worker cannot paste a document into it: the router attaches the material instead, and only a brief with nothing to attach earns the worker a corrective turn. The floor under the prompt's request for a self-sufficient brief, the way `privacy/generalise.py` is the floor under its request to generalise. `docs/WORKER-MODES.md` §5. |
 | `contracts/tool_grammar.py` | **Pure** GBNF generator — constrains a tools turn so a malformed call cannot be sampled (terminal call, offered tool names only, schema-derived argument keys). Follows the dataset's bare-array target, not the tagged form; `docs/WORKER-CONTRACT.md` §3. |
 | `contracts/worker_protocol.py` | The worker's wire format: `render_worker_prompt()` / `parse_worker_reply()`, pure. One module for inference *and* the dataset builder — `tests/worker_protocol_test.py` pins the exact bytes. See `docs/WORKER-CONTRACT.md` §3. |
 | `core/policy.py` | **Pure** outbound policy — `maxCost` → hard token cap when pricing exists, `budget_skip` arithmetic, gate warnings. No I/O. |
@@ -207,6 +208,13 @@ automatically — that needed the deleted loop.
 DELEGATE lines are stripped from worker text, so protocol syntax never reaches
 the client as prose.
 
+**The brief has to be usable at the far end, not just authored here.** A brief that
+points at material still on this machine is checked deterministically
+(`core/brief.py`) and repaired: the material is attached under the brief, or — when
+there is nothing to attach — the worker gets one corrective turn. Both emit a
+`brief_incomplete` event. The brief stays first and stays the request; the caller's
+other turns still do not travel.
+
 **Delegation only exists when a remote exists.** With `providers: []` the worker
 prompt drops the DELEGATE paragraph entirely ("no external model is configured —
 you handle everything yourself"), a DELEGATE line gets one corrective turn
@@ -230,7 +238,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 728 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 775 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

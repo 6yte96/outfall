@@ -95,8 +95,9 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **728 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
-| Lint / types | `ruff` clean, `mypy --strict` clean, 68 source files | `uv run ruff check src tests`, `uv run mypy src` |
+| Test suite | **775 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
+| Lint / types | `ruff` clean, `mypy --strict` clean, 72 source files | `uv run ruff check src tests`, `uv run mypy src` |
+| Delegation payload | the worker's brief is what crosses, and a brief that points at material it could not carry is repaired before it is sent — attached, or one corrective worker turn — with the gate still over the result | `brief_test.py` (46), WORKER-MODES §5 |
 | Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
 | Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; a completion-host worker returns a structured call | `harness_surface_test.py` |
@@ -265,7 +266,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **728 tests**, `ruff` clean, `mypy --strict` clean.
+- **775 tests**, `ruff` clean, `mypy --strict` clean.
 - The tree is clean and synced with `origin/master`. The Kaggle snapshot is `git ls-files`,
   so commit the module you intend to train before starting a run.
 - `kaggle/` is the user's. The only edits there are the approved `cell_03_export.py`
@@ -286,6 +287,11 @@ declares — so the next surprise of this kind is one line in the probe, not one
 - The tuned release is not hosted; the 16 GB codespace is shut down, and `up()` boots
   it.
 - **M12** — the agent-to-agent layer, message bus and MCP — is planned, not started.
+- **Brief self-sufficiency is repaired, not yet measured.** `core/brief.py` stops an
+  unanswerable delegation from being sent silently, but the detector is a heuristic
+  over English phrasing and the worker prompt was deliberately not changed. The
+  measurement that would close the prompt-side half is the `brief_incomplete` rate
+  against a tuned worker (`ROADMAP.md` §4).
 - **A worker's context changes the worker.** Above `nCtx` 4096 llama.cpp swaps Phi's
   long-rope factors and calls come back as prose (15/15 at 4096, 0/20 at 8192), so the
   codespace runner defaults to 4096 and says so in its ledger.
@@ -302,7 +308,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 728 passed
+uv run pytest -q                    # 775 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

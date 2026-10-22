@@ -1199,6 +1199,66 @@ prose turns still prose.
 
 ---
 
+## 7l. The brief that could not travel — and the one-line protocol (2026-10-22)
+
+Phase 4's headline item, open since the authorship fix in `WORKER-MODES.md` §5.
+
+**The defect.** `_delegate` sends the worker's brief and nothing else. A brief that
+points at material still on this machine — "summarise the document I gave you" — is a
+request the external model cannot act on, and **nothing fails**: the provider is
+called, billed, and answers about a document it never saw. There is no error, no
+event, no number that moves.
+
+**Why it stayed open.** The documented fix was to reinforce the worker prompt, and
+per §7b a prompt change has to be validated against a real model on *meaning* — so
+the task inherited "needs a GPU" and sat there. The framing was the blocker, not the
+hardware. Self-sufficiency is the same shape of claim as generalisation, and nobody
+left generalisation to the prompt: `privacy/generalise.py` is a floor under it,
+because a property that only holds when the model cooperates is not a property.
+`core/brief.py` is that answer, applied to the same problem, and it needs no
+inference at all.
+
+**What the work found.** A `DELEGATE` brief is **one line by construction** —
+`decision.extract_delegate_reason` matches `(.+)$` under `re.MULTILINE`, so
+everything after the first newline is discarded. A worker therefore *cannot* paste a
+multi-line document into its brief however it is instructed, which was discovered by
+writing a corrective nudge that asked it to and watching the retry's document vanish.
+That reorders the whole repair:
+
+- **material in the conversation** → the router attaches it under the brief. No
+  corrective turn: the protocol, not the model, is what made the brief incomplete, so
+  there is nothing to ask the worker for.
+- **nothing to attach** → one corrective turn, bounded like `state.solo` and
+  `state.asked`. Short content does fit on one line, so here the worker is the only
+  repair — and the nudge offers it the other move, which it may take.
+
+The brief stays first and stays the request; only the material it pointed at travels
+with it. The caller's other turns and the harness's system prompt still do not, which
+is the line between repairing a brief and reverting to forwarding the conversation —
+the bug §5 exists to document. The gate runs over the result either way.
+
+**One trap worth recording.** A corrective turn is appended as a `user` message,
+because that is where the worker decides. `brief_nudge()` is several hundred
+characters, so on the second pass it qualified as *material* — the largest payload in
+a short conversation — and would have been attached to the outbound request: the
+router's own instructions mailed to a frontier model as the document to summarise.
+Hence `payload_of(messages, exclude)` and
+`brief_test.py::test_router_injected_text_is_never_material`, which asserts the nudge
+is still long enough for the test to mean something.
+
+**Verified.** 46 tests in `tests/brief_test.py`; the six router-level ones were
+re-run against the pre-repair behaviour and all six fail. `R34` in
+[`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md) makes the same check a build-time gate on
+the dataset — a label that needs the repair would train the worker to rely on it —
+and all 20 existing seed briefs already pass it.
+
+**Not claimed.** Per `R30` this is a mechanism, not a measured improvement. The
+detector is a heuristic over English phrasing; the worker prompt was not touched. The
+measurement that would close the prompt-side half is the `brief_incomplete` rate
+against a tuned worker, which is now collectable because the event exists.
+
+---
+
 ## 8. Known issues not yet addressed
 
 **All of the original seven are closed.** Secrets at rest, SSRF in model downloads
@@ -1334,11 +1394,11 @@ generalised to `[file]`, audit `outcome=generalised`, 425 chars, 1 message.
 1. ~~**Fix Mode 2 authorship**~~ — ✅ **Done.** The brief is carried on
    `WorkerState.delegate_brief` and becomes the outbound payload. Three regression
    tests pin it; the marker test fails against the old code. See `WORKER-MODES.md` §5.
-2. **Make the brief self-sufficient** — the residual risk from step 1: forwarding only
-   the brief means a worker that writes "summarise the document I gave you" sends an
-   unusable request. Needs a **worker-prompt** change, so validate against a real model
-   on *meaning*, not shape (`HANDOFF.md` §7b — a single-token edit once made a model emit
-   `NO` as every answer). Requires the worker running, so it needs a GPU or Colab.
+2. ~~**Make the brief self-sufficient**~~ — ✅ **Done, see §7l.** Not as planned: the
+   plan was a worker-prompt change needing a GPU to validate, and that framing is what
+   kept it open. `core/brief.py` checks self-sufficiency deterministically and repairs
+   it without a model, the way `privacy/generalise.py` is a floor under the prompt's
+   request to generalise. The prompt wording was left alone deliberately.
 3. **Restore worker auto-ask** — Mode 1 is user-triggered only (`?ask`), because
    automatic asking needed the deleted tool loop. Needs a turn boundary, so it lands
    with M12.

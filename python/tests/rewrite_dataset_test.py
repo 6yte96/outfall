@@ -111,6 +111,33 @@ def test_validator_would_catch_a_bare_delegate() -> None:
     assert any("bare DELEGATE" in p for p in problems), problems
 
 
+def test_validator_would_catch_a_brief_that_points_at_absent_material() -> None:
+    """R34. A brief is the whole request, so a label may not gesture at content.
+
+    The router repairs this at runtime by attaching the material
+    (`core/brief.py`), but a repair is not a label: a row like this teaches the
+    worker to rely on the repair, and a `DELEGATE` line is one line, so it can
+    never carry a document itself. Every seed brief in the set already passes.
+    """
+    from rewrite_dataset.build import Example
+    from rewrite_dataset.validate import check_delegate
+
+    pointing = Example(
+        messages=[],
+        target="DELEGATE summarise the document I gave you and list the obligations",
+        kind="delegate",
+    )
+    problems = check_delegate(pointing)
+    assert any("cannot see" in p for p in problems), problems
+
+    usable = Example(
+        messages=[],
+        target="DELEGATE summarise a residential lease and list every tenant obligation",
+        kind="delegate",
+    )
+    assert check_delegate(usable) == []
+
+
 def test_validator_would_catch_a_leaked_path() -> None:
     from rewrite_dataset.build import Example
     from rewrite_dataset.validate import check_leakage

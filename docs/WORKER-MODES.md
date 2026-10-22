@@ -240,19 +240,57 @@ secret now lives in the **brief**, which is the real threat: an untrained worker
 restating context. That makes them test what actually matters, and it is why the
 floor is still demonstrably on the harness path.
 
-### Residual risk, stated plainly
+### The risk this left, and how it closed
 
 Forwarding only the brief means **the brief must be self-sufficient**. If a task
 needs the actual content — a document to summarise, a diff to review — and the
 worker writes a brief that references it without including it, the remote model
-cannot do the work.
+cannot do the work. Nothing fails when that happens: the provider is called, billed,
+and answers about a document it never saw.
 
-The prompt already requires the brief to "contain the work itself", and closing this
-gap properly means reinforcing that with content the task depends on. That is a
-prompt change, and per the lesson in `HANDOFF.md` §7b it needs validating against a
-real model on *meaning*, not shape — a single-token prompt edit once made a model
-emit the literal string `NO` as every answer. Deferred deliberately rather than
-shipped blind.
+The plan of record was to reinforce the prompt, which is why this stayed open for
+months: a prompt change needs validating against a real model on *meaning*, not
+shape (`HANDOFF.md` §7b — a single-token edit once made a model emit `NO` as every
+answer), and that needs a GPU.
+
+**`core/brief.py` closes it the way the privacy gate closed its own version of this
+problem.** The prompt asks the worker to generalise and `privacy/generalise.py` is
+the floor underneath, because a property that only holds when the model cooperates
+is not a property. Self-sufficiency is the same shape of claim, so it gets the same
+shape of answer: ask in the prompt, check deterministically, repair without the
+model.
+
+The check is pure (`inspect_brief`): does the brief point at material by position or
+possession — "the document I gave you", "this traceback", "review the above" — and
+if so, did it carry that material? Both halves are decidable from text.
+
+**What splits the repair in two is the protocol, not a preference.** `DELEGATE` is
+one line by construction (`decision.extract_delegate_reason` matches `(.+)$` under
+`re.MULTILINE`), so **a worker cannot paste a multi-line document into its brief**,
+and a nudge telling it to would be asking for something the protocol discards:
+
+| situation | repair | why |
+|---|---|---|
+| the material is in the conversation | `_delegate` attaches it under the brief | the worker could not have carried it in one line, so no turn is spent asking |
+| nothing is there to attach | one corrective turn (`brief_nudge`) | a short paste *does* fit on one line, and only the worker can supply it |
+
+The brief stays first and stays the request, and only the material it pointed at
+travels with it — the caller's other turns and the harness's system prompt still do
+not. That is the line between repairing a brief and reverting to forwarding the
+conversation, which is the bug this whole section is about. The gate runs over the
+result either way, so an attached document is redacted exactly like an authored
+brief (`tests/brief_test.py::test_the_gate_runs_over_attached_material`).
+
+Pinned by 46 tests in `tests/brief_test.py`; the six router-level ones all fail
+against the pre-repair behaviour. `R34` in [`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md)
+makes the same check a build-time gate on the dataset, because a label that needs the
+repair would train the worker to rely on it.
+
+**What is not claimed.** The detector is a heuristic over English phrasing, and the
+prompt itself was left alone deliberately — per `R30`, shipping a mechanism buys the
+right to say "this should help"; only a measurement buys "this helped by *n*". What
+*is* claimed is narrower and verified: an unanswerable request is no longer sent
+silently, and when one is repaired the dashboard says so (`brief_incomplete`).
 
 ---
 

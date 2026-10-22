@@ -634,6 +634,7 @@ td .btn { padding: 4px 10px; font-size: 11px; }
 .ev.k-ask_sent .k, .ev.k-ask_result .k, .ev.k-ask_rejected .k, .ev.k-knowledge_hit .k { color: #7c3aed; background: #f3ecfd; }
 .ev.k-privacy_sanitized .k { color: var(--warn); background: #faf4e8; }
 .ev.k-quota_skip .k { color: var(--warn); background: #faf4e8; }
+.ev.k-brief_incomplete .k { color: var(--warn); background: #faf4e8; }
 .ev.k-error .k { color: var(--bad); background: #fdecea; }
 .ev.k-cost_update .k { color: var(--ok); background: #e9f6ef; }
 

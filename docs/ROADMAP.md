@@ -287,16 +287,42 @@ Windows. `docker-compose.yml` stays for the server tier.
 **Avoid:** bundling weights in the wheel, vendoring llama.cpp source, and PyOxidizer
 (the author has stepped back from it).
 
-## Phase 4 — Delegation and guide quality
+## Phase 4 — Delegation and guide quality 🔶
 
-[`HANDOFF.md`](HANDOFF.md) step 2 is still open: **make the brief self-sufficient.**
-Forwarding only the worker's brief means a worker that writes "summarise the document
-I gave you" sends an unusable request. It needs a worker-prompt change validated
-against a real model on *meaning*, not shape — a single-token prompt edit once made a
-model answer `NO` to everything (`HANDOFF.md` §4), so this cannot be eyeballed. It was
-blocked on not having reliable local inference; Phases 1–2 unblock it.
+**The brief is self-sufficient, or the router makes it so.** ✅
+[`HANDOFF.md`](HANDOFF.md) step 2 — open since the authorship fix — is done, and not
+the way this page planned it.
 
-Mode 1's auto-ask also lands here or with M12 — it needs a turn boundary.
+The plan here was a worker-prompt change validated against a real model on *meaning*
+(`HANDOFF.md` §7b: a single-token edit once made a model answer `NO` to everything),
+which is exactly why it never happened — it needs a GPU and it cannot be eyeballed.
+The framing was the blocker. Self-sufficiency is the same shape of claim as
+generalisation, and generalisation is not left to the prompt: `privacy/generalise.py`
+is a **floor** under it, because a property that only holds when the model cooperates
+is not a property. `core/brief.py` is the same answer for the same reason — ask in the
+prompt, check deterministically, repair without the model — and none of it needs
+inference.
+
+What the check found along the way is the part worth keeping: **a `DELEGATE` brief is
+one line by construction** (`extract_delegate_reason` matches `(.+)$` under
+`re.MULTILINE`), so a worker *cannot* paste a document into it however it is asked.
+That is not a bug to work around; it decides the repair. When the material is in the
+conversation the router attaches it under the brief and spends no worker turn, because
+the protocol — not the model — is what made the brief incomplete. Only when there is
+nothing to attach (a short paste the worker gestured at) does the worker get one
+corrective turn, which it can answer instead. `R34` makes the same check a build-time
+gate on the dataset.
+
+Per `R30`, that is a mechanism, not a measured improvement: the claim is only that an
+unanswerable request is no longer sent silently, and that a repair is visible as a
+`brief_incomplete` event. The worker-prompt wording was deliberately left alone.
+
+**Still open here:**
+
+- the prompt-side half, when there is a tuned worker to validate it against — whether
+  a worker *asked* for self-sufficiency produces briefs that need no repair at all.
+  The `brief_incomplete` rate is the measurement, and it is now collectable.
+- Mode 1's auto-ask, which needs a turn boundary and lands with M12.
 
 ## Phase 5 — Deferred: aligning the worker to the user
 
@@ -323,6 +349,7 @@ Phase 0 is first because nothing below it can be measured honestly until the lau
 paths produce a contract-correct host. Phase 1 is second because Phase 2's number is
 only meaningful against a pinned runtime. Phase 2 is third because it is the product,
 and because GBNF may move the bar for free. Phase 3 can run in parallel with Phase 2
-— they touch different files. Phase 4 depends on Phase 2's worker being reliable
-enough to validate a prompt change against. Phase 5 is deferred, and its only claim on
+— they touch different files. Phase 4's deterministic half turned out not to depend
+on Phase 2 at all; only its prompt-side half needs a worker reliable enough to
+validate a prompt change against. Phase 5 is deferred, and its only claim on
 the present is the constraint above.
