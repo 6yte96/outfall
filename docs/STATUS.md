@@ -4,6 +4,7 @@
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
+- **how to carry the work forward, in order → [`NEXT-SESSION.md`](NEXT-SESSION.md)**
 - where it is going, and the two decisions that shape it → [`ROADMAP.md`](ROADMAP.md)
 - how we got here, decision by decision → [`HANDOFF.md`](HANDOFF.md)
 - the product picture and the invariant → [`WORKER-MODES.md`](WORKER-MODES.md)
@@ -95,7 +96,7 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **771 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
+| Test suite | **782 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
 | Lint / types | `ruff` clean, `mypy --strict` clean, 71 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Delegation payload | the worker's brief is what crosses, and a brief that points at material it could not carry is repaired before it is sent — attached, or one corrective worker turn — with the gate still over the result | `brief_test.py` (46), WORKER-MODES §5 |
 | Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
@@ -266,7 +267,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **771 tests**, `ruff` clean, `mypy --strict` clean.
+- **782 tests**, `ruff` clean, `mypy --strict` clean.
 - **GitHub Actions now runs them.** Every `ci` run had failed in ~10 seconds since
   the workflow was added on 2026-10-08: each step ran at the repo root, which has no
   `pyproject.toml`, so `uv sync --frozen` exited before a single test did. The jobs
@@ -292,6 +293,18 @@ declares — so the next surprise of this kind is one line in the probe, not one
 - **No tuned adapter yet.** The worker today is stock phi4-mini at 37.5 %.
 - The tuned release is not hosted; the 16 GB codespace is shut down, and `up()` boots
   it.
+- **A CUDA machine serves the worker on its CPU, silently.** The llama.cpp CUDA
+  build does not ship the CUDA runtime it links against, acquisition does not
+  fetch the companion archive, and `dlopen` of the backend fails with no error —
+  2.7 tok/s on a Tesla T4, measured. The gate does not catch it because it proves
+  liveness (the binary runs, it emits a token) and not capability. **This blocks
+  Phase 2's measurement**, because a score from that runtime describes nothing.
+  Diagnosed to the bottom in [`HANDOFF.md`](HANDOFF.md) §7m; the fix is
+  [`ROADMAP.md`](ROADMAP.md) §1.
+- **The AVX2 refusal may be obsolete.** `unsupported_reason()` blocks the
+  download on any x64 CPU without AVX2, but the build ships per-microarchitecture
+  CPU backends including `libggml-cpu-ivybridge.so` — this machine. Untested; if
+  it holds, local development stops needing a cloud box.
 - **M12** — the agent-to-agent layer, message bus and MCP — is planned, not started.
 - **Brief self-sufficiency is repaired, not yet measured.** `core/brief.py` stops an
   unanswerable delegation from being sent silently, but the detector is a heuristic
@@ -314,7 +327,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 771 passed
+uv run pytest -q                    # 782 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

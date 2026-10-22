@@ -1259,6 +1259,130 @@ against a tuned worker, which is now collectable because the event exists.
 
 ---
 
+## 7m. The Colab trip — four bugs in ten minutes, three fixed (2026-10-22)
+
+Phase 2's measurement had been "blocked on the VPS" for days. It was not: the
+block was that **this box cannot run an upstream llama.cpp build at all** (Ivy
+Bridge, no AVX2/FMA), so every code path downstream of acquisition had never
+executed anywhere. A free Colab T4 — `Tesla T4, 15360 MiB · avx2+fma · 2 cores`,
+driven through the `colab` CLI — executed them for the first time and broke on
+each one in turn.
+
+**The repo is private**, so the VM got its source by upload rather than `git
+clone`: a GitHub token on a disposable VM is not a trade worth making for a
+convenience.
+
+### 1. Every GPU machine downloaded NVIDIA's CUDA runtime instead of llama.cpp
+
+```
+  [1/3] llama-server
+         100%  566 MB
+  ✗ cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz unpacked but
+    contains no llama-server
+```
+
+The release ships `cudart-llama-…-bin-ubuntu-cuda-12.8-x64.tar.gz` beside
+`llama-…-bin-ubuntu-cuda-12.8-x64.tar.gz`. Identical tails; the cudart archive
+is NVIDIA's redistributable runtime, sorts first, and holds no server. Windows
+had the same trap. Every pattern is now anchored on `^llama-…-bin-`.
+
+The unpack check caught it — the design working — but acquisition could never
+succeed on a CUDA box. **The suite was green because the fixture was
+synthetic**: `ASSETS` had no `cudart-` entry. The real 36-asset listing of
+`b11724` is now a fixture and the tests assert no target of any shape can be
+handed a `cudart-` archive. A listing that resembles reality is not reality
+(**R25**).
+
+### 2. `outfall init` was the only thing that could see its own work
+
+It acquires a binary, proves it with `--version` and a one-token completion, and
+adopts it by calling `use_binary()` on its *own* runner instance — so that
+knowledge lived in one process. A gateway started afterwards checked
+`OUTFALL_LLAMACPP_BIN` and PATH, found neither, and answered a dashboard launch
+with *"no llama-server binary — … or run `outfall init` to fetch the pinned
+build"* to a user who had just run exactly that, on a machine where a proved
+binary sat in the cache. `LlamaCppRunner.binary` now falls back to
+`llama_release.runtime_dir()`, last, so an explicit choice still wins.
+
+### 3. The worker was saved as a 64-character hash
+
+```
+ok   /root/.outfall/models/a76437bf7f769e2366be97a14d1fdd2163f5a49838764ea6834e427102b3ffa0.gguf
+```
+
+Hugging Face resolves a `.gguf` link to a CDN path whose basename is the blob's
+SHA-256, and the destination was computed from the *final* hop. The config, the
+model library and every log line showed hex where a name belongs. Named from the
+requested URL now — which is also the safer rule: a redirect should not choose a
+filename on this disk.
+
+### 4. **Open.** A CUDA machine serves the worker on its CPU, silently
+
+With acquisition fixed, `init` completed: 165 MB CUDA build, proved, 2.4 GB
+GGUF, server started, token produced, config written. Then the baseline arm ran
+for twenty-five minutes without finishing, and the server log said why:
+
+```
+cmn init: llama threadpool init, n_threads = 1
+slot print_timing: prompt eval time = 38845.36 ms / 466 tokens (12.00 t/s)
+slot print_timing:        eval time = 53078.11 ms / 145 tokens ( 2.71 t/s)
+```
+
+2.7 tokens per second on a T4, and **no CUDA line anywhere in the log**. Cause,
+proved on the box:
+
+```
+$ ldd libggml-cuda.so | grep 'not found'
+        libcudart.so.12 => not found
+        libcublas.so.12 => not found
+$ ./llama-server --list-devices
+Available devices:
+  (none)
+$ LD_LIBRARY_PATH=<cudart dir> ./llama-server --list-devices
+Available devices:
+  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)
+```
+
+So the CUDA build genuinely needs the companion archive from finding 1 — not as
+the build, but *beside* it. Without it `dlopen` of the CUDA backend fails and
+llama.cpp falls back to CPU **with no error at any level**: the process starts,
+binds, answers, and generates. It passes `classify_smoke` (the binary runs) and
+`probe_completion` (it produces a token), because both are true.
+
+That is the lesson worth more than the fix: **our gate proves liveness, not
+capability.** The same shape as the silently-ignored Kaggle GPU flag in
+[`FAILURES.md`](FAILURES.md) — a flag accepted, ignored, and reported as success.
+`--list-devices` answers the real question, and the fix is both halves: fetch the
+cudart companion on the CUDA path, and require the device the chosen asset
+implies before adopting the binary (**R23**).
+
+The measurement was **not taken**. Scoring 30 rows at 2.7 t/s would have
+produced a number describing an accidental CPU runtime, which is not the runtime
+the bar is set on (**R29**), so `STATUS.md` still says 37.5.
+
+### A hypothesis this turned up, untested
+
+The build tree carries per-microarchitecture CPU backends —
+`libggml-cpu-ivybridge.so`, `-sandybridge`, `-haswell`, `-sse42`, `-skylakex`,
+`-x64`, and more. `unsupported_reason()` refuses to download on any x64 CPU
+without AVX2 because "a downloaded binary would die with SIGILL on its first
+kernel". That may simply no longer be true: llama.cpp dispatches to a matching
+CPU backend, and *ivybridge is this machine*. If it holds, the refusal is wrong,
+local development stops needing a cloud box, and the check should test the
+binary rather than predict from CPU flags — the smoke gate exists for exactly
+that kind of question. Ten minutes to settle: download the pinned CPU archive
+here and run `--list-devices`.
+
+### What the trip cost and bought
+
+Four round trips to the cloud, three commits, and a corrected runbook
+([`COLAB-MEASURE.md`](COLAB-MEASURE.md)) whose first draft was wrong in six
+places — the uv install path, the config location, the port, the clone, the
+process-reaping, and the timings. Every one of those was a thing this page would
+otherwise have asserted without checking.
+
+---
+
 ## 8. Known issues not yet addressed
 
 **All of the original seven are closed.** Secrets at rest, SSRF in model downloads

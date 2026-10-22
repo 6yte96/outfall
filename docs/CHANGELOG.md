@@ -6,6 +6,46 @@ All notable changes to outfall are tracked here. Format follows
 
 ## [Unreleased]
 
+### Fixed — three acquisition bugs, found by running on a real GPU
+
+A free Colab T4 executed the acquisition path for the first time: this
+development machine is Ivy Bridge, so `unsupported_reason()` refuses the
+download before any of that code runs, and every branch past it had never
+executed anywhere.
+
+- **Every GPU machine downloaded NVIDIA's CUDA runtime instead of llama.cpp.**
+  `cudart-llama-…-bin-ubuntu-cuda-12.8-x64.tar.gz` sits beside the build archive
+  with an identical tail, sorts first, and holds no `llama-server`. Patterns are
+  now anchored on `^llama-…-bin-`, and the real 36-asset listing of `b11724` is
+  a test fixture — the synthetic one had no `cudart-` entry, which is why the
+  suite was green.
+- **`outfall init` was the only thing that could see its own work.** It adopted
+  the proved binary on its own runner instance, so a gateway started afterwards
+  told the user to run `outfall init` — which they just had.
+  `LlamaCppRunner.binary` now falls back to the acquired runtime cache.
+- **A downloaded model was named after the final redirect**, so the worker
+  landed as a 64-character SHA-256. Named from the requested URL now.
+
+### Known — a CUDA machine serves the worker on its CPU
+
+The CUDA build does not ship the CUDA runtime it links against; `dlopen` of
+`libggml-cuda.so` fails for a missing `libcudart.so.12` and llama.cpp falls back
+to CPU **with no error** — 2.7 tok/s on a T4. The smoke gate passes because it
+proves the binary runs and emits a token, which are both true.
+
+Not fixed yet, and it blocks Phase 2's measurement. `docs/ROADMAP.md` §1 has the
+two-part fix: fetch the companion archive on the CUDA path, and make the gate
+require the device the chosen asset implies.
+
+### Added — the grammar arm proves the host applies the grammar
+
+A host that ignores an unknown body field answers 200 with ordinary text, so the
+constrained arm would have scored identically to the baseline and "the grammar
+changed nothing" would have been indistinguishable from "the grammar was never
+applied". `evaluate.py` now probes with a grammar whose language is a single
+string before scoring a row, and stops if the marker does not come back.
+
+
 ### Removed — the Ollama control plane, and the CI that never ran
 
 **Phase 0b.** Phase 0 deleted the Ollama *worker provider* and stopped there to keep

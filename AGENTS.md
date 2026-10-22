@@ -3,6 +3,10 @@
 Quick orientation for coding agents. **Read this before exploring.** Most questions are
 answered here; only dig into files when a task requires detail.
 
+> **Carrying the work forward? [`docs/NEXT-SESSION.md`](docs/NEXT-SESSION.md)**
+> is the pickup brief: what is blocking, what to do in which order, and what
+> needs a human.
+>
 > **Start with [`docs/STATUS.md`](docs/STATUS.md).** It is the current state: what the
 > product is, what is verified, the number that decides the fine-tune, and what happens
 > next. This file is the *map*; STATUS is the *state*; [`docs/HANDOFF.md`](docs/HANDOFF.md)
@@ -27,7 +31,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 771 pytest tests. |
+| `python/tests/` | 782 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -69,7 +73,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 771 passed
+uv run pytest              # 782 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -239,7 +243,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 771 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 782 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
