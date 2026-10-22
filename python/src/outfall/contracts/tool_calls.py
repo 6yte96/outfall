@@ -3,8 +3,10 @@
 The router **relays** tool calls; it never executes one. That makes this module a
 wire-shape boundary, not a tool surface: it normalizes what a model produced into
 a single canonical form so every hop (provider → router → gateway → harness)
-agrees, and converts back to the shape a specific runtime wants (Ollama takes
-object arguments; the OpenAI wire form takes a JSON string).
+agrees, and serializes it for the audit trail. A second converter used to live
+here for Ollama's object-shaped arguments; it went with the Ollama provider
+(`docs/ROADMAP.md` §0.1) — every host the product speaks to now takes the
+OpenAI wire form, where arguments are a JSON string.
 
 Canonical form is OpenAI's `message.tool_calls` entry —:
 
@@ -17,7 +19,6 @@ untrusted model output.
 
 from __future__ import annotations
 
-import contextlib
 import json
 from typing import Any
 
@@ -75,29 +76,6 @@ def normalize_tool_calls(raw: Any) -> list[ToolCall]:
     return out
 
 
-def to_ollama_tool_calls(calls: list[ToolCall]) -> list[dict[str, Any]]:
-    """Canonical entries → Ollama's `message.tool_calls` input shape.
-
-    Ollama's template renders `function.name` and `function.arguments` as JSON,
-    so arguments travel as the parsed object; a malformed JSON string is sent
-    through as a string rather than failing the whole request.
-    """
-    out: list[dict[str, Any]] = []
-    for call in calls:
-        fn = call.get("function") if isinstance(call, dict) else None
-        if not isinstance(fn, dict):
-            continue
-        name = fn.get("name")
-        if not isinstance(name, str) or not name:
-            continue
-        args = fn.get("arguments")
-        if isinstance(args, str):
-            with contextlib.suppress(json.JSONDecodeError):
-                args = json.loads(args)
-        out.append({"function": {"name": name, "arguments": args}})
-    return out
-
-
 def serialize_tool_calls(calls: Any) -> str:
     """Stable text for scanning/logging — the same bytes reach the detector."""
     if not calls:
@@ -113,5 +91,4 @@ __all__ = [
     "arguments_text",
     "normalize_tool_calls",
     "serialize_tool_calls",
-    "to_ollama_tool_calls",
 ]

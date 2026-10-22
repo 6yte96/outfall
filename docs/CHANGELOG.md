@@ -6,6 +6,48 @@ All notable changes to outfall are tracked here. Format follows
 
 ## [Unreleased]
 
+### Removed — the Ollama control plane, and the CI that never ran
+
+**Phase 0b.** Phase 0 deleted the Ollama *worker provider* and stopped there to keep
+the diff reviewable. What remained was a full control plane for a host the router
+refuses to serve: the `OllamaRunner` driver (daemon boot/stop/restart, `ps`, probe,
+list, pull, delete, log tail), `POST /api/models/pull`, `POST /api/runners/daemon`, a
+catalog of 30 library tags in the setup wizard, an installer that fetched
+`https://ollama.com/install.sh` and ran it, and the dashboard buttons for all of it.
+
+Three defects surfaced while removing it:
+
+- **`outfall train` ended with `ollama create`.** The fine-tune pipeline installed
+  the trained worker into the one host that cannot relay a tool call — a model
+  trained for tool turns, delivered where tool turns do not survive. `register` now
+  links the GGUF into the managed models directory and prints the `completions`
+  config patch.
+- **`/api/runners/log` had no backend left.** It tailed the Ollama daemon log and
+  nothing else, yet it is the diagnostic path for "the server is up and requests
+  hang". `LlamaCppRunner.tail_log()` now backs it and keeps working after the
+  process dies, which is the case that matters.
+- **`to_ollama_tool_calls()` was dead code** — exported, never called.
+
+`local.provider: "openai"` **stays**: "one runner" is about the local worker host,
+and a hosted chat model used as a Guide-mode worker is not a runner. No launch path,
+wizard or dashboard action can reach it, which the source scan in
+`tests/worker_host_conformance_test.py` enforces.
+
+### Fixed — GitHub Actions had never run the suite
+
+Every `ci` run failed in about ten seconds, on every push, since the workflow was
+added on 2026-10-08: the steps ran at the repo root, which has no `pyproject.toml`,
+so `uv sync --frozen` exited before a single test did. The jobs now run in `python/`.
+
+### Added — `.github/workflows/release.yml`
+
+Builds, verifies and publishes the wheel on a `v*` tag: the full suite, ruff, mypy, a
+check that the tag matches `pyproject.toml` (PyPI does not allow a version to be
+replaced), `uv build`, an installed-wheel smoke test from outside the checkout, then
+`uv publish --trusted-publishing always`. No API token in the repository; it needs a
+trusted publisher configured on PyPI first.
+
+
 ### Fixed — a delegation brief that the remote could not act on is repaired before it is sent
 
 The worker's brief is the whole request, and a brief that points at material still on

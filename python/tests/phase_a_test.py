@@ -221,12 +221,7 @@ class _FakeLlama:
     models_dir = "/tmp/does-not-exist"
 
 
-class _FakeOllama:
-    base_url = "http://localhost:11434"
-
-
 class _FakeManager:
     def __init__(self, router) -> None:
         self.router = router
-        self.ollama = _FakeOllama()
         self.llamacpp = _FakeLlama()

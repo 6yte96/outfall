@@ -8,7 +8,7 @@ How outfall reaches a machine. One command, three artifacts
 
 | channel | state | blocked on |
 |---|---|---|
-| **PyPI + `uv`** | **ready** — `uv build` produces a wheel and an sdist, metadata is complete, `py.typed` ships, and the console script runs from a clean venv | a release tag and `uv publish` |
+| **PyPI + `uv`** | **ready** — `uv build` produces a wheel and an sdist, metadata is complete, `py.typed` ships, the console script runs from a clean venv, and `.github/workflows/release.yml` does all of that on a `v*` tag | a trusted publisher configured on PyPI for this repo (workflow `release.yml`, environment `pypi`), then push the tag |
 | **Homebrew tap** | formula drafted (`homebrew/outfall.rb`) | `brew update-python-resources` to generate `url`, `sha256` and the per-dependency `resource` blocks — which needs the sdist on PyPI first |
 | **winget** | **not viable yet** | a native installer. See below. |
 | native installers | not started | Phase 3's last item; needs signing and notarization |
@@ -64,6 +64,23 @@ already have uv, so they are the ones the installer is actually for.
 - **A vendored llama.cpp source tree.** The build is pinned
   (`llama_release.PINNED_BUILD`) and fetched; vendoring it would make the wheel
   a C++ project.
+
+## Releasing
+
+```bash
+# the version lives in python/pyproject.toml; the tag must match it
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+That runs `release.yml`: the full suite, ruff, mypy, a tag-vs-version check, `uv
+build`, an installed-wheel smoke test from outside the checkout, then `uv publish
+--trusted-publishing always`. No API token lives in the repository — PyPI mints a
+short-lived one from the workflow's OIDC identity, which is also why the publisher
+has to be configured there first. Until it is, the publish job fails at its last
+step and nothing has been uploaded.
+
+The tag check is not ceremony: PyPI does not allow a version to be replaced, so a
+tag that disagrees with `pyproject.toml` burns a version number permanently.
 
 ## Checks that protect this
 

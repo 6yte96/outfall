@@ -32,7 +32,8 @@ ASK = (
 def _cfg(tmp: Path, audit: Path, tag: str = "a") -> Path:
     p = tmp / "config.json"
     p.write_text(json.dumps({
-        "local": {"provider": "ollama", "modelPath": "qwen2.5:1.5b", "nCtx": 4096},
+        "local": {"provider": "completions", "modelPath": "worker.gguf", "nCtx": 4096,
+                  "baseUrl": "http://127.0.0.1:8899/v1"},
         "providers": [
             {"name": "tea", "type": "openai-compat", "baseUrl": "https://example.invalid/v1",
              "apiKey": "sk-placeholder-0000000000000000"},

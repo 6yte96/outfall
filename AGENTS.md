@@ -27,7 +27,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 775 pytest tests. |
+| `python/tests/` | 771 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -69,13 +69,14 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 775 passed
+uv run pytest              # 771 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
 
-All three must be green before you call anything done. The suite is hermetic — it
-should be identical with an Ollama daemon running or not.
+All three must be green before you call anything done. The suite is hermetic — no
+network, no daemon, no GitHub: it builds its own archives and runs its own fake
+binaries, so the result does not depend on what is installed on the machine.
 
 ## Request flow (the heart)
 
@@ -122,7 +123,7 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `core/cost.py` | Cost tracker per provider tier (pricing `$ per M-token`). |
 | `core/knowledge.py` | Knowledge notes / caching for repeated asks. |
 | `core/request_log.py` | JSONL request log. |
-| `core/runners/` | **Dashboard control-plane layer** (not in TS): `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, and the smoke gate that proves a binary before it is adopted), `hardware.py` (nvidia-smi/CPU probe), `ollama.py` (daemon boot/pull), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
+| `core/runners/` | **Dashboard control-plane layer** (not in TS): `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, and the smoke gate that proves a binary before it is adopted), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
 | `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
@@ -142,7 +143,7 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 Public: `GET /health`, `/healthz`, `GET /dashboard` + `/dashboard/{asset}`.
 LLM: `POST /v1/chat/completions` (OpenAI), `POST /v1/messages` (Anthropic), `GET /v1/models` — all auth-gated; both chat endpoints stream SSE.
 Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|events(SSE)|setup|providers`,
-`POST /api/models/pull|download|download-url|convert|upload|register`, `/api/runtime/acquire`, `/api/runner/launch|stop`, `/api/runners/boot`,
+`POST /api/models/download|download-url|convert|upload|register`, `/api/runtime/acquire`, `/api/runner/launch|stop`, `/api/runners/boot`, `GET /api/runners/log`,
 `POST /api/worker/connect`, `POST /api/providers/key|test`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
 `POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only).
 Codespace worker host: `GET /api/codespace`, `POST /api/codespace/up|down`, `GET /api/codespace/log`
@@ -238,7 +239,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 775 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 771 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
@@ -264,11 +265,7 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
 
 ## Gotchas / environment
 
-- A few tests are environment-sensitive: `fallback_test.py`/`router_test.py` hit a **real
-  Ollama daemon** and fail if the configured model (e.g. `qwen2.5:3b`) isn't pulled. Run
-  `gateway_test.py`/`dashboard_test.py`/`router_test.py` etc. and check failure cause before
-  assuming a regression.
-- Env vars: `OUTFALL_MODELS_DIR`, `OUTFALL_OLLAMA_URL`, `OUTFALL_LLAMACPP_BIN`,
+- Env vars: `OUTFALL_MODELS_DIR`, `OUTFALL_LLAMACPP_BIN`,
   `OUTFALL_UNSLOTH_PYTHON`, `OUTFALL_DASHBOARD_DIR` (takes **precedence** over the
   packaged `gateway/site/`), `OUTFALL_RUNTIME_DIR` (where an acquired `llama-server`
   is cached, per build), `OUTFALL_BASE_MODEL` (train
@@ -278,7 +275,8 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
 - Dashboard SPA is vanilla JS (`site/app.js` + `styles.css`) — no build step; static updates
   serve immediately, no restart needed. Relative asset URLs break (page is at `/dashboard`,
   use `/dashboard/...` absolute paths).
-- Ollama local generation uses `timeout=None` on its httpx client (slow CPU inference).
+- The completion host uses a long client timeout (CPU inference on a small machine
+  is slow, and a timeout that fires mid-token looks like a broken worker).
 - **A worker's context changes the worker.** phi4-mini only keeps emitting tool calls inside
   its original window: above `nCtx` 4096 llama.cpp swaps Phi's long-rope factors in and the
   same prompt comes back as prose (measured 15/15 at 4096 vs 0/20 at 8192 — `docs/MODEL-RUNNERS.md`).
@@ -305,7 +303,7 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   and the tests that pin it. Read before changing the delegation path in
   `core/router.py` — that code was wrong once and every test passed anyway.
 - `docs/ASK-SPEC.md` — ask/envelope protocol details (Mode 1).
-- `docs/MODEL-RUNNERS.md` — dashboard runner layer (ollama/llama.cpp/unsloth).
+- `docs/MODEL-RUNNERS.md` — dashboard runner layer (llama.cpp, unsloth, codespace).
 - `docs/PYTHON-MIGRATION.md` — migration status; **M12** (agent-to-agent layer, message bus,
   MCP) is the planned next milestone. M0–M10 complete.
 - `README.md` — full user-facing docs + design rationale.

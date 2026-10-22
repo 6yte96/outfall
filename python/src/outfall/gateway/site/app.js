@@ -840,10 +840,7 @@ async function runLoad(key, payload, note) {
 function bindLoadActions() {
   const btn = (el) => el && el.addEventListener("click", () => {
     const act = el.dataset.load;
-    if (act === "pull") {
-      const v = $("m-pull").value.trim();
-      if (v) runLoad("models/pull", { model: v }, "pulling " + v);
-    } else if (act === "hf") {
+    if (act === "hf") {
       const repo = $("m-repo").value.trim();
       const file = $("m-file").value.trim();
       if (repo && file) runLoad("models/download", { repo, file }, "downloading " + file);
@@ -921,7 +918,7 @@ const modelDel = { id: null, at: 0 };
 
 async function deleteModel(btn) {
   const id = btn.dataset.del;
-  const runner = btn.dataset.runner || "ollama";
+  const runner = btn.dataset.runner || "llama.cpp";
   if (state.snap && state.snap.worker && state.snap.worker.activeModel === id) {
     toast("that model is the loaded worker — load a different one first");
     return;
@@ -1046,16 +1043,9 @@ function renderRunnerCards() {
     }
     const acts = [];
     if (!readOnly) {
-      if (r.id === "ollama") {
-        if (r.running) {
-          acts.push(`<button class="btn ghost sm" data-daemon="restart">restart</button>`);
-          acts.push(`<button class="btn ghost sm" data-daemon="stop">stop</button>`);
-        } else {
-          acts.push(`<button class="btn primary sm" data-daemon="boot">boot daemon</button>`);
-        }
-        acts.push(`<button class="btn ghost sm" data-log="ollama">log</button>`);
-      } else if (r.id === "llama.cpp" && r.running) {
-        acts.push(`<button class="btn ghost sm" data-runner-stop="llama.cpp">stop server</button>`);
+      if (r.id === "llama.cpp") {
+        if (r.running) acts.push(`<button class="btn ghost sm" data-runner-stop="llama.cpp">stop server</button>`);
+        acts.push(`<button class="btn ghost sm" data-log="llama.cpp">log</button>`);
       }
     }
     for (const hint of r.installHint || []) {
@@ -1069,9 +1059,6 @@ function renderRunnerCards() {
       <div class="rc-actions">${acts.join("")}</div>`;
     wrap.appendChild(el);
   }
-  for (const b2 of wrap.querySelectorAll("button[data-daemon]")) {
-    b2.addEventListener("click", () => runnerDaemon(b2, b2.dataset.daemon));
-  }
   for (const b2 of wrap.querySelectorAll("button[data-runner-stop]")) {
     b2.addEventListener("click", () => stopRunner(b2));
   }
@@ -1080,75 +1067,14 @@ function renderRunnerCards() {
   }
 }
 
-// stop/restart kill a daemon other tools on this machine may be using, so the
-// backend demands x-confirm-danger — the UI's two-click arm mirrors that rule.
-async function runnerDaemon(btn, action) {
-  if (action !== "boot" && !btn.dataset.arm) {
-    btn.dataset.arm = "1";
-    const label = btn.textContent;
-    btn.textContent = "sure?";
-    setTimeout(() => {
-      if (btn.isConnected) {
-        btn.dataset.arm = "";
-        btn.textContent = label;
-      }
-    }, 4000);
-    return;
-  }
-  btn.disabled = true;
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (action !== "boot") headers["x-confirm-danger"] = "true";
-    const out = await api("/api/runners/daemon", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ runner: "ollama", action }),
-    });
-    if (!out) return;
-    if (out.ok) toast(`ollama daemon ${action}${out.note ? " · " + out.note : out.stopped != null ? " · stopped " + out.stopped : ""}`);
-    else toast(out.error || `daemon ${action} failed`);
-    refreshAll("providers");
-  } catch (err) {
-    toast(String(err.message || err));
-  } finally {
-    btn.disabled = false;
-  }
-}
+/* ------------------------------------------------------------- server log */
 
-async function stopRunner(btn) {
-  if (!btn.dataset.arm) {
-    btn.dataset.arm = "1";
-    const label = btn.textContent;
-    btn.textContent = "sure?";
-    setTimeout(() => {
-      if (btn.isConnected) {
-        btn.dataset.arm = "";
-        btn.textContent = label;
-      }
-    }, 4000);
-    return;
-  }
-  btn.disabled = true;
-  try {
-    const out = await api("/api/runner/stop", { method: "POST", body: "{}" });
-    if (out && out.note) toast(out.note);
-    else toast("runner stopped");
-    refreshAll("providers");
-  } catch (err) {
-    toast(String(err.message || err));
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-/* ------------------------------------------------------------- daemon log */
-
-const logDrawer = { timer: null, runner: "ollama" };
+const logDrawer = { timer: null, runner: "llama.cpp" };
 
 async function openLog(runner) {
   logDrawer.runner = runner;
   $("log-drawer").classList.remove("hidden");
-  $("ld-title").textContent = runner + " daemon log";
+  $("ld-title").textContent = runner + " server log";
   await loadLog();
   if (logDrawer.timer) clearInterval(logDrawer.timer);
   logDrawer.timer = setInterval(loadLog, 3000);
@@ -1170,7 +1096,7 @@ async function loadLog() {
     const lines = out.lines || [];
     body.textContent = lines.length
       ? lines.join("\n")
-      : out.note || "no log yet — boot the daemon from here and it will write one";
+      : out.note || "no log yet — it is written when a worker is launched from here";
     body.scrollTop = body.scrollHeight;
   } catch (err) {
     body.textContent = String(err.message || err);
@@ -1875,16 +1801,15 @@ $("task-pill").addEventListener("click", () => switchTab("models"));
 const wiz = {
   open: false,
   step: 1,
-  provider: null, // "ollama" | "llama.cpp" | "unsloth"
+  provider: null, // "llama.cpp" | "unsloth"
   model: null, // catalog entry ({id,size,..}) or {local:true, id, runner}
   busy: false,
   pollTimer: null,
 };
 
 function wizCatalogKey(p) {
-  if (p === "llama.cpp") return "gguf";
   if (p === "unsloth") return "unsloth";
-  return "ollama";
+  return "gguf";
 }
 
 async function loadSetup() {
@@ -2165,8 +2090,6 @@ function renderWizRun() {
   const plan = [];
   if (m.local) {
     plan.push(["runner", wiz.provider], ["model", m.id], ["action", "launch as the worker"]);
-  } else if (wiz.provider === "ollama") {
-    plan.push(["runner", "ollama"], ["model", m.id], ["action", "pull from the ollama library, then launch"]);
   } else if (wiz.provider === "llama.cpp") {
     plan.push(["runner", "llama.cpp"], ["model", m.id], ["source", m.repo], ["action", "download the GGUF, then launch"]);
   } else {
@@ -2196,19 +2119,6 @@ async function wizExecute() {
       target = m.id;
       runner = m.runner || wiz.provider;
       setStatus("launching…");
-    } else if (wiz.provider === "ollama") {
-      if (!(state.setup.providers || []).find((p) => p.id === "ollama" && p.running)) {
-        setStatus("booting the ollama daemon…");
-        await api("/api/runners/boot", { method: "POST", body: "{}" });
-      }
-      setStatus("pulling " + m.id + " from the ollama library…");
-      await api("/api/models/pull", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: m.id }),
-      });
-      if (!(await waitForTask("pull", statusEl))) throw new Error("pull failed");
-      target = m.id;
     } else if (wiz.provider === "llama.cpp") {
       setStatus("downloading " + m.file + "…");
       await api("/api/models/download", {

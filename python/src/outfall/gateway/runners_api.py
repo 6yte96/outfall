@@ -1,7 +1,7 @@
 """Control-plane endpoints — the Local Model Command Center backend.
 
 Every runner operation the dashboard needs: unified snapshot (runners +
-models + hardware + tasks + worker), ollama pulls, HuggingFace GGUF downloads,
+models + hardware + tasks + worker), HuggingFace GGUF downloads,
 unsloth conversions, browser uploads, and the smart-launch/stop that hot-swaps
 the router's worker. Long ops run as background tasks with progress in the
 ledger; the SPA polls the snapshot.
@@ -50,20 +50,6 @@ async def _body_json(request: Request) -> dict | None:
     except json.JSONDecodeError:
         return None
     return body if isinstance(body, dict) else None
-
-
-async def handle_models_pull(gw: Any, request: Request) -> Any:
-    ro = _read_only(gw)
-    if ro:
-        return ro
-    body = await _body_json(request)
-    if body is None:
-        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
-    model = body.get("model")
-    if not isinstance(model, str) or not model.strip():
-        return JSONResponse(oai_error(400, "model is required"), status_code=400)
-    asyncio.create_task(_rm(gw).pull_model(model.strip()))
-    return JSONResponse({"ok": True, "task": "pull", "model": model.strip()})
 
 
 async def handle_models_download(gw: Any, request: Request) -> Any:
@@ -188,7 +174,7 @@ async def handle_api_setup(gw: Any, request: Request | None = None) -> Any:
 
 
 async def handle_setup_install(gw: Any, request: Request) -> Any:
-    """Install a runner (ollama / llama.cpp / unsloth) on the host."""
+    """Install a runner (llama.cpp / unsloth) on the host."""
     ro = _read_only(gw)
     if ro:
         return ro
@@ -196,8 +182,8 @@ async def handle_setup_install(gw: Any, request: Request) -> Any:
     if body is None:
         return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
     provider = body.get("provider")
-    if not isinstance(provider, str) or provider not in ("ollama", "llama.cpp", "unsloth"):
-        return JSONResponse(oai_error(400, "provider must be ollama, llama.cpp, or unsloth"), status_code=400)
+    if not isinstance(provider, str) or provider not in ("llama.cpp", "unsloth"):
+        return JSONResponse(oai_error(400, "provider must be llama.cpp or unsloth"), status_code=400)
     # The installer downloads and runs a vendor script as this user. It is
     # reachable from the same control plane as config, so it gets the same
     # explicit confirmation — a cross-origin page must not be able to start it.
@@ -269,8 +255,8 @@ async def handle_runner_boot(gw: Any, request: Request) -> Any:
     if body is None:
         return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
     runner = body.get("runner")
-    if not isinstance(runner, str) or runner not in ("ollama", "llama.cpp"):
-        return JSONResponse(oai_error(400, "runner must be 'ollama' or 'llama.cpp'"), status_code=400)
+    if not isinstance(runner, str) or runner != "llama.cpp":
+        return JSONResponse(oai_error(400, "runner must be 'llama.cpp' — the one worker host"), status_code=400)
     out = await _rm(gw).boot(runner)
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
@@ -316,33 +302,6 @@ async def handle_runtime_acquire(gw: Any, request: Request) -> Any:
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
 
-async def handle_runner_daemon(gw: Any, request: Request) -> Any:
-    """boot / stop / restart a runner daemon.
-
-    `stop` kills a process other tools on this machine may be using, so it
-    follows the same confirmation rule as provider removal: the UI must send
-    `x-confirm-danger: true`, otherwise 409. Without that header a stray click
-    (or a script replaying a request log) cannot take the daemon down.
-    """
-    ro = _read_only(gw)
-    if ro:
-        return ro
-    body = await _body_json(request)
-    if body is None:
-        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
-    runner = body.get("runner")
-    action = body.get("action")
-    if not isinstance(runner, str) or not isinstance(action, str):
-        return JSONResponse(oai_error(400, "runner and action are required"), status_code=400)
-    if action in ("stop", "restart") and request.headers.get("x-confirm-danger") != "true":
-        return JSONResponse(
-            oai_error(409, f"'{action}' stops the {runner} daemon — resend with x-confirm-danger: true"),
-            status_code=409,
-        )
-    out = await _rm(gw).daemon(runner, action)
-    return JSONResponse(out, status_code=200 if out.get("ok") else 400)
-
-
 async def handle_models_delete(gw: Any, request: Request) -> Any:
     """Delete a downloaded model. Irreversible, so it is danger-confirmed."""
     ro = _read_only(gw)
@@ -352,7 +311,7 @@ async def handle_models_delete(gw: Any, request: Request) -> Any:
     if body is None:
         return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
     model = body.get("model")
-    runner = body.get("runner") or "ollama"
+    runner = body.get("runner") or "llama.cpp"
     if not isinstance(model, str) or not model.strip():
         return JSONResponse(oai_error(400, "model is required"), status_code=400)
     if request.headers.get("x-confirm-danger") != "true":
@@ -365,20 +324,21 @@ async def handle_models_delete(gw: Any, request: Request) -> Any:
 
 
 async def handle_runner_log(gw: Any, request: Request) -> Any:
-    """Tail the daemon log the runner wrote at boot.
+    """Tail the log the managed `llama-server` wrote.
 
     Read-only, so it works on a read-only gateway. Reading is also the
-    diagnostic step for the common case: the daemon says it is running and
-    requests hang, and the log is the only place the reason appears.
+    diagnostic step for the common case — the server says it is running and
+    requests hang — and the log is the only place the reason appears. It
+    survives the process: a server that died is exactly when this is wanted.
     """
-    runner = request.query_params.get("runner") or "ollama"
+    runner = request.query_params.get("runner") or "llama.cpp"
     try:
         lines = int(request.query_params.get("lines") or 200)
     except ValueError:
         lines = 200
-    if runner != "ollama":
+    if runner != "llama.cpp":
         return JSONResponse({"runner": runner, "lines": [], "note": "no managed log for this runner"})
-    return JSONResponse({"runner": "ollama", "lines": _rm(gw).ollama.tail_log(max(1, min(lines, 2000)))})
+    return JSONResponse({"runner": "llama.cpp", "lines": _rm(gw).llamacpp.tail_log(max(1, min(lines, 2000)))})
 
 
 # ---------------------------------------------------------------------------
@@ -508,11 +468,9 @@ __all__ = [
     "handle_models_download",
     "handle_models_download_url",
     "handle_models_list",
-    "handle_models_pull",
     "handle_models_register",
     "handle_models_upload",
     "handle_runner_boot",
-    "handle_runner_daemon",
     "handle_runner_launch",
     "handle_runner_log",
     "handle_runner_stop",

@@ -2,10 +2,16 @@
 command center.
 
 The dashboard shows a wizard on first run: the user picks a runner
-(ollama / llama.cpp / unsloth — install it from here if missing, or just
-connect it if already on the machine), picks an open-source model from the
-curated catalog, and the worker is launched. A marker file at
-`~/.outfall/setup-done.json` records the choice and gates the wizard.
+(llama.cpp for the worker, or unsloth to convert weights for it — install it
+from here if missing, or just connect it if already on the machine), picks an
+open-source model from the curated catalog, and the worker is launched. A
+marker file at `~/.outfall/setup-done.json` records the choice and gates the
+wizard.
+
+The Ollama entry is gone, with its catalog of library tags and its installer:
+the worker runs on llama.cpp as a bare completion engine and nothing else
+(`docs/ROADMAP.md` §0.1), so a wizard that offered to `curl | sh` the Ollama
+installer was offering a host the router then refuses to serve.
 """
 
 from __future__ import annotations
@@ -30,47 +36,10 @@ SETUP_DIR = "~/.outfall"
 MARKER_FILE = "setup-done.json"
 
 # ---------------------------------------------------------------------------
-# curated catalogs of open-source models (sources: ollama library, HF GGUF,
-# unsloth bnb-4bit repos). Entries: id, size, quant, and the payload needed
-# to fetch/launch it on the chosen runner.
+# curated catalogs of open-source models (sources: HF GGUF, unsloth bnb-4bit
+# repos). Entries: id, size, quant, and the payload needed to fetch/launch it
+# on the chosen runner.
 # ---------------------------------------------------------------------------
-
-OLLAMA_CATALOG: list[dict] = [
-    {"id": "qwen2.5:0.5b", "size": "0.5B", "quant": "q8_0", "note": "tiny fast worker — great default"},
-    {"id": "qwen2.5:1.5b", "size": "1.5B", "quant": "q4_k_m", "note": "balanced worker"},
-    {"id": "qwen2.5:3b", "size": "3B", "quant": "q4_k_m", "note": "recommended worker"},
-    {"id": "qwen2.5:7b", "size": "7B", "quant": "q4_k_m", "note": "strong worker on 8GB+ ram"},
-    {"id": "qwen2.5:14b", "size": "14B", "quant": "q4_k_m", "note": "frontier-class local worker"},
-    {"id": "qwen3:1.7b", "size": "1.7B", "quant": "q4_k_m", "note": "next-gen tool calling"},
-    {"id": "qwen3:4b", "size": "4B", "quant": "q4_k_m", "note": "tool calling worker"},
-    {"id": "qwen3:8b", "size": "8B", "quant": "q4_k_m", "note": "strong tool calling"},
-    {"id": "qwen3:14b", "size": "14B", "quant": "bf16", "note": "heavy hitter"},
-    {"id": "llama3.2:1b", "size": "1B", "quant": "q4_k_m", "note": "tiny + fast"},
-    {"id": "llama3.2:3b", "size": "3B", "quant": "q4_k_m", "note": "solid small worker"},
-    {"id": "llama3.3:70b", "size": "70B", "quant": "q4_k_m", "note": "needs a big machine"},
-    {"id": "llama3.1:8b", "size": "8B", "quant": "q4_0", "note": "classic 8B"},
-    {"id": "gemma3:1b", "size": "1B", "quant": "q8_0", "note": "tiny teacher"},
-    {"id": "gemma3:4b", "size": "4B", "quant": "q4_k_m", "note": "good instruction follower"},
-    {"id": "gemma3:12b", "size": "12B", "quant": "q4_k_m", "note": ""},
-    {"id": "gemma3:27b", "size": "27B", "quant": "q4_k_m", "note": ""},
-    {"id": "gemma2:2b", "size": "2B", "quant": "q8_0", "note": ""},
-    {"id": "gemma2:9b", "size": "9B", "quant": "q4_k_m", "note": ""},
-    {"id": "phi4:14b", "size": "14B", "quant": "q4_k_m", "note": "strong reasoning"},
-    {"id": "phi3.5:3.8b", "size": "3.8B", "quant": "q4_k_m", "note": "compact and smart"},
-    {"id": "mistral:7b", "size": "7B", "quant": "q4_k_m", "note": "the classic"},
-    {"id": "mixtral:8x7b", "size": "47B", "quant": "q2_k", "note": "MoE — 47B total"},
-    {"id": "deepseek-r1:1.5b", "size": "1.5B", "quant": "q4_k_m", "note": "reasoning — small"},
-    {"id": "deepseek-r1:7b", "size": "7B", "quant": "q4_k_m", "note": "reasoning worker"},
-    {"id": "deepseek-r1:14b", "size": "14B", "quant": "q4_k_m", "note": "serious reasoning"},
-    {"id": "deepseek-r1:32b", "size": "32B", "quant": "q4_k_m", "note": ""},
-    {"id": "hermes3:8b", "size": "8B", "quant": "q4_k_m", "note": "tool-calling tuned"},
-    {"id": "tulu3:8b", "size": "8B", "quant": "q4_k_m", "note": ""},
-    {"id": "dolphin3:8b", "size": "8B", "quant": "q4_k_m", "note": ""},
-    {"id": "granite3-dense:2b", "size": "2B", "quant": "q4_k_m", "note": "fast enterprise"},
-    {"id": "granite3-dense:8b", "size": "8B", "quant": "q4_k_m", "note": ""},
-    {"id": "smollm2:1.7b", "size": "1.7B", "quant": "q4_k_m", "note": "tiny on-device"},
-    {"id": "smollm2:135m", "size": "135M", "quant": "q8_0", "note": "runs anywhere"},
-]
 
 GGFUF_CATALOG: list[dict] = [
     {
@@ -210,7 +179,6 @@ UNSLOTH_CATALOG: list[dict] = [
 
 def catalog_for(runner: str) -> list[dict]:
     return {
-        "ollama": OLLAMA_CATALOG,
         "llama.cpp": GGFUF_CATALOG,
         "unsloth": UNSLOTH_CATALOG,
     }.get(runner, [])
@@ -331,20 +299,9 @@ class SetupManager:
 
     async def state(self) -> dict:
         """Everything the wizard needs in one payload."""
-        up = await self.manager.ollama.is_up()
-        ollama_bin = self.manager.ollama.binary
         llama_bin = self.manager.llamacpp.binary
         unsloth_ok = await self.manager.unsloth.available_async()
-        ollama_running = up
         providers = [
-            {
-                "id": "ollama",
-                "name": "ollama",
-                "installed": bool(ollama_bin) or up,
-                "running": ollama_running,
-                "binary": ollama_bin,
-                "note": "managed model runtime — pulls from the ollama library",
-            },
             {
                 "id": "llama.cpp",
                 "name": "llama.cpp",
@@ -368,7 +325,7 @@ class SetupManager:
             "firstRun": self.first_run(),
             "chosen": chosen,
             "providers": providers,
-            "catalog": {"ollama": OLLAMA_CATALOG, "gguf": GGFUF_CATALOG, "unsloth": UNSLOTH_CATALOG},
+            "catalog": {"gguf": GGFUF_CATALOG, "unsloth": UNSLOTH_CATALOG},
             "hardware": hw.to_dict(),
             # Warn before the user commits to a worker this machine cannot run.
             "advisory": advise(hw, chosen.get("model") if chosen else None),
@@ -407,9 +364,7 @@ class SetupManager:
         t = self.manager._task
         t(key, 0, "queued", provider)
         try:
-            if provider == "ollama":
-                out = await self._install_ollama(key)
-            elif provider == "llama.cpp":
+            if provider == "llama.cpp":
                 out = await self._install_llamacpp(key)
             elif provider == "unsloth":
                 out = await self._install_unsloth(key)
@@ -426,30 +381,6 @@ class SetupManager:
         except Exception as err:
             t(key, 0, "error", str(err), done=True)
             return {"ok": False, "error": str(err)}
-
-    async def _install_ollama(self, key: str) -> dict:
-        t = self.manager._task
-        if self.manager.ollama.binary or await self.manager.ollama.is_up(0):
-            return {"ok": True, "provider": "ollama", "detail": "ollama is already on the machine"}
-        t(key, 5, "downloading", "official ollama installer")
-        try:
-            script = await self._fetch("https://ollama.com/install.sh")
-        except Exception as err:
-            return {"ok": False, "error": f"could not fetch the installer: {err}"}
-        os.makedirs(self.dir, exist_ok=True)
-        path = os.path.join(self.dir, "ollama-install.sh")
-        with open(path, "wb") as f:
-            f.write(script)
-        t(key, 25, "installing", "running the installer — root/sudo may be needed")
-        try:
-            code, out = await self._run(["sh", path], timeout=600)
-        except TimeoutError:
-            return {"ok": False, "error": "ollama installer timed out"}
-        except OSError as err:
-            return {"ok": False, "error": f"installer failed to run: {err}"}
-        if code != 0:
-            return {"ok": False, "error": "ollama installer failed", "detail": out[-400:]}
-        return {"ok": True, "provider": "ollama", "detail": "ollama installed — boot the daemon from the runners tab"}
 
     async def _install_llamacpp(self, key: str) -> dict:
         t = self.manager._task
@@ -555,7 +486,6 @@ __all__ = [
     "catalog_for",
     "GGFUF_CATALOG",
     "MARKER_FILE",
-    "OLLAMA_CATALOG",
     "SETUP_DIR",
     "UNSLOTH_CATALOG",
 ]

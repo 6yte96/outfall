@@ -427,12 +427,20 @@ def main() -> None:
     ap.add_argument("--model", help="run a live eval against this model")
     ap.add_argument(
         "--provider",
-        choices=("ollama", "ollama-raw", "completions"),
-        default="ollama",
-        help="ollama /api/chat (prompt-era rows), ollama raw /api/generate, or a "
-        "raw completions host — the last two score the rendered tool rows",
+        choices=("completions", "ollama", "ollama-raw"),
+        default="completions",
+        # The default is the runtime the product serves. It used to be `ollama`,
+        # which is how a stock model came out at 50.0 here and 37.5 on the host
+        # the worker actually runs on — a default that measures a different
+        # runtime is a default that moves the release bar (R29).
+        help="a raw completions host — the worker's real runtime and the default; "
+        "`ollama` (/api/chat, prompt-era rows) and `ollama-raw` (/api/generate) are "
+        "kept as comparison rigs only, since Ollama is not a worker host",
     )
-    ap.add_argument("--base-url", default="http://localhost:11434")
+    # Resolved after parsing, from the provider: the two rigs live on different
+    # ports and an unset --base-url silently pointing at the other one is a
+    # whole eval spent talking to nothing.
+    ap.add_argument("--base-url", default=None)
     ap.add_argument(
         "--grammar",
         action="store_true",
@@ -455,6 +463,8 @@ def main() -> None:
         print("\nPass --model <name> to score a live model.")
         return
 
+    if args.base_url is None:
+        args.base_url = "http://127.0.0.1:8899/v1" if args.provider == "completions" else "http://localhost:11434"
     if args.grammar and args.provider != "completions":
         ap.error("--grammar only applies to --provider completions (the worker's real runtime)")
     arm = " + grammar" if args.grammar else ""

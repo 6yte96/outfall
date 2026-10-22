@@ -8,9 +8,12 @@ page.
 > [`ROADMAP.md`](ROADMAP.md) §0.1 for why, and
 > [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 for the measurement. Every
 > launch path writes that provider and nothing else, which
-> `tests/worker_host_conformance_test.py` enforces by scanning the source. The
-> Ollama rows below describe a daemon/pull surface that is no longer a worker
-> host.
+> `tests/worker_host_conformance_test.py` enforces by scanning the source.
+>
+> **The Ollama surface is gone** as of Phase 0b: the driver, the daemon
+> boot/stop/restart endpoint, `POST /api/models/pull`, the library catalog, the
+> wizard's `curl | sh` installer, and the dashboard controls for all of it. It
+> had become a control plane for a host the router refuses to serve.
 
 The runners still converge on the same thing — a local OpenAI-compatible
 endpoint — so the router's worker stack and the ASK/privacy/delegation pipeline
@@ -20,7 +23,6 @@ never change: the panel just points `config.local` at the live server.
 
 | runner     | role                   | detection                                                | managed process            |
 |------------|------------------------|----------------------------------------------------------|----------------------------|
-| `ollama`   | ~~worker host~~ — **retired** (`docs/ROADMAP.md` §0.1); the daemon/pull surface is still here but cannot serve the worker | HTTP probe `GET /api/version` · `ollama` binary | `ollama serve` (one click) |
 | `llama.cpp`| GGUF server            | `llama-server` binary (PATH or env) · models dir scan    | `llama-server` subprocess  |
 | `unsloth`  | GGUF builder (not a server) | `import unsloth` probe via `python3` (env override)  | conversion subprocess      |
 | `codespace`| the same llama.cpp, hosted elsewhere | authenticated `gh` CLI (`gh auth status`) | codespace + `gh cs ports forward` |
@@ -29,7 +31,6 @@ never change: the panel just points `config.local` at the live server.
 
 | var                          | default                          |
 |------------------------------|----------------------------------|
-| `OUTFALL_OLLAMA_URL`    | `http://127.0.0.1:11434`         |
 | `OUTFALL_MODELS_DIR`    | `~/.outfall/models`         |
 | `OUTFALL_LLAMACPP_BIN`  | `llama-server` via PATH          |
 | `OUTFALL_UNSLOTH_PYTHON`| `python3`                        |
@@ -39,8 +40,8 @@ never change: the panel just points `config.local` at the live server.
 
 ## Smart launch
 
-`POST /api/runner/launch {model, runner?, nCtx?, nGpuLayers?}` picks the runner
-from the model (ollama library name → ollama; `.gguf` → llama.cpp), and the
+`POST /api/runner/launch {model, runner?, nCtx?, nGpuLayers?}` serves a `.gguf`
+on llama.cpp — the one worker host — and takes the
 flags from the hardware probe (`nvidia-smi` present → full offload `-ngl -1`,
 CPU-only → `-ngl 0` + conservative ctx 4096). The chosen config is hot-applied
 through `router.apply_config` — the worker reloads live, no gateway restart.
@@ -52,23 +53,23 @@ gateways get 403 on every POST)
 |--------|-------------------------|----------------------------------------------------|
 | GET    | `/api/runners`          | snapshot: hardware, runners, models, tasks, worker |
 | GET    | `/api/models`           | unified model library                              |
-| POST   | `/api/models/pull`      | `{model}` → ollama pull (task, live progress)      |
 | POST   | `/api/models/download`  | `{repo, file}` → HuggingFace GGUF (task)           |
 | POST   | `/api/models/convert`   | `{repo, quant}` → unsloth → GGUF (task)            |
 | POST   | `/api/models/upload`    | multipart `.gguf` from the browser (40 GB cap)     |
 | POST   | `/api/runtime/acquire`  | `{accelerator?, build?, download?}` → get and prove a `llama-server` (task) |
 | POST   | `/api/runner/launch`    | `{model, runner?, nCtx?, nGpuLayers?}` smart launch|
 | POST   | `/api/runner/stop`      | stop the managed llama.cpp server                  |
-| POST   | `/api/runners/boot`     | `{runner}` start daemon / validate binary          |
+| POST   | `/api/runners/boot`     | `{runner}` validate the `llama-server` binary      |
+| GET    | `/api/runners/log`      | tail the managed `llama-server` log — survives the process |
 | GET    | `/api/codespace`        | live inventory: `gh`, codespaces, tunnel (network) |
 | POST   | `/api/codespace/up`     | `{codespace?, repo?, machine?, idleTimeout?, modelUrl?, modelId?, llamaBuild?, llamaTarball?, nCtx?, remotePort?, localPort?, create?}` → task |
 | POST   | `/api/codespace/down`   | `{stop?, delete?}` · `delete` needs `x-confirm-danger` |
 | GET    | `/api/codespace/log`    | remote `llama-server.log` + the runner's own trace  |
 
-Long operations (pull/download/convert/codespace-up) return immediately and
+Long operations (download/convert/acquire/codespace-up) return immediately and
 report progress in the `tasks` ledger inside the snapshot; the SPA renders them
-as progress bars. Task statuses: `queued → pulling/downloading/converting/
-starting → done|error`.
+as progress bars. Task statuses: `queued → downloading/converting/starting →
+done|error`.
 
 ## Codespace worker host
 
@@ -119,8 +120,8 @@ same worker stack, just 2 compute-hours away.
 `/dashboard` now serves the bundled command center (`gateway/site/` — plain
 HTML/CSS/JS, no build step). Layout:
 
-- **runners** — per-runner card: status dot, binary/endpoint, one-click pull /
-  HF download / unsloth convert / upload, daemon boot
+- **runners** — per-runner card: status dot, binary/endpoint, one-click HF
+  download / unsloth convert / upload, stop server, and the server log
 - **model library** — unified table with per-row `launch`
 - **worker** — live config, ctx/gpu controls, reload/stop
 - **event console** — SSE `/api/events` stream with filters (ask / delegate /
@@ -133,5 +134,9 @@ The old React dashboard is gone from the repo (preserved at tag
 
 ## Verified end-to-end (dev machine, CPU only)
 
-`boot ollama daemon → pull qwen2.5:0.5b (progress 1→100) → launch (CPU probe →
-ctx 4096) → worker loaded → chat via /v1/chat/completions → "12*8 = 96"`
+`acquire a llama-server (or adopt one via OUTFALL_LLAMACPP_BIN) → download a
+GGUF (progress 1→100) → launch (CPU probe → ctx 4096, completion probe passes)
+→ worker loaded → chat via /v1/chat/completions`
+
+The older trace through an Ollama daemon and `ollama pull` is kept in
+[`HANDOFF.md`](HANDOFF.md); that path no longer exists.

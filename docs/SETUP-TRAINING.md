@@ -62,14 +62,15 @@ The command `outfall train all` runs these stages (each can be run alone):
 2. **data** – builds and validates the dataset (requires no training extras)
 3. **fit** – LoRA fine‑tuning (requires torch, transformers, peft, datasets)
 4. **eval** – scores base vs trained on held‑out tasks
-5. **gguf** – converts to GGUF for Ollama
-6. **register** – creates Ollama model
+5. **gguf** – converts to GGUF for llama.cpp
+6. **register** – links it into the managed models directory and prints the
+   `completions` config patch to serve it
 
 ## What the training produces
 
 - `~/.outfall/worker/adapter/` – LoRA adapter
 - `~/.outfall/worker/merged/` – merged base + adapter
-- Optional: GGUF file for Ollama
+- Optional: a GGUF a `llama-server` can serve
 
 ## Troubleshooting
 

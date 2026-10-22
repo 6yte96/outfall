@@ -218,8 +218,13 @@ REFUSED = {"ollama", "node-llama-cpp"}
 #: call. No launch path may produce it (the scan above enforces that); it is
 #: reachable only by hand-editing the config file.
 #:
-#: OPEN DECISION: under one-runner this may be worth deleting outright. It is
-#: pinned here so the choice is visible rather than assumed.
+#: DECIDED (2026-10-22): kept. "One runner" is about the *local* worker host —
+#: the thing llama.cpp replaced Ollama for — and this is not a runner at all:
+#: it is a machine with no local inference borrowing a hosted model for Guide
+#: mode, which is a configuration the product supports and nothing else covers.
+#: Deleting it would remove a working tier to make a slogan tidier. The scan
+#: above is what keeps it honest: no launch path, no wizard and no dashboard
+#: action may produce it, so it cannot be arrived at by accident.
 CHAT_ESCAPE_HATCH = {"openai"}
 
 

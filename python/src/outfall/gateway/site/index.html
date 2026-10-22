@@ -197,20 +197,13 @@
             <tbody id="model-rows"></tbody>
           </table>
         </div>
-        <div class="empty hidden" id="lib-empty">No models yet. Pull, download, convert, register, or upload one on the right.</div>
+        <div class="empty hidden" id="lib-empty">No models yet. Download, convert, register, or upload one on the right.</div>
       </section>
       <aside class="block">
         <div class="block-head">
           <h2>Add a model</h2>
         </div>
         <div class="load-forms">
-          <div class="lf">
-            <div class="lf-label">Ollama pull</div>
-            <div class="row gap">
-              <input id="m-pull" placeholder="qwen2.5:3b" spellcheck="false">
-              <button class="btn primary" data-load="pull">Pull</button>
-            </div>
-          </div>
           <div class="lf">
             <div class="lf-label">Hugging Face GGUF</div>
             <input id="m-repo" placeholder="unsloth/Qwen2.5-3B-GGUF" spellcheck="false">
@@ -255,7 +248,7 @@
     <section class="block">
       <div class="block-head">
         <h2>Transfers</h2>
-        <span class="micro-label">pull · download · convert</span>
+        <span class="micro-label">download · convert</span>
       </div>
       <div id="tasks" class="tasks"></div>
     </section>
@@ -265,7 +258,7 @@
     <div class="page-head">
       <div>
         <h1>Runtimes</h1>
-        <p class="page-sub">Ollama, llama.cpp, and Unsloth on this host. Start one before loading a worker.</p>
+        <p class="page-sub">llama.cpp — the worker host — and Unsloth, which builds GGUFs for it.</p>
       </div>
     </div>
     <div class="runner-grid" id="runner-cards"></div>
@@ -458,7 +451,7 @@
 <div id="log-drawer" class="log-drawer hidden">
   <div class="ld-card">
     <div class="ld-head">
-      <h3 id="ld-title">daemon log</h3>
+      <h3 id="ld-title">server log</h3>
       <div class="row gap">
         <button class="btn ghost sm" id="ld-refresh">refresh</button>
         <button class="btn ghost sm" id="ld-close">close</button>

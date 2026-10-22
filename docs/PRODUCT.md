@@ -84,8 +84,8 @@ outfall train plan          # Show what this machine can train
 outfall train data          # Build and validate dataset
 outfall train fit           # LoRA fine‑tuning
 outfall train eval          # Score base vs trained
-outfall train gguf          # Export GGUF for Ollama
-outfall train register      # Create Ollama model
+outfall train gguf          # Export GGUF for llama.cpp
+outfall train register      # Place it where the worker host looks, print the config
 ```
 
 **All stages are runnable independently** for resumable training.

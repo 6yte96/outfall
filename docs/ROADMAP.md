@@ -101,6 +101,38 @@ not and every test still passed.
 **Done when:** the conformance suite passes against a local `llama-server`, and the
 only `local.provider` a launch path can produce is `"completions"`.
 
+### Phase 0b — and the control plane for the host that is gone ✅
+
+Phase 0 removed the Ollama *worker provider* and deliberately stopped there, to keep
+the diff reviewable. What it left behind was a full control plane for a host the
+router now refuses to serve: the `OllamaRunner` driver (daemon boot / stop / restart,
+`ps`, probe, list, pull, delete, log tail), `POST /api/models/pull`,
+`POST /api/runners/daemon`, a 30-entry catalog of library tags in the setup wizard,
+an installer that fetched `https://ollama.com/install.sh` and ran it, and the
+dashboard buttons for all of it.
+
+All of it is gone. Three things found while removing it, each a real defect rather
+than tidying:
+
+- **`outfall train`'s last stage ran `ollama create`.** The whole fine-tune pipeline
+  ended by installing the trained worker into the one host that cannot relay a tool
+  call — a model trained for tool turns, delivered somewhere tool turns do not
+  survive. `register` now places the GGUF in the managed models directory and prints
+  the `completions` config patch.
+- **`/api/runners/log` had no backend left.** It was the Ollama daemon log and
+  nothing else, yet it is the diagnostic path for "the server says it is up and
+  requests hang". `LlamaCppRunner.tail_log()` now backs it, and keeps working after
+  the process dies — which is the case that matters, and the one `last_error`
+  already points at ("… — see &lt;path&gt;").
+- **`to_ollama_tool_calls()` was dead.** Exported, never called: the only consumer
+  was the deleted provider.
+
+The `openai` provider literal **stays**, and that decision is recorded in
+`tests/worker_host_conformance_test.py`: "one runner" is about the local worker host,
+and a hosted chat model used as a Guide-mode worker is not a runner at all. No launch
+path, wizard or dashboard action can produce it — the source scan enforces that — so
+it is reachable only by editing the config by hand.
+
 ## Phase 1 — Own the runtime ✅
 
 **Done.** The price of one runner, paid deliberately.

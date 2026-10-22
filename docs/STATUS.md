@@ -95,8 +95,8 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **775 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
-| Lint / types | `ruff` clean, `mypy --strict` clean, 72 source files | `uv run ruff check src tests`, `uv run mypy src` |
+| Test suite | **771 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
+| Lint / types | `ruff` clean, `mypy --strict` clean, 71 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Delegation payload | the worker's brief is what crosses, and a brief that points at material it could not carry is repaired before it is sent — attached, or one corrective worker turn — with the gate still over the result | `brief_test.py` (46), WORKER-MODES §5 |
 | Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
@@ -266,7 +266,13 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **775 tests**, `ruff` clean, `mypy --strict` clean.
+- **771 tests**, `ruff` clean, `mypy --strict` clean.
+- **GitHub Actions now runs them.** Every `ci` run had failed in ~10 seconds since
+  the workflow was added on 2026-10-08: each step ran at the repo root, which has no
+  `pyproject.toml`, so `uv sync --frozen` exited before a single test did. The jobs
+  now run in `python/`, and `.github/workflows/release.yml` builds, verifies and
+  publishes the wheel on a `v*` tag — including a check that the tag and
+  `pyproject.toml` agree, since PyPI does not allow a version to be replaced.
 - The tree is clean and synced with `origin/master`. The Kaggle snapshot is `git ls-files`,
   so commit the module you intend to train before starting a run.
 - `kaggle/` is the user's. The only edits there are the approved `cell_03_export.py`
@@ -308,7 +314,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 775 passed
+uv run pytest -q                    # 771 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

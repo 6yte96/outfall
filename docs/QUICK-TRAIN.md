@@ -88,10 +88,10 @@ cd python && uv run outfall train fit
 # Evaluate
 cd python && uv run outfall train eval
 
-# Export to GGUF for Ollama
+# Export to GGUF for the llama.cpp worker
 cd python && uv run outfall train gguf
 
-# Register Ollama model
+# Put the GGUF where the worker host looks, and print the config change
 cd python && uv run outfall train register
 ```
 

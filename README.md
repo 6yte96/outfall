@@ -85,7 +85,7 @@ user request
 | Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing. Pure, no I/O. |
 | Privacy gate | `privacy/` | Machine-context generalisation (paths, hosts, repo/org names, internal addresses) + credential detector (keys, emails, PII + enterprise patterns) → rescan → block. JSONL audit log. No model in the loop. |
 | Router | `core/router.py` | Single worker turn → privacy gate → delegate phase. Observable via events, costed per tier. |
-| Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus local workers (Ollama zero-dep, llama.cpp managed, or a hosted worker API). |
+| Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus the local worker — a llama.cpp server spoken to as a bare completion engine, or a hosted model used as a Guide-mode worker. |
 | Gateway | `gateway/` | FastAPI app exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the bundled vanilla SPA (no build step). |
 | Contract | `contracts/types.py` | `Delegation` / `DelegationResult` — designed so the remote can later run its own agent loop with tools. |
 
@@ -124,8 +124,9 @@ SPA committed as static assets under `python/src/outfall/gateway/site/` and
 served directly by the gateway. Edit it in place and reload the browser.
 
 Dependencies are kept minimal: `fastapi` + `uvicorn` + `httpx` + `pydantic`.
-Ollama needs no install at all; `llama.cpp` models are managed by the dashboard
-control plane.
+The worker's runtime is not a Python dependency: `outfall init` fetches a pinned
+`llama-server` and a GGUF, proves both, and writes the config — and the dashboard
+manages the models after that.
 
 ## Documentation
 
@@ -166,11 +167,15 @@ asyncio.run(main())
 ```jsonc
 {
   "local": {
-    "provider": "ollama",            // or "node-llama-cpp", "completions", "openai" (hosted worker API)
-    "modelPath": "qwen2.5:3b",       // ollama model / path to GGUF / hosted model id
-    "nCtx": 8192,
-    "baseUrl": "http://localhost:11434",
-    "apiKey": ""                     // required when provider is "openai"
+    // "completions" is the worker host: a llama.cpp server, which Outfall renders
+    // prompts for and parses replies from itself. "openai" is a hosted model used as
+    // a Guide-mode worker (it templates, so it cannot relay tool calls).
+    // "ollama" and "node-llama-cpp" are refused — see docs/WORKER-CONTRACT.md §3.
+    "provider": "completions",
+    "modelPath": "phi4-mini-Q4_K_M.gguf",   // the GGUF the server was started on
+    "nCtx": 4096,                            // above phi4-mini's window, calls become prose
+    "baseUrl": "http://127.0.0.1:8899/v1",
+    "apiKey": ""                             // required when provider is "openai"
   },
   "providers": [
     {
@@ -401,8 +406,8 @@ skips straight to SIGKILL.
 | STATUS | One-glance state: worker, remotes, privacy gate, session cost, quotas, token saver. First run shows a 3-step onboarding ("connect a model → add a provider → route tasks") that jumps straight into the right config section |
 | LIVE | Per-request event stream via SSE — delegation, privacy decisions, cost |
 | AUDIT | Searchable privacy audit log: what was rewritten, redacted, or blocked, with char deltas |
-| CONFIG | Point-and-click edits of the entire configuration: local worker (Ollama / GGUF / any OpenAI-compatible server, reloads live), providers (keys kept server-side, ✓ only), delegation targets with cost caps and fallback chains, privacy patterns. A raw-JSON editor stays available for everything else |
-| GUIDE | Drawer on the rail (?) — copy-paste setup for Ollama, node-llama-cpp, unsloth→GGUF workflows, OpenAI-compatible local servers, and remote providers |
+| CONFIG | Point-and-click edits of the entire configuration: local worker (a GGUF on the managed llama.cpp server, or any bare completion endpoint — reloads live), providers (keys kept server-side, ✓ only), delegation targets with cost caps and fallback chains, privacy patterns. A raw-JSON editor stays available for everything else |
+| GUIDE | Drawer on the rail (?) — copy-paste setup for the llama.cpp worker, unsloth→GGUF workflows, remote completion endpoints, and remote providers |
 
 Widening changes (disabling the privacy gate, enabling legacy
 delegation) require explicit confirmation in the UI; `serve --read-only` locks every form.
@@ -421,7 +426,9 @@ This package is deliberately **not** a coding agent toolkit:
   and building them here is what broke it before
 - the CLI is subcommands and plain text; the dashboard is one self-contained page — no TUI
   framework, no per-user frontend build (the SPA is bundled once at release time)
-- no model downloader — the sidecar (Ollama) owns model lifecycle
+- the model lifecycle is ours, because the runtime is: `outfall init` and the
+  dashboard acquire, verify and serve the GGUF, since a sidecar that templates the
+  tools block cannot host the worker at all (`docs/WORKER-CONTRACT.md` §3)
 - the remote stays a specialist, not an agent: `Delegation.allowedTools` is reserved for a
   future tool-permitted remote, but nothing sends your data there unfiltered
 

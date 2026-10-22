@@ -11,7 +11,7 @@ six bugs it avoids. The artifacts below are in
 | preserved coverage | 44.4 | **72.2** |
 
 - `worker-identity-adapter.tgz` — LoRA r=16 on `Qwen/Qwen2.5-1.5B-Instruct`, 67 MB.
-  Apply with `peft`, or merge into the base and convert to GGUF for Ollama.
+  Apply with `peft`, or merge into the base and convert to GGUF for llama.cpp.
 - `scores-t4.json` — full per-kind scores for both models.
 
 **Not committed as a merged model** — 3.1 GB of weights has no place in a git repo,

@@ -1,5 +1,11 @@
-"""Runner layer tests — hardware probe, ollama/llama.cpp drivers, smart-launch
-resolution, and the dashboard control-plane endpoints."""
+"""Runner layer tests — hardware probe, the llama.cpp driver, smart-launch
+resolution, and the dashboard control-plane endpoints.
+
+The Ollama driver's tests are gone with the driver (`docs/ROADMAP.md` §0.1).
+What is left of it here is deliberate: `_resolve_runner` still returns a retired
+hint verbatim so `launch` can say which host was asked for, and the two refusal
+tests pin that sentence.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +23,6 @@ from outfall.core.router import Outfall
 from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe
 from outfall.core.runners.llamacpp import LlamaCppRunner
 from outfall.core.runners.manager import RunnerManager
-from outfall.core.runners.ollama import OllamaRunner
 from outfall.gateway.gateway import LlmGateway
 
 # ---------------------------------------------------------------------------
@@ -53,78 +58,6 @@ def test_hardware_probe_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not hw.gpu
     assert default_n_gpu_layers(hw) == 0
     assert default_n_ctx(hw) == 4096
-
-
-# ---------------------------------------------------------------------------
-# Ollama driver
-# ---------------------------------------------------------------------------
-
-
-def _ollama_http(handler) -> httpx.AsyncClient:  # noqa: ANN001
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://ollama:11434")
-
-
-def test_ollama_list_and_pull(tmp_path) -> None:  # noqa: ANN001
-    progress: list[tuple[int, str]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/version":
-            return httpx.Response(200, json={"version": "0.6.2"})
-        if request.url.path == "/api/tags":
-            return httpx.Response(
-                200,
-                json={
-                    "models": [
-                        {
-                            "name": "qwen2.5:3b",
-                            "size": 1_939_000_000,
-                            "details": {"quantization_level": "Q4_K_M", "parameter_size": "3.1B"},
-                            "modified_at": "2026-01-01T00:00:00Z",
-                        }
-                    ]
-                },
-            )
-        if request.url.path == "/api/pull":
-            body = json.dumps({"status": "success", "completed": 10, "total": 10, "done": True}) + "\n"
-            return httpx.Response(200, content=body.encode())
-        return httpx.Response(404)
-
-    client = _ollama_http(handler)
-    runner = OllamaRunner(base_url="http://ollama:11434", client=client)
-
-    async def run() -> None:
-        assert await runner.is_up(0)
-        models = await runner.list_models()
-        assert models[0]["id"] == "qwen2.5:3b"
-        assert models[0]["quant"] == "Q4_K_M"
-
-        async def on_progress(pct: int, status: str) -> None:
-            progress.append((pct, status))
-
-        ok = await runner.pull("qwen2.5:3b", on_progress)
-        assert ok
-        assert progress[-1] == (100, "success")
-
-    import asyncio
-
-    asyncio.run(run())
-
-
-def test_ollama_down_returns_empty() -> None:
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda request: httpx.Response(503)),
-        base_url="http://ollama-down:11434",
-    )
-    runner = OllamaRunner(base_url="http://ollama-down:11434", client=client)
-
-    import asyncio
-
-    async def run() -> None:
-        assert not await runner.is_up(0)
-        assert await runner.list_models() == []
-        assert not await runner.pull("x")
-
-    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -227,22 +160,6 @@ class _StubLocal:
         return _StubStats()
 
 
-class _StubOllamaProbe:
-    def __init__(self, up: bool) -> None:
-        self.up = up
-        self.binary = "/usr/bin/ollama"
-        self.base_url = "http://127.0.0.1:11434"
-
-    async def is_up(self, *_a, **_k) -> bool:  # noqa: ANN002, ANN003
-        return self.up
-
-    async def list_models(self) -> list:
-        return []
-
-    async def aclose(self) -> None:  # noqa: ANN201
-        pass
-
-
 class _StubLlamacppProbe:
     def __init__(self) -> None:
         self._binary = None
@@ -285,7 +202,6 @@ def _manager_with(local_obj, cfg=_StubCfg) -> RunnerManager:  # noqa: ANN001
         config = SimpleNamespace(local=cfg)
 
     m = RunnerManager(_R())  # type: ignore[arg-type]
-    m.ollama = _StubOllamaProbe(False)
     m.llamacpp = _StubLlamacppProbe()
     m.unsloth = _StubUnslothProbe()
     return m
@@ -327,23 +243,6 @@ def test_snapshot_worker_status_not_loaded(tmp_path, monkeypatch) -> None:  # no
         w = snap["worker"]
         assert w["status"] == "not-loaded" and w["alive"] is False
         assert w["activeModel"] is None
-
-    asyncio.run(run())
-    asyncio.run(m.aclose())
-
-
-def test_worker_alive_ollama_probes_daemon(tmp_path) -> None:  # noqa: ANN001
-    import asyncio
-
-    cfg = _StubCfg()
-    cfg.provider = "ollama"
-    m = _manager_with(_StubLocal(), cfg)
-
-    async def run():
-        m.ollama.up = True
-        assert await m._worker_alive() is True
-        m.ollama.up = False
-        assert await m._worker_alive() is False
 
     asyncio.run(run())
     asyncio.run(m.aclose())
@@ -395,7 +294,7 @@ def _snapshot() -> dict:
         "runners": [],
         "models": [],
         "tasks": {},
-        "worker": {"provider": "ollama", "status": "not-loaded"},
+        "worker": {"provider": "completions", "status": "not-loaded"},
         "readOnly": False,
     }
 
@@ -405,9 +304,6 @@ class _StubRunners:  # noqa: D401
 
     async def snapshot_async(self) -> dict:
         return _snapshot()
-
-    async def pull_model(self, model: str) -> dict:
-        return {"ok": True}
 
     async def launch(
         self,
@@ -481,11 +377,60 @@ def test_runners_endpoint_validation(tmp_path) -> None:  # noqa: ANN001
     gw = _gateway_with_stub(tmp_path)
     with TestClient(gw.app) as client:
         h = {"Authorization": "Bearer t"}
-        assert client.post("/api/models/pull", json={}, headers=h).status_code == 400
-        assert client.post("/api/models/pull", json={"model": "x"}, headers=h).status_code == 200
         assert client.post("/api/models/download", json={"repo": "a/b"}, headers=h).status_code == 400
         assert client.post("/api/runner/launch", json={"model": "ok-model"}, headers=h).status_code == 200
         assert client.post("/api/runner/launch", json={"model": "nope.gguf"}, headers=h).status_code == 400
+    import asyncio
+
+    asyncio.run(gw.router.stop())
+
+
+def test_the_ollama_only_endpoints_are_gone(tmp_path) -> None:  # noqa: ANN001
+    """`/api/models/pull` and `/api/runners/daemon` were Ollama and nothing else.
+
+    A pull reaches the Ollama library; a daemon boot/stop/restart manages the
+    Ollama process. With one worker host there is nothing behind either, and an
+    endpoint that answers 400 forever is worse than one that is not there —
+    `docs/ROADMAP.md` §0.1.
+    """
+    gw = _gateway_with_stub(tmp_path)
+    with TestClient(gw.app) as client:
+        h = {"Authorization": "Bearer t"}
+        assert client.post("/api/models/pull", json={"model": "qwen2.5:3b"}, headers=h).status_code == 404
+        daemon = client.post("/api/runners/daemon", json={"runner": "ollama", "action": "stop"}, headers=h)
+        assert daemon.status_code == 404
+    import asyncio
+
+    asyncio.run(gw.router.stop())
+
+
+def test_the_runner_log_tails_llama_server(tmp_path) -> None:  # noqa: ANN001
+    """The log endpoint outlived its backend, so it was repointed, not deleted.
+
+    It is the diagnostic path for "the server says it is up and requests hang",
+    and llama-server writes the only record of why a GGUF was refused.
+    """
+    gw = _gateway_with_stub(tmp_path)
+    log = tmp_path / "llama-server-8899.log"
+    log.write_text("llama_model_load: error loading model\nsecond line\n", encoding="utf-8")
+
+    class _WithLog:
+        log_path = str(log)
+
+        def tail_log(self, lines: int = 200) -> list[str]:
+            return log.read_text(encoding="utf-8").splitlines()[-lines:]
+
+    gw.runners.llamacpp = _WithLog()  # type: ignore[attr-defined]
+    with TestClient(gw.app) as client:
+        h = {"Authorization": "Bearer t"}
+        r = client.get("/api/runners/log", headers=h)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["runner"] == "llama.cpp"
+        assert "error loading model" in body["lines"][0]
+
+        other = client.get("/api/runners/log?runner=ollama", headers=h).json()
+        assert other["lines"] == [] and "no managed log" in other["note"]
     import asyncio
 
     asyncio.run(gw.router.stop())
@@ -497,7 +442,7 @@ def test_runners_read_only_blocked(tmp_path) -> None:  # noqa: ANN001
         h = {"Authorization": "Bearer t"}
         assert client.get("/api/runners", headers=h).status_code == 200
         assert client.post("/api/runner/launch", json={"model": "x"}, headers=h).status_code == 403
-        assert client.post("/api/models/pull", json={"model": "x"}, headers=h).status_code == 403
+        assert client.post("/api/models/download", json={"repo": "a/b", "file": "c.gguf"}, headers=h).status_code == 403
     import asyncio
 
     asyncio.run(gw.router.stop())

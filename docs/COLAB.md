@@ -53,8 +53,9 @@ honest measure, and it is the one in the table. Reported both by
 A LoRA adapter plus the merged model, ready to serve:
 
 ```bash
-ollama create outfall-worker -f Modelfile          # see the last cell
-outfall serve                              # point local.modelPath at it
+# the GGUF from the last cell, served by the one worker host
+llama-server -m worker-identity-f16.gguf --port 8899 --ctx-size 4096
+outfall serve                              # point local.modelPath at the file
 ```
 
 ## Before you start
@@ -279,7 +280,7 @@ tok.save_pretrained("out/worker-identity/merged")
 print("saved")
 ```
 
-Merge to GGUF for Ollama. `llama.cpp` is the practical path:
+Merge to GGUF, which is what the worker host serves:
 
 ```python
 !pip -q install -q gguf huggingface_hub
@@ -291,20 +292,24 @@ snapshot_download("unsloth/Qwen2.5-1.5B-Instruct-GGUF", local_dir="base-gguf")
     --outfile worker-identity-f16.gguf --outtype f16
 ```
 
-Download to your machine, build the model, and point outfall at it:
+Download the GGUF to your machine, serve it, and point outfall at it:
 
 ```bash
-ollama create outfall-worker -f Modelfile
-outfall config          # set local.modelPath to "outfall-worker"
+mv worker-identity-f16.gguf ~/.outfall/models/
+llama-server -m ~/.outfall/models/worker-identity-f16.gguf --port 8899 --ctx-size 4096
+outfall config          # local.provider "completions", modelPath the file name,
+                        # baseUrl http://127.0.0.1:8899/v1, nCtx 4096
 ```
 
-`Modelfile`:
+Or launch it from the dashboard's model library, which starts the server, probes it
+for a token and writes that config itself.
 
-```
-FROM ./worker-identity-f16.gguf
-PARAMETER temperature 0.2
-PARAMETER num_ctx 8192
-```
+**No `Modelfile`, and no Ollama.** A host that applies its own chat template wraps
+the tools block in OpenAI's shape and the worker answers with prose instead of a
+call (`WORKER-CONTRACT.md` §3) — which is the one behaviour this fine-tune exists to
+produce. `nCtx` is 4096 rather than 8192 for the same reason: above phi4-mini's
+original window llama.cpp swaps the long-rope factors in and calls become prose
+(15/15 at 4096, 0/20 at 8192).
 
 ## What the gate still does
 

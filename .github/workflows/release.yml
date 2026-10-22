@@ -1,0 +1,90 @@
+name: release
+
+# Publishing to PyPI, on a tag. Three artifacts ship independently
+# (docs/ROADMAP.md §0.2) and this is the one that is ours: the app wheel. The
+# `llama-server` build and the GGUF are fetched at first run, so a release here
+# never carries weights.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: python
+
+jobs:
+  # The same gate as `ci`, repeated rather than referenced: a tag can be pushed
+  # to a commit `ci` never ran on, and "it was green on master" is not the same
+  # statement as "it is green at this tag".
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: Tests
+        run: uv run pytest -q
+      - name: Lint
+        run: uv run ruff check src tests tools
+      - name: Types
+        run: uv run mypy src
+
+      # A tag that disagrees with the version in pyproject.toml publishes
+      # something nobody asked for, under a number that is already taken or
+      # already skipped. PyPI will not let it be replaced afterwards, so it is
+      # checked here instead.
+      - name: The tag and the package version must agree
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(uv run python -c 'import tomllib,pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
+          echo "tag=$tag pyproject=$pkg"
+          test "$tag" = "$pkg" || {
+            echo "::error::tag v$tag does not match pyproject version $pkg"
+            exit 1
+          }
+
+      - name: Build distributions
+        run: uv build
+
+      # The wheel is what users get, so it is exercised the way they get it:
+      # installed into a clean environment, outside the checkout. This is the
+      # check that caught `outfall train` raising ModuleNotFoundError and
+      # OUTFALL_DASHBOARD_DIR never applying (docs/ROADMAP.md §3).
+      - name: The installed wheel has to work
+        run: |
+          cd /tmp
+          uv run --isolated --with "$GITHUB_WORKSPACE"/python/dist/outfall-*.whl -- \
+            python -c "import outfall; print('import ok', outfall.__version__)"
+          uv run --isolated --with "$GITHUB_WORKSPACE"/python/dist/outfall-*.whl -- \
+            outfall --help > /dev/null && echo "console script ok"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: python/dist/
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    # Trusted publishing: PyPI mints a short-lived token from this workflow's
+    # OIDC identity, so there is no API token in the repository to leak or
+    # rotate. It needs a publisher configured on PyPI for this repo, workflow
+    # and environment — until that exists this job fails at the last step and
+    # nothing has been uploaded.
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: python/dist/
+      - name: Publish
+        run: uv publish --trusted-publishing always

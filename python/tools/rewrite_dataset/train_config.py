@@ -35,8 +35,8 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 # Base models worth trying
 #
-# All are Qwen2.5 or a Llama derivative, both of which ship an Ollama build, so
-# the same artefact you train is the one you serve locally.
+# All are Qwen2.5 or a Llama derivative, both of which convert cleanly to GGUF,
+# so the same artefact you train is the one a llama-server serves locally.
 # ---------------------------------------------------------------------------
 
 CANDIDATE_BASES = {

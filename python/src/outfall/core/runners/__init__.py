@@ -17,16 +17,14 @@ if TYPE_CHECKING:  # keeps the names visible to mypy and to editors
     from outfall.core.runners.hardware import HardwareProbe, probe
     from outfall.core.runners.llamacpp import LlamaCppRunner
     from outfall.core.runners.manager import RunnerManager
-    from outfall.core.runners.ollama import OllamaRunner
     from outfall.core.runners.unsloth import UnslothRunner
 
-__all__ = ["HardwareProbe", "LlamaCppRunner", "OllamaRunner", "RunnerManager", "UnslothRunner", "probe"]
+__all__ = ["HardwareProbe", "LlamaCppRunner", "RunnerManager", "UnslothRunner", "probe"]
 
 _LAZY: dict[str, str] = {
     "HardwareProbe": "hardware",
     "probe": "hardware",
     "LlamaCppRunner": "llamacpp",
-    "OllamaRunner": "ollama",
     "RunnerManager": "manager",
     "UnslothRunner": "unsloth",
 }

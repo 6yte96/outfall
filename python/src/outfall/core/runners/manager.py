@@ -1,9 +1,9 @@
 """Runner manager — the control plane between the dashboard and the runners.
 
-Owns the three runner drivers, the hardware probe, the task ledger (pull /
-download / convert), and the smart-launch resolution: a model pick decides the
-runner (ollama library → ollama daemon; GGUF → llama.cpp server) and the
-hardware probe decides the flags (GPU → full offload, CPU → conservative ctx).
+Owns the runner drivers, the hardware probe, the task ledger (download /
+convert), and the smart-launch resolution: a GGUF pick goes to a llama.cpp
+server — the one worker host (`docs/ROADMAP.md` §0.1) — and the hardware probe
+decides the flags (GPU → full offload, CPU → conservative ctx).
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from outfall.core.runners import llama_release
 from outfall.core.runners.codespace import DEFAULT_N_CTX, CodespaceRunner, strip_markers
 from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe_async
 from outfall.core.runners.llamacpp import LlamaCppRunner
-from outfall.core.runners.ollama import DEFAULT_URL, OllamaRunner
 from outfall.core.runners.unsloth import UnslothRunner
 from outfall.core.secure_io import write_private
 
@@ -35,13 +34,11 @@ class RunnerManager:
     def __init__(
         self,
         router: Outfall,
-        ollama_url: str | None = None,
         models_dir: str | None = None,
         llamacpp_bin: str | None = None,
         state_path: str | None = None,
     ) -> None:
         self.router = router
-        self.ollama = OllamaRunner(ollama_url or os.environ.get("OUTFALL_OLLAMA_URL") or DEFAULT_URL)
         self.llamacpp = LlamaCppRunner(
             models_dir or os.environ.get("OUTFALL_MODELS_DIR") or DEFAULT_MODELS_DIR,
             llamacpp_bin or os.environ.get("OUTFALL_LLAMACPP_BIN"),
@@ -133,16 +130,14 @@ class RunnerManager:
 
     async def _worker_alive(self) -> bool:
         """Live liveness probe for the current worker — config presence is
-        not reality: a managed llama-server can die, an endpoint can vanish,
-        an ollama daemon can stop. The snapshot's `worker.status` mirrors
-        what this probe reports on every poll."""
+        not reality: a managed llama-server can die and an endpoint can
+        vanish. The snapshot's `worker.status` mirrors what this probe reports
+        on every poll."""
         if self.router.local is None:
             return False
         cfg = self.router.config.local
         if cfg is None or cfg.provider == "node-llama-cpp":
             return True  # in-process engine — cannot die independently
-        if cfg.provider == "ollama":
-            return await self.ollama.is_up()
         base = (cfg.base_url or "").rstrip("/")
         if not base:
             return False
@@ -158,37 +153,12 @@ class RunnerManager:
 
     async def snapshot_async(self) -> dict:
         """Full control-plane snapshot. Async → runner health checks are live
-        but cached (ollama 3s, hardware probe computed lazily below)."""
+        (the hardware probe is computed lazily below)."""
         hw = await probe_async()
-        ollama_up = await self.ollama.is_up()
-        ollama_models = await self.ollama.list_models() if ollama_up else []
         gguf_models = self.llamacpp.list_models()
         unsloth_ok = await self.unsloth.available_async()
 
-        # `running` alone is not enough to trust the worker. A daemon can answer
-        # /api/version in milliseconds and then take minutes on /api/chat, and
-        # the dashboard would show a healthy green dot the whole time. Probe
-        # latency is what distinguishes "up" from "up and actually usable".
-        ollama_probe = await self.ollama.probe() if ollama_up else {"up": False}
-        loaded = await self.ollama.ps() if ollama_up else []
-
         runners = [
-            {
-                "id": "ollama",
-                "name": "ollama",
-                "available": True,
-                "running": ollama_up,
-                "binary": self.ollama.binary,
-                "endpoint": self.ollama.base_url,
-                "detected": ollama_up or self.ollama.binary is not None,
-                "modelCount": len(ollama_models),
-                "latencyMs": ollama_probe.get("latencyMs"),
-                "version": ollama_probe.get("version", ""),
-                # Set when the socket answers but something is wrong. Surfaced
-                # verbatim in the UI instead of being swallowed.
-                "probeError": ollama_probe.get("error"),
-                "loaded": loaded,
-            },
             {
                 "id": "llama.cpp",
                 "name": "llama.cpp",
@@ -212,7 +182,7 @@ class RunnerManager:
             },
         ]
 
-        models = [*ollama_models, *gguf_models]
+        models = list(gguf_models)
         for m in models:
             m["size"] = _fmt_gb(int(m.get("sizeBytes") or 0))
 
@@ -521,35 +491,11 @@ class RunnerManager:
         return {"lines": remote, "runnerLog": self.codespace.log_lines[-lines:]}
 
     async def boot(self, runner: str) -> dict:
-        if runner == "ollama":
-            started = await self.ollama.start_daemon()
-            if not started:
-                return {"ok": False, "error": "ollama is not running and the binary was not found"}
-            return {"ok": True, "runner": "ollama", "endpoint": self.ollama.base_url}
         if runner == "llama.cpp":
             if self.llamacpp.binary is None:
                 return {"ok": False, "error": "llama-server binary not found"}
             return {"ok": True, "runner": "llama.cpp", "binary": self.llamacpp.binary}
         return {"ok": False, "error": f"unknown runner '{runner}'"}
-
-    async def daemon(self, runner: str, action: str) -> dict:
-        """Full lifecycle control over a runner daemon: boot / stop / restart.
-
-        `stop` is deliberately a *daemon* kill rather than a model unload.
-        Ollama has no unload call, and a daemon that answers /api/version while
-        inference hangs — which is what loading a model larger than RAM looks
-        like — has no other recovery. So this is the reset button, and it is the
-        only operation here the UI must confirm.
-        """
-        if runner != "ollama":
-            return {"ok": False, "error": f"runner '{runner}' has no managed daemon"}
-        if action == "boot":
-            return await self.boot(runner)
-        if action == "stop":
-            return await self.ollama.stop_daemon()
-        if action == "restart":
-            return await self.ollama.restart_daemon()
-        return {"ok": False, "error": f"unknown action '{action}'"}
 
     async def delete_model(self, model: str, runner: str) -> dict:
         """Remove a downloaded model.
@@ -557,13 +503,6 @@ class RunnerManager:
         Disk is the scarce resource locally, and a 4.4 GB model the user has
         finished with should not require finding a terminal.
         """
-        if runner == "ollama":
-            if not await self.ollama.is_up():
-                return {"ok": False, "error": "ollama daemon is not running"}
-            ok = await self.ollama.delete(model)
-            if ok:
-                return {"ok": True, "model": model, "runner": "ollama"}
-            return {"ok": False, "error": f"ollama refused to delete '{model}'"}
         if runner == "llama.cpp":
             m = self.llamacpp.find_model(model)
             if m is None:
@@ -590,19 +529,6 @@ class RunnerManager:
     # ------------------------------------------------------------------
     # long-running tasks
     # ------------------------------------------------------------------
-
-    async def pull_model(self, model: str) -> dict:
-        self._task("pull", 0, "queued", model)
-        if not await self.ollama.is_up(0):
-            self._task("pull", 0, "error", "ollama daemon is not running", done=True)
-            return {"ok": False, "error": "ollama daemon is not running"}
-
-        async def on_progress(pct: int, status: str) -> None:
-            self._task("pull", pct, status, model)
-
-        ok = await self.ollama.pull(model, on_progress)
-        self._task("pull", 100 if ok else 0, "done" if ok else "error", model, done=True)
-        return {"ok": ok, "error": None if ok else f"pull of '{model}' failed"}
 
     async def download_model(self, repo: str, file: str) -> dict:
         self._task("download", 1, "downloading", f"{repo}/{file}")
@@ -732,7 +658,6 @@ class RunnerManager:
         if self._probe_client is not None:
             await self._probe_client.aclose()
             self._probe_client = None
-        await self.ollama.aclose()
         await self.llamacpp.aclose()
         await self.codespace.aclose()
 

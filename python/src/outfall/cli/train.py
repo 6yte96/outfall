@@ -1,7 +1,7 @@
 """`outfall train` — fine-tune the worker without knowing how.
 
 A user should not have to know what a LoRA is, which base model fits their
-machine, or how to get from safetensors to something Ollama loads. The stages are
+machine, or how to get from safetensors to a GGUF a llama-server serves. The stages are
 exposed individually so a failed run is resumable and a curious user can see what
 each step did.
 """
@@ -49,19 +49,19 @@ Stages (run in order; each can be run alone):
   data                Build and validate the dataset
   fit                 Train the LoRA adapter
   eval                Score base vs trained on held-out tasks
-  gguf                Convert to GGUF for Ollama
-  register            Create the Ollama model and print the config change
+  gguf                Convert to GGUF for llama.cpp
+  register            Put the GGUF where the worker host looks, and print the config change
 
   all                 plan data fit eval gguf register   (default)
 
 Options:
   --base <hf-id>      Override the base model (default: chosen from your hardware)
   --out <dir>         Working directory   (default: ~/.outfall/worker)
-  --name <name>       Ollama model name   (default: outfall-worker)
+  --name <name>       Name for the exported GGUF   (default: outfall-worker)
   --epochs <n>        Override epoch count
   --only <stage>      Run a single stage
   --skip-eval         Skip scoring (faster, but you lose the before/after numbers)
-  --skip-gguf         Stop after the adapter; skip llama.cpp and Ollama
+  --skip-gguf         Stop after the adapter; skip the GGUF export and registration
 
 Examples:
   outfall train plan                 # what would happen here?
@@ -158,10 +158,11 @@ async def main(args: list[str], config: str | None = None) -> None:
         results["register"] = worker_train.register(
             Path(results.get("gguf", {}).get("gguf", out_dir / f"{name}.gguf")), name
         )
-        if results["register"].get("ok"):
-            print(f"-> created ollama model '{name}'")
-            print(f"   {results['register']['next']}\n")
+        reg = results["register"]
+        if reg.get("ok"):
+            print(f"-> {reg['how']}: {reg['path']}")
+            print(f"   {reg['next']}\n")
         else:
-            print(f"-> could not create the Ollama model: {results['register'].get('error')}\n")
+            print(f"-> could not place the GGUF: {reg.get('error')}\n")
 
     print(f"total {time.time() - t0:.0f}s")

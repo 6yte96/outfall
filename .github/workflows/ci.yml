@@ -5,9 +5,20 @@ on:
     branches: [master, main]
   pull_request:
 
-# The suite is fully mocked and must stay that way: it is verified both with a
-# live Ollama daemon and with none running, and the results must be identical.
-# Anything that reaches the network belongs in a test with a mock transport.
+# The suite is fully mocked and must stay that way: no network, no daemon, no
+# GitHub — it builds its own archives and runs its own fake binaries, so a run
+# here and a run on a developer's machine cannot disagree. Anything that reaches
+# the network belongs in a test with a mock transport.
+#
+# Every `run` step happens in `python/`, which is where the project is: the repo
+# root has no `pyproject.toml`, so `uv sync` there fails with "No `pyproject.toml`
+# found in current directory or any parent directory". Without this block every
+# job in this file failed in ~10 seconds, on every push, from the day it was
+# added — a red gate nobody could read is the same as no gate.
+defaults:
+  run:
+    working-directory: python
+
 jobs:
   test:
     runs-on: ubuntu-latest

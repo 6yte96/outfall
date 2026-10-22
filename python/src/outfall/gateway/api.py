@@ -310,13 +310,16 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
         if not isinstance(lc, dict):
             return False, "local must be an object"
         l_out: dict[str, Any] = {}
-        if not isinstance(lc.get("provider"), str) or lc["provider"] not in (
-            "node-llama-cpp",
-            "ollama",
-            "openai",
-            "completions",
-        ):
-            return False, "local.provider must be node-llama-cpp, ollama, openai, or completions"
+        # `ollama` and `node-llama-cpp` are refused here as well as in
+        # `LocalModelConfig`. The deeper validator would reject them anyway, but
+        # a dashboard edit deserves the reason in its 400 rather than a pydantic
+        # error surfaced three layers up — and a host that templates cannot
+        # serve the worker contract (docs/WORKER-CONTRACT.md §3).
+        if not isinstance(lc.get("provider"), str) or lc["provider"] not in ("openai", "completions"):
+            return False, (
+                "local.provider must be completions (a llama.cpp server — the one worker host) "
+                "or openai (a hosted worker, Guide mode only: it cannot relay tool calls)"
+            )
         l_out["provider"] = lc["provider"]
         if not isinstance(lc.get("modelPath"), str) or not lc["modelPath"]:
             return False, "local.modelPath must be a non-empty string"

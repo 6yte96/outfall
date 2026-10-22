@@ -108,6 +108,10 @@ class LlamaCppRunner:
         #: callers branch on it, but "llama-server failed to start" is not an
         #: answer anyone can act on, so the reason is kept here for them.
         self.last_error: str | None = None
+        #: Where the last server wrote its output. Kept after the process is
+        #: gone, because the interesting case is a server that died: the
+        #: dashboard's log tail has to work *after* `running()` is False.
+        self.log_path: str | None = None
 
     # ------------------------------------------------------------------
     # binary + models
@@ -270,6 +274,25 @@ class LlamaCppRunner:
     def server_url(self) -> str | None:
         return f"http://127.0.0.1:{self._port}" if self._port is not None else None
 
+    def tail_log(self, lines: int = 200) -> list[str]:
+        """Tail the log the last `llama-server` wrote.
+
+        When the server is the problem, this is the only evidence — and the
+        errors it holds are the ones users cannot otherwise see: a GGUF whose
+        rope metadata the build rejects, a model larger than RAM, a port
+        already taken. `last_error` names the symptom and already points here
+        ("… — see <path>"); reading it from the dashboard beats asking for a
+        terminal.
+        """
+        log = self.log_path
+        if not log or not os.path.exists(log):
+            return []
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                return f.read().splitlines()[-max(1, lines) :]
+        except OSError:
+            return []
+
     @staticmethod
     def free_port() -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -307,6 +330,7 @@ class LlamaCppRunner:
         ]
         log_dir = os.path.dirname(model_path)
         log = os.path.join(log_dir, f"llama-server-{port}.log")
+        self.log_path = log
         with open(log, "a", encoding="utf-8") as f:
             try:
                 self._proc = await asyncio.create_subprocess_exec(

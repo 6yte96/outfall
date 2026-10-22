@@ -52,11 +52,9 @@ from .runners_api import (
     handle_models_download,
     handle_models_download_url,
     handle_models_list,
-    handle_models_pull,
     handle_models_register,
     handle_models_upload,
     handle_runner_boot,
-    handle_runner_daemon,
     handle_runner_launch,
     handle_runner_log,
     handle_runner_stop,
@@ -476,10 +474,6 @@ class LlmGateway:
         async def api_models(request: Request) -> Any:
             return await handle_models_list(self)
 
-        @app.post("/api/models/pull")
-        async def api_models_pull(request: Request) -> Any:
-            return await handle_models_pull(self, request)
-
         @app.post("/api/models/download")
         async def api_models_download(request: Request) -> Any:
             return await handle_models_download(self, request)
@@ -507,10 +501,6 @@ class LlmGateway:
         @app.post("/api/runner/stop")
         async def api_runner_stop(request: Request) -> Any:
             return await handle_runner_stop(self, request)
-
-        @app.post("/api/runners/daemon")
-        async def api_runners_daemon(request: Request) -> Any:
-            return await handle_runner_daemon(self, request)
 
         @app.get("/api/runners/log")
         async def api_runners_log(request: Request) -> Any:

@@ -3,7 +3,7 @@
 This is the piece that used to be a notebook and a Colab tab. A user should be
 able to type `outfall train` and get a worker that writes good briefs, without
 knowing what a LoRA is, which base model fits their machine, or how to get from
-safetensors to something Ollama will load.
+safetensors to a GGUF a llama-server can serve.
 
 Stages, each skippable:
 
@@ -921,18 +921,60 @@ def export_gguf(
     return out
 
 
-def register(gguf_path: Path, name: str = "outfall-worker", ollama: str = "ollama") -> dict:
-    """Create an Ollama model from the GGUF and point the config at it."""
-    modelfile = gguf_path.parent / "Modelfile"
-    modelfile.write_text(
-        f"FROM {gguf_path}\nPARAMETER temperature 0.2\nPARAMETER num_ctx 8192\n"
-    )
-    r = subprocess.run([ollama, "create", name, "-f", str(modelfile)],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        return {"ok": False, "error": (r.stderr or r.stdout)[-300:]}
-    return {"ok": True, "model": name,
-            "next": f'set local.modelPath to "{name}" in outfall config, or pass --config'}
+def register(gguf_path: Path, name: str = "outfall-worker", models_dir: str | None = None) -> dict:
+    """Put the trained GGUF where the worker host will find it.
+
+    This stage used to run `ollama create` and write a Modelfile, which meant
+    the whole training pipeline ended by handing the result to a host the router
+    refuses to serve: Ollama templates, so the worker it produced could not
+    relay a tool call (`docs/WORKER-CONTRACT.md` §3, `docs/ROADMAP.md` §0.1).
+    The model trained for tool turns was being installed somewhere tool turns do
+    not survive.
+
+    So the last step is now the managed models directory and the config patch
+    for it. A link rather than a copy, because the file is ~2.4 GB and the real
+    one belongs to the run that produced it; a copy is the fallback for a
+    filesystem (or a Windows account) that cannot link.
+
+    Deliberately no imports from the runner layer: this module is imported by
+    the training kernel, which installs torch and no gateway dependencies at
+    all, so `OUTFALL_MODELS_DIR` is read here rather than taken from
+    `runners.manager`.
+    """
+    if not gguf_path.exists():
+        return {"ok": False, "error": f"no GGUF at {gguf_path} — run the gguf stage first"}
+    target_dir = Path(os.path.expanduser(models_dir or os.environ.get("OUTFALL_MODELS_DIR") or "~/.outfall/models"))
+    link = target_dir / gguf_path.name
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            if link.resolve() == gguf_path.resolve():
+                linked = "already there"
+            else:
+                link.unlink()
+                linked = ""
+        else:
+            linked = ""
+        if not linked:
+            try:
+                link.symlink_to(gguf_path.resolve())
+                linked = "linked"
+            except OSError:
+                shutil.copy2(gguf_path, link)
+                linked = "copied"
+    except OSError as err:
+        return {"ok": False, "error": f"could not place the GGUF in {target_dir}: {err}"}
+    return {
+        "ok": True,
+        "model": gguf_path.name,
+        "path": str(link),
+        "how": linked,
+        "next": (
+            f'set local to {{"provider": "completions", "modelPath": "{gguf_path.name}", '
+            '"nCtx": 4096, "baseUrl": "http://127.0.0.1:8899/v1"} and start a llama-server '
+            f"on it — or launch {gguf_path.name} from the dashboard, which does both"
+        ),
+    }
 
 
 __all__ = ["TrainPlan", "evaluate", "export_gguf", "plan_model", "register", "stage_dataset", "train"]
