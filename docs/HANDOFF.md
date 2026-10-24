@@ -1383,6 +1383,84 @@ otherwise have asserted without checking.
 
 ---
 
+## 7n. The accelerator gate, and a refusal that was no longer true (2026-10-24)
+
+§7m ended with two open questions. Both are settled.
+
+### The CUDA fallback is fixed, in two halves
+
+**Fetch the runtime.** `choose_companion_asset()` resolves `cudart-llama-…` from
+the same release listing, matched on the shared `bin-…` tail — Linux keeps the
+build id in the companion's name, Windows drops it, so matching whole names
+would miss one of them.
+
+**Install it where the loader looks.** Both archives wrap their files in their
+own top-level directory, and `libggml-cuda.so` has RUNPATH `$ORIGIN`. Extracting
+the companion beside the build therefore leaves `libcudart.so.12` in a *sibling*
+of the backend, which the loader does not search — the T4 had needed an explicit
+`LD_LIBRARY_PATH` for exactly that reason. `install_companion()` moves the
+libraries into the directory holding `libggml-cuda.so` and the executable, so
+nothing at launch depends on an environment variable. It moves rather than
+copies because the companion is 566 MB: the first real run filled a 3.6 GB tmpfs
+by extracting and copying it at the same time.
+
+**Ask the runtime.** `probe_accelerator()` runs `--list-devices` after the smoke
+test. An accelerated build that sees no device of its kind is refused, with the
+CPU fallback and the cudart archive named. A cached CUDA tree is recognised from
+`libggml-cuda.so`, so the tree a failed run leaves behind is re-proved — and
+repaired through the download path — rather than adopted on `--version` alone.
+`outfall init` prints the accepted device on its `dev` line, which is the line
+to read before taking any measurement.
+
+### What was verified, and what was not
+
+Against the real `b11724` assets on this box (no NVIDIA GPU):
+
+```
+$ ldd libggml-cuda.so | grep -E 'cudart|cublas|libcuda'
+        libcudart.so.12   => /…/llama-b11724/libcudart.so.12
+        libcublas.so.12   => /…/llama-b11724/libcublas.so.12
+        libcublasLt.so.12 => /…/llama-b11724/libcublasLt.so.12
+        libcuda.so.1      => not found
+
+$ llama-server --list-devices
+Available devices:
+  (none)
+```
+
+The product's own `acquire()` downloaded the build (165 MB) and the companion
+(566 MB), installed the libraries, and then **refused** the build — correctly,
+because there is no driver here. Only `libcuda.so.1` is missing, and a T4
+supplies it. The remaining unknown is therefore narrow: that `--list-devices`
+prints `CUDA0: Tesla T4` once the driver is present. That is the first check of
+the measurement run, not an assumption.
+
+### The AVX2 refusal was obsolete
+
+`unsupported_reason()` refused every x64 CPU without AVX2, and this box is Ivy
+Bridge. The pinned CPU archive ran here:
+
+```
+$ ./llama-server --version
+version: 0.7.0-dev (build 11724, commit 99db719bd)
+$ ./llama-server -m stories260K.gguf --port 8891 -c 128 -n 1
+{"choices":[{"text":",", …}]}
+```
+
+llama.cpp now ships `libggml-cpu-ivybridge.so` and friends and dispatches at
+runtime. Predicting SIGILL from `/proc/cpuinfo` refused a download that works, so
+that branch is gone: `smoke_test` is the check, and it classifies a real SIGILL.
+The cost of being wrong moved from "refuse a working machine" to "one 100 MB
+download that fails loudly at the gate", which is the right side of that trade.
+
+The suite grew from 782 to 803 tests: companion matching (including the Windows
+name without a build id), device parsing, the refusal message, installing beside
+the backend, and five end-to-end acquisition paths — fetch-on-fallback,
+skip-when-present, refuse-when-still-absent, repair-a-bad-cache and
+reuse-a-good-cache.
+
+---
+
 ## 8. Known issues not yet addressed
 
 **All of the original seven are closed.** Secrets at rest, SSRF in model downloads

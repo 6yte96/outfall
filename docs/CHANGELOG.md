@@ -26,16 +26,27 @@ executed anywhere.
 - **A downloaded model was named after the final redirect**, so the worker
   landed as a 64-character SHA-256. Named from the requested URL now.
 
-### Known — a CUDA machine serves the worker on its CPU
+### Fixed — a CUDA machine no longer serves the worker on its CPU
 
 The CUDA build does not ship the CUDA runtime it links against; `dlopen` of
-`libggml-cuda.so` fails for a missing `libcudart.so.12` and llama.cpp falls back
-to CPU **with no error** — 2.7 tok/s on a T4. The smoke gate passes because it
+`libggml-cuda.so` failed for a missing `libcudart.so.12` and llama.cpp fell back
+to CPU **with no error** — 2.7 tok/s on a T4. The smoke gate passed because it
 proves the binary runs and emits a token, which are both true.
 
-Not fixed yet, and it blocks Phase 2's measurement. `docs/ROADMAP.md` §1 has the
-two-part fix: fetch the companion archive on the CUDA path, and make the gate
-require the device the chosen asset implies.
+- **The runtime is fetched and installed beside the backend.** Acquisition
+  resolves `cudart-llama-…` from the same release listing (on the shared `bin-…`
+  tail, since Windows drops the build id) and moves its libraries next to
+  `libggml-cuda.so`. Extracting both archives into one parent is not enough:
+  each has its own top-level directory and the backend's RUNPATH is `$ORIGIN`.
+- **The gate asserts the accelerator.** An accelerated build must show a device
+  of its kind in `llama-server --list-devices`, or it is refused with the CPU
+  fallback named. A cached CUDA tree is re-proved too, so a bad cache from an
+  earlier run is repaired rather than reused. `outfall init` prints the accepted
+  device on its `dev` line.
+- **The AVX2 refusal is gone.** `b11724`'s CPU build runs on Ivy Bridge (it
+  ships per-microarchitecture backends and dispatches at runtime), so
+  `unsupported_reason()` no longer predicts SIGILL from CPU flags; the smoke gate
+  runs the binary and classifies a real one.
 
 ### Added — the grammar arm proves the host applies the grammar
 

@@ -29,6 +29,16 @@ where possible. This is the same trap `docs/FAILURES.md` records for the
 quantiser probe: a tool that exits non-zero may be working fine (`--help` often
 exits 1), while a tool that dies on a loader error or an illegal instruction has
 told you something fatal. Exit status alone is not the signal.
+
+**Running is not the same as running on the accelerator.** A CUDA build with no
+CUDA runtime loaded starts, binds, answers, and generates — on the CPU, with no
+error at any level. Measured on a Colab T4: 2.7 tok/s instead of ~50, and both
+`--version` and a one-token completion pass. So an accelerated build is asked
+what devices it sees (`--list-devices`) before it is adopted, and a build chosen
+for an accelerator that exposes none is refused. The CUDA runtime is published
+separately as `cudart-llama-…`; when a CUDA build cannot see its device the
+companion is fetched and unpacked beside it, then the question is asked again
+(docs/ROADMAP.md §1, R23 — ask the runtime what it did).
 """
 
 from __future__ import annotations
@@ -74,10 +84,6 @@ RELEASE_DOWNLOAD = "https://github.com/{repo}/releases/download/{build}/{asset}"
 #: fabricated digest is worse than an absent one. Pinning the build is the
 #: integrity floor; fill this in when a deployment pins its own.
 KNOWN_DIGESTS: dict[str, str] = {}
-
-#: Upstream x64 builds enable AVX2 and FMA. A pre-Haswell CPU will take
-#: SIGILL on the first kernel, so there is nothing to download for it.
-_X64_SIMD_FLOOR = ("avx2", "avx512f")
 
 #: Per (os, arch): the accelerators to try, in preference order, each with the
 #: fragment that identifies its asset. Matched against the release's real asset
@@ -239,23 +245,24 @@ def detect_target(
 
 
 def unsupported_reason(target: Target) -> str | None:
-    """Why no upstream build can serve `target`, or None if one can.
+    """Why no upstream build is *published* for `target`, or None if one is.
 
-    Refusing here is the point: the alternative is fetching ~100 MB and
-    discovering it at the first matrix multiply, as SIGILL, inside a server the
-    user just launched.
+    This answers availability, not capability. It used to refuse every x64 CPU
+    without AVX2 on the theory that upstream builds are compiled for AVX2/FMA —
+    and that stopped being true when llama.cpp began shipping per-microarchitecture
+    CPU backends (`libggml-cpu-ivybridge.so` and friends) and dispatching at
+    runtime. Measured on the development box (Ivy Bridge, AVX but no AVX2/FMA):
+    b11724 loads a model and generates. Predicting from CPU flags refused a
+    download that works, so the question "can this machine execute it?" is left
+    to `smoke_test`, which runs the binary and classifies a real SIGILL.
+
+    Refusing a *platform* upstream does not publish for is still done here: the
+    alternative is fetching ~100 MB to discover there was nothing to fetch.
     """
     if target.key() not in _ASSET_PREFERENCE:
         return (
             f"no upstream llama.cpp build is published for {target.os}/{target.arch}. "
             "Build from source and point OUTFALL_LLAMACPP_BIN at the result."
-        )
-    if target.arch == "x64" and target.simd in ("avx", "none"):
-        return (
-            f"upstream llama.cpp x64 builds are compiled with AVX2 and FMA, and this CPU "
-            f"reports {target.simd!r} — a downloaded binary would die with SIGILL on its "
-            "first kernel. Build from source with -DGGML_AVX2=OFF -DGGML_FMA=OFF, or set "
-            "OUTFALL_LLAMACPP_BIN to a binary that already runs here."
         )
     return None
 
@@ -299,6 +306,53 @@ def choose_asset(
                     accelerator=accel,
                     url=RELEASE_DOWNLOAD.format(repo=repo, build=build, asset=name),
                 )
+    return None
+
+
+def _bin_tail(name: str) -> str | None:
+    """The `bin-…<archive suffix>` tail shared by a build and its CUDA runtime.
+
+    The pair is not always the same name with a prefix: Linux ships
+    `llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz` and
+    `cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz`, while Windows drops
+    the build id from the companion (`cudart-llama-bin-win-cuda-12.4-x64.zip`).
+    Everything from `bin-` onward is identical, so that is what is matched.
+    """
+    match = re.search(r"(bin-.*)$", name, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def choose_companion_asset(
+    asset_names: Sequence[str],
+    choice: AssetChoice,
+    *,
+    build: str = PINNED_BUILD,
+    repo: str = RELEASE_REPO,
+) -> AssetChoice | None:
+    """The CUDA runtime to unpack beside a CUDA build, if the release ships one.
+
+    The build archive links `libcudart`/`libcublas` and does not contain them;
+    upstream publishes them separately as `cudart-llama-…` and expects both
+    unpacked into one directory. `None` means the release publishes no companion
+    for this build — the device probe then decides whether the build works,
+    since a machine with its own CUDA installation may not need one.
+    """
+    if choice.accelerator != "cuda":
+        return None
+    tail = _bin_tail(choice.name)
+    if tail is None:
+        return None
+    for name in asset_names:
+        if not name.lower().startswith("cudart-llama-"):
+            continue
+        if not name.lower().endswith(_ARCHIVE_SUFFIXES):
+            continue
+        if _bin_tail(name) == tail:
+            return AssetChoice(
+                name=name,
+                accelerator="cuda",
+                url=RELEASE_DOWNLOAD.format(repo=repo, build=build, asset=name),
+            )
     return None
 
 
@@ -418,31 +472,196 @@ async def smoke_test(binary: str, *, timeout: float = 20.0) -> Smoke:
     Never raises for a bad binary: an unusable candidate is a verdict, not an
     exception, because the caller's next move is to try another one.
     """
+    run = await _run_capture(binary, "--version", timeout=timeout)
+    if run.error is not None:
+        return Smoke(ok=False, reason=run.error)
+    return classify_smoke(run.returncode, run.output)
+
+
+@dataclass(frozen=True)
+class _Run:
+    """One candidate execution. `error` is how it failed to run, not what it printed."""
+
+    returncode: int | None = None
+    output: str = ""
+    error: str | None = None
+
+
+async def _run_capture(binary: str, *args: str, timeout: float) -> _Run:
+    """Run a candidate with `args` and capture stdout+stderr, never raising.
+
+    Its own process group, so a hung candidate can be killed whole. Killing
+    only the leader leaves its children holding the stdout pipe, and the wait
+    below then blocks for as long as the *child* runs — a 0.5s timeout took 30s
+    before this was here.
+    """
     if not os.path.isfile(binary):
-        return Smoke(ok=False, reason=f"{binary} is not a file")
+        return _Run(error=f"{binary} is not a file")
     try:
         proc = await asyncio.create_subprocess_exec(
             binary,
-            "--version",
+            *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            # Its own process group, so a hung candidate can be killed whole.
-            # Killing only the leader leaves its children holding the stdout
-            # pipe, and the wait below then blocks for as long as the *child*
-            # runs — a 0.5s timeout took 30s before this was here.
             start_new_session=True,
         )
     except OSError as err:
-        return Smoke(ok=False, reason=f"{binary} could not be executed: {err}")
+        return _Run(error=f"{binary} could not be executed: {err}")
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
         await _kill_tree(proc)
-        return Smoke(
-            ok=False,
-            reason=f"{binary} --version did not finish within {timeout:g}s",
+        return _Run(error=f"{binary} {' '.join(args)} did not finish within {timeout:g}s")
+    return _Run(returncode=proc.returncode, output=(stdout or b"").decode("utf-8", "replace"))
+
+
+# ---------------------------------------------------------------------------
+# proving the accelerator, not just liveness
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Device:
+    """One line of `llama-server --list-devices`, split into backend and text."""
+
+    backend: str
+    label: str
+
+
+@dataclass(frozen=True)
+class DeviceCheck:
+    """Whether the runtime exposes the accelerator its build was chosen for.
+
+    `probed` distinguishes "asked and the answer was yes" from "there was no
+    accelerator to ask about", which is the difference between a CUDA build
+    proved on this machine and a CPU build that has nothing to prove.
+    """
+
+    ok: bool
+    reason: str
+    devices: tuple[Device, ...] = ()
+    probed: bool = False
+
+
+#: What each accelerator's devices are called in `--list-devices` output. The
+#: names come from each backend: `CUDA0: …`, `Vulkan0: …`, and `MTL0: …` for
+#: Metal (the backend is called MTL upstream, not "Metal").
+_ACCELERATOR_BACKENDS: dict[str, tuple[str, ...]] = {
+    "cuda": ("cuda",),
+    "vulkan": ("vulkan",),
+    "metal": ("metal", "mtl"),
+}
+
+#: How each accelerator is spelled in a message to a person.
+_ACCELERATOR_LABELS = {"cuda": "CUDA", "vulkan": "Vulkan", "metal": "Metal"}
+
+
+def parse_devices(output: str) -> list[Device]:
+    """Devices from `llama-server --list-devices`.
+
+    The build prints a header, then one `NAME[<n>]: description` line per
+    device, or `(none)` when no backend loaded. Only lines after the header are
+    read, so unrelated output cannot invent a device.
+    """
+    devices: list[Device] = []
+    after_header = False
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not after_header:
+            after_header = "available devices" in line.lower()
+            continue
+        if not line or line.startswith("("):
+            continue
+        match = re.match(r"([A-Za-z][A-Za-z0-9_-]*?)\d*:\s*(.*)$", line)
+        if match is None:
+            continue
+        devices.append(Device(backend=match.group(1).lower(), label=line))
+    return devices
+
+
+def check_devices(accelerator: str, devices: Sequence[Device], *, output: str = "") -> DeviceCheck:
+    """Does the runtime see a device of the kind the build was chosen for?
+
+    Pure. A CPU build has nothing to prove, so it passes without a probe — the
+    check exists because an accelerated build that cannot load its backend
+    falls back to the CPU *silently*, and both `--version` and a completion
+    still succeed.
+    """
+    wanted = _ACCELERATOR_BACKENDS.get(accelerator)
+    if wanted is None:
+        return DeviceCheck(ok=True, reason="no accelerator to prove")
+    matching = tuple(d for d in devices if d.backend in wanted)
+    if matching:
+        return DeviceCheck(
+            ok=True,
+            reason=", ".join(d.label for d in matching),
+            devices=tuple(devices),
+            probed=True,
         )
-    return classify_smoke(proc.returncode, (stdout or b"").decode("utf-8", "replace"))
+    seen = ", ".join(d.label for d in devices) if devices else (output.strip() or "nothing")
+    label = _ACCELERATOR_LABELS.get(accelerator, accelerator)
+    if accelerator == "cuda":
+        hint = (
+            "the CUDA build links libcudart and libcublas, which upstream publishes "
+            "separately as cudart-llama-… and expects unpacked beside llama-server; "
+            "without them the backend cannot load and llama.cpp would run on the CPU "
+            "without saying so"
+        )
+    else:
+        hint = f"the {label} backend did not load"
+    return DeviceCheck(
+        ok=False,
+        reason=(
+            f"a {label} build was chosen, but llama.cpp reports no {label} device — "
+            f"{hint}. `llama-server --list-devices` said: {seen!r}"
+        ),
+        devices=tuple(devices),
+    )
+
+
+async def probe_accelerator(binary: str, accelerator: str, *, timeout: float = 60.0) -> DeviceCheck:
+    """Ask the runtime which devices it actually sees, and judge the answer.
+
+    `--list-devices` is the only cheap question that distinguishes "this build
+    loaded its GPU backend" from "this build is on the CPU and will not say
+    so". It does not initialise a model, so it costs a fraction of a second.
+    """
+    if accelerator not in _ACCELERATOR_BACKENDS:
+        return DeviceCheck(ok=True, reason="no accelerator to prove")
+    run = await _run_capture(binary, "--list-devices", timeout=timeout)
+    if run.error is not None:
+        label = _ACCELERATOR_LABELS.get(accelerator, accelerator)
+        return DeviceCheck(
+            ok=False,
+            reason=f"could not ask the {label} build which devices it sees: {run.error}",
+            probed=True,
+        )
+    return check_devices(
+        accelerator,
+        parse_devices(run.output),
+        output=run.output or f"no output (exit {run.returncode})",
+    )
+
+
+def tree_accelerator(tree: str) -> str | None:
+    """Which accelerator a cached runtime tree was built for, from its libraries.
+
+    A tree a previous run downloaded has no record of the asset it came from,
+    so the backend shared library is the evidence: `libggml-cuda.so` means this
+    is a CUDA build whatever the machine reports today.
+    """
+    names: list[str] = []
+    for _dirpath, _dirnames, filenames in os.walk(tree):
+        names.extend(name.lower() for name in filenames)
+    joined = "\n".join(names)
+    for accelerator, fragments in (
+        ("cuda", ("ggml-cuda",)),
+        ("vulkan", ("ggml-vulkan",)),
+        ("metal", ("ggml-metal",)),
+    ):
+        if any(fragment in joined for fragment in fragments):
+            return accelerator
+    return None
 
 
 async def _kill_tree(proc: asyncio.subprocess.Process) -> None:
@@ -677,6 +896,9 @@ class Acquisition:
     build: str | None = None
     digest: str | None = None
     digest_verified: bool = False
+    companion: str | None = None
+    accelerator_verified: bool = False
+    devices: list[str] = field(default_factory=list)
     reason: str | None = None
     tried: list[str] = field(default_factory=list)
 
@@ -686,12 +908,154 @@ class Acquisition:
             "binary": self.binary,
             "source": self.source,
             "accelerator": self.accelerator,
+            "acceleratorVerified": self.accelerator_verified,
+            "devices": list(self.devices),
+            "companion": self.companion,
             "build": self.build,
             "digest": self.digest,
             "digestVerified": self.digest_verified,
             "reason": self.reason,
             "tried": list(self.tried),
         }
+
+
+@dataclass(frozen=True)
+class _AcceleratorProof:
+    """The device verdict, and the companion archive installed to reach it."""
+
+    check: DeviceCheck
+    companion: str | None = None
+
+
+#: Files inside a CUDA runtime archive that must end up where the dynamic
+#: loader looks: `$ORIGIN` of libggml-cuda.so on Linux, the executable's own
+#: directory on Windows.
+_RUNTIME_LIBRARY_PREFIXES = ("libcudart", "cudart", "libcublas", "cublas")
+
+
+def _runtime_loader_dirs(tree: str, binary: str) -> list[str]:
+    """Directories the loader searches for the CUDA runtime: the binary's first, then the backend's."""
+    binary_dir = os.path.dirname(binary)
+    dirs = {binary_dir}
+    for dirpath, _dirnames, filenames in os.walk(tree):
+        if any(name.lower() in ("libggml-cuda.so", "ggml-cuda.dll") for name in filenames):
+            dirs.add(dirpath)
+    return [binary_dir, *sorted(dirs - {binary_dir})]
+
+
+def install_companion(archive: str, tree: str, binary: str) -> list[str]:
+    """Unpack a CUDA runtime archive and place its libraries where the loader looks.
+
+    The companion is wrapped in its own directory (`cudart-llama-b11724-…/`), so
+    extracting it beside the build leaves the libraries in a *sibling* of
+    `libggml-cuda.so` — and `$ORIGIN` does not look there. The T4 needed
+    `LD_LIBRARY_PATH` pointing into that sibling to see them; unpacking both
+    archives into one parent is not enough. The libraries are moved next to the
+    backend and the executable instead, so nothing at launch needs an
+    environment variable and the archive is not duplicated on disk (it is
+    ~594 MB, and a copy would double the peak).
+
+    The archive is consumed: it is deleted once unpacked, successfully or not.
+    Returns the directories written to, so the caller can say what it did.
+    """
+    staging = f"{archive}.unpacked"
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        safe_extract(archive, staging)
+        Path(archive).unlink(missing_ok=True)
+        source = None
+        for dirpath, _dirnames, filenames in os.walk(staging):
+            if any(name.lower().startswith(_RUNTIME_LIBRARY_PREFIXES) for name in filenames):
+                source = dirpath
+                break
+        if source is None:
+            raise AcquireFailed(f"{os.path.basename(archive)} contains no CUDA runtime libraries")
+
+        primary, *rest = _runtime_loader_dirs(tree, binary)
+        moved: list[str] = []
+        for name in os.listdir(source):
+            src = os.path.join(source, name)
+            if not os.path.isfile(src):
+                continue
+            dest = os.path.join(primary, name)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(dest)
+            shutil.move(src, dest)
+            moved.append(name)
+        for target in rest:
+            for name in moved:
+                shutil.copy2(os.path.join(primary, name), os.path.join(target, name))
+        return [primary, *rest]
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+async def _ensure_accelerator(
+    client: httpx.AsyncClient,
+    names: Sequence[str],
+    choice: AssetChoice,
+    binary: str,
+    cache: str,
+    *,
+    build: str,
+    repo: str,
+    on_progress: ProgressFn | None,
+) -> _AcceleratorProof:
+    """Prove an accelerated build sees its device, fetching the CUDA runtime if not.
+
+    The CUDA runtime is ~594 MB, so it is only fetched when the first probe says
+    the device is missing — a machine with its own CUDA installation never pays
+    for it, and a machine without one gets the archive that makes the build it
+    already downloaded work.
+    """
+    if choice.accelerator not in _ACCELERATOR_BACKENDS:
+        return _AcceleratorProof(DeviceCheck(ok=True, reason="no accelerator to prove"))
+
+    check = await probe_accelerator(binary, choice.accelerator)
+    if check.ok or choice.accelerator != "cuda":
+        return _AcceleratorProof(check)
+
+    companion = choose_companion_asset(names, choice, build=build, repo=repo)
+    if companion is None:
+        # No companion published: the machine may have its own CUDA runtime, and
+        # the probe above has already answered whether it does.
+        return _AcceleratorProof(check)
+
+    def companion_progress(pct: int, detail: str) -> None:
+        if on_progress is not None:
+            on_progress(pct, f"CUDA runtime: {detail}")
+
+    expected = KNOWN_DIGESTS.get(companion.name)
+    if expected is None and on_progress is not None:
+        on_progress(
+            0,
+            f"no pinned digest for {companion.name} — verifying size only "
+            "(add one to KNOWN_DIGESTS to enforce it)",
+        )
+
+    archive = os.path.join(cache, companion.name)
+    try:
+        await download_asset(
+            client,
+            companion.url,
+            archive,
+            expected_sha256=expected,
+            on_progress=companion_progress,
+        )
+        install_companion(archive, cache, binary)
+    except (AcquireFailed, httpx.HTTPError, tarfile.TarError, zipfile.BadZipFile, OSError) as err:
+        return _AcceleratorProof(
+            DeviceCheck(
+                ok=False,
+                reason=f"the CUDA runtime {companion.name} could not be installed beside the build: {err}",
+                probed=True,
+            ),
+            companion.name,
+        )
+    finally:
+        Path(archive).unlink(missing_ok=True)
+
+    return _AcceleratorProof(await probe_accelerator(binary, "cuda"), companion.name)
 
 
 async def acquire(
@@ -707,13 +1071,13 @@ async def acquire(
     hints: Sequence[str] | None = None,
     on_progress: ProgressFn | None = None,
 ) -> Acquisition:
-    """Find a `llama-server` this machine can actually run.
+    """Find a `llama-server` this machine can actually run *and* accelerate on.
 
     In order: a binary the user already has, a runtime we downloaded before,
     then the pinned release. Every candidate passes `smoke_test` before it is
-    adopted — that is the rule, and the order exists so a user's own build on a
-    machine upstream does not serve (no AVX2, say) is preferred over a download
-    that cannot work there.
+    adopted, and an accelerated build also has to show the device it was chosen
+    for — a CUDA build that cannot load its runtime runs on the CPU and says
+    nothing, which is the failure this gate exists for.
     """
     tried: list[str] = []
 
@@ -742,9 +1106,26 @@ async def acquire(
     cache = runtime_dir(build=build, root=root)
     cached = find_server_binary(cache) if os.path.isdir(cache) else None
     if cached is not None:
-        found = await first_working([cached], "cached")
-        if found is not None:
-            return found
+        smoke = await smoke_test(cached)
+        cached_accel = accelerator or tree_accelerator(cache)
+        cached_proof = DeviceCheck(ok=True, reason="no accelerator to prove")
+        if smoke.ok and cached_accel in _ACCELERATOR_BACKENDS:
+            cached_proof = await probe_accelerator(cached, cached_accel)
+        if smoke.ok and cached_proof.ok:
+            return Acquisition(
+                ok=True,
+                binary=cached,
+                source="cached",
+                accelerator=cached_accel,
+                build=build,
+                accelerator_verified=cached_proof.probed,
+                devices=[d.label for d in cached_proof.devices],
+                reason=smoke.reason,
+                tried=list(tried),
+            )
+        tried.append(f"{cached} (cached): {smoke.reason if not smoke.ok else cached_proof.reason}")
+        # An accelerated tree whose device cannot be seen is not adopted; the
+        # download path below re-unpacks the build and can add the companion.
 
     if not allow_download:
         return Acquisition(
@@ -822,14 +1203,30 @@ async def acquire(
         smoke = await smoke_test(binary)
         if not smoke.ok:
             tried.append(f"{binary} (downloaded): {smoke.reason}")
+            label = _ACCELERATOR_LABELS.get(choice.accelerator, choice.accelerator)
             return Acquisition(
                 ok=False,
                 reason=(
-                    f"the {build} {choice.accelerator} build downloaded but does not run here: "
+                    f"the {build} {label} build downloaded but does not run here: "
                     f"{smoke.reason}"
                 ),
                 tried=tried,
             )
+
+        proof = await _ensure_accelerator(
+            client,
+            names,
+            choice,
+            binary,
+            cache,
+            build=build,
+            repo=repo,
+            on_progress=on_progress,
+        )
+        if not proof.check.ok:
+            tried.append(f"{binary} (downloaded): {proof.check.reason}")
+            return Acquisition(ok=False, reason=proof.check.reason, tried=tried)
+
         return Acquisition(
             ok=True,
             binary=binary,
@@ -838,6 +1235,9 @@ async def acquire(
             build=build,
             digest=digest,
             digest_verified=expected is not None,
+            companion=proof.companion,
+            accelerator_verified=proof.check.probed,
+            devices=[d.label for d in proof.check.devices],
             reason=smoke.reason,
             tried=tried,
         )
@@ -858,19 +1258,27 @@ __all__ = [
     "AcquireFailed",
     "Acquisition",
     "AssetChoice",
+    "Device",
+    "DeviceCheck",
     "Smoke",
     "Target",
     "acquire",
+    "check_devices",
     "choose_asset",
+    "choose_companion_asset",
     "classify_smoke",
     "cpu_simd_flags",
     "detect_target",
     "download_asset",
     "find_server_binary",
+    "install_companion",
     "list_release_assets",
+    "parse_devices",
+    "probe_accelerator",
     "runtime_dir",
     "safe_extract",
     "smoke_test",
     "system_candidates",
+    "tree_accelerator",
     "unsupported_reason",
 ]

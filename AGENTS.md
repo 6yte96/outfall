@@ -31,7 +31,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 782 pytest tests. |
+| `python/tests/` | 803 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -73,7 +73,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 782 passed
+uv run pytest              # 803 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -127,7 +127,7 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `core/cost.py` | Cost tracker per provider tier (pricing `$ per M-token`). |
 | `core/knowledge.py` | Knowledge notes / caching for repeated asks. |
 | `core/request_log.py` | JSONL request log. |
-| `core/runners/` | **Dashboard control-plane layer** (not in TS): `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, and the smoke gate that proves a binary before it is adopted), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
+| `core/runners/` | **Dashboard control-plane layer** (not in TS): `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, the smoke gate that proves a binary runs, and the accelerator gate that proves an accelerated build sees its device — fetching the `cudart` companion when CUDA cannot), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
 | `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
@@ -243,7 +243,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 782 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 803 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

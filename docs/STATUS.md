@@ -1,6 +1,6 @@
 # Outfall — where we are
 
-**2026-10-22.** This page is the current state of the product: what it is, what is
+**2026-10-24.** This page is the current state of the product: what it is, what is
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
@@ -96,10 +96,11 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **782 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
+| Test suite | **803 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
 | Lint / types | `ruff` clean, `mypy --strict` clean, 71 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Delegation payload | the worker's brief is what crosses, and a brief that points at material it could not carry is repaired before it is sent — attached, or one corrective worker turn — with the gate still over the result | `brief_test.py` (46), WORKER-MODES §5 |
 | Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
+| Accelerator gate | an accelerated build must show the device it was chosen for (`--list-devices`) or it is refused; the CUDA runtime is installed beside the backend, and a cached CUDA tree is re-proved | `llama_acquire_test.py`, HANDOFF §7n |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
 | Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; a completion-host worker returns a structured call | `harness_surface_test.py` |
 | Worker protocol | rendered prompt bytes and parsed reply pinned exactly | `worker_protocol_test.py` |
@@ -267,7 +268,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **782 tests**, `ruff` clean, `mypy --strict` clean.
+- **803 tests**, `ruff` clean, `mypy --strict` clean.
 - **GitHub Actions now runs them.** Every `ci` run had failed in ~10 seconds since
   the workflow was added on 2026-10-08: each step ran at the repo root, which has no
   `pyproject.toml`, so `uv sync --frozen` exited before a single test did. The jobs
@@ -293,18 +294,16 @@ declares — so the next surprise of this kind is one line in the probe, not one
 - **No tuned adapter yet.** The worker today is stock phi4-mini at 37.5 %.
 - The tuned release is not hosted; the 16 GB codespace is shut down, and `up()` boots
   it.
-- **A CUDA machine serves the worker on its CPU, silently.** The llama.cpp CUDA
-  build does not ship the CUDA runtime it links against, acquisition does not
-  fetch the companion archive, and `dlopen` of the backend fails with no error —
-  2.7 tok/s on a Tesla T4, measured. The gate does not catch it because it proves
-  liveness (the binary runs, it emits a token) and not capability. **This blocks
-  Phase 2's measurement**, because a score from that runtime describes nothing.
-  Diagnosed to the bottom in [`HANDOFF.md`](HANDOFF.md) §7m; the fix is
-  [`ROADMAP.md`](ROADMAP.md) §1.
-- **The AVX2 refusal may be obsolete.** `unsupported_reason()` blocks the
-  download on any x64 CPU without AVX2, but the build ships per-microarchitecture
-  CPU backends including `libggml-cpu-ivybridge.so` — this machine. Untested; if
-  it holds, local development stops needing a cloud box.
+- **The accelerator gate has not yet been seen to pass on a GPU box.** It was
+  exercised against the real `b11724` assets on a non-GPU machine: the build and
+  its 566 MB companion were fetched, `libcudart`/`libcublas` resolved from the
+  build directory, and `--list-devices` reported `(none)` — so acquisition
+  refused, which is correct there. The first thing the Colab run must show is
+  the gate *accepting* `CUDA0: Tesla T4`. Until then this is a mechanism with
+  evidence behind it, not a measured GPU run (`ROADMAP.md` §1, HANDOFF §7n).
+- **The AVX2 refusal was obsolete.** `b11724`'s CPU build runs and generates on
+  this Ivy Bridge box; `unsupported_reason()` no longer predicts from CPU flags,
+  and the smoke gate classifies a real SIGILL instead.
 - **M12** — the agent-to-agent layer, message bus and MCP — is planned, not started.
 - **Brief self-sufficiency is repaired, not yet measured.** `core/brief.py` stops an
   unanswerable delegation from being sent silently, but the detector is a heuristic
@@ -327,7 +326,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 782 passed
+uv run pytest -q                    # 803 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

@@ -20,15 +20,20 @@ import pytest
 from outfall.core.runners.llama_release import (
     PINNED_BUILD,
     Target,
+    check_devices,
     choose_asset,
+    choose_companion_asset,
     classify_smoke,
     cpu_simd_flags,
     detect_target,
     find_server_binary,
     list_release_assets,
+    parse_devices,
+    probe_accelerator,
     runtime_dir,
     smoke_test,
     system_candidates,
+    tree_accelerator,
     unsupported_reason,
 )
 
@@ -103,20 +108,18 @@ def test_the_simd_question_is_not_asked_off_linux() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tier", ["avx", "none"])
-def test_a_pre_haswell_x64_box_is_refused_before_any_download(tier: str) -> None:
-    """The dev box: Ivy Bridge, AVX but no AVX2/FMA.
+def test_a_pre_haswell_x64_box_is_served_by_the_pinned_build() -> None:
+    """The dev box: Ivy Bridge, AVX but no AVX2/FMA — and it runs b11724.
 
-    Upstream x64 builds enable AVX2, so the binary would die on its first
-    kernel. Refusing here instead of after ~100 MB is the whole point, and the
-    message has to carry the two cmake flags that fix it.
+    Measured, not assumed: the pinned CPU archive loaded a model and generated a
+    token here. llama.cpp ships one CPU backend per microarchitecture
+    (`libggml-cpu-ivybridge.so` among them) and dispatches at runtime, so the
+    old AVX2 precondition refused a download that works. Whether a build
+    executes is the smoke gate's question now, not a prediction from CPU flags.
     """
-    target = Target(os="linux", arch="x64", simd=tier, gpu=False)
-    reason = unsupported_reason(target)
-    assert reason is not None
-    assert "SIGILL" in reason
-    assert "-DGGML_AVX2=OFF" in reason and "-DGGML_FMA=OFF" in reason
-    assert "OUTFALL_LLAMACPP_BIN" in reason
+    target = Target(os="linux", arch="x64", simd="avx", gpu=False)
+    assert unsupported_reason(target) is None
+    assert choose_asset(REAL_B11724_ASSETS, target) is not None
 
 
 @pytest.mark.parametrize("tier", ["avx2", "avx512"])
@@ -320,6 +323,68 @@ def test_an_explicit_accelerator_overrides_the_preference_order() -> None:
 
 
 # ---------------------------------------------------------------------------
+# the CUDA runtime that has to sit beside a CUDA build
+# ---------------------------------------------------------------------------
+
+
+def test_the_cuda_runtime_companion_is_found_beside_the_build() -> None:
+    """The build links libcudart and does not contain it.
+
+    Upstream publishes the runtime as a separate archive with the same tail and
+    expects both unpacked into one directory; without it the CUDA backend cannot
+    load and llama.cpp serves on the CPU without an error (HANDOFF §7m).
+    """
+    target = Target(os="linux", arch="x64", simd="avx2", gpu=True)
+    choice = choose_asset(REAL_B11724_ASSETS, target)
+    assert choice is not None
+
+    companion = choose_companion_asset(REAL_B11724_ASSETS, choice)
+    assert companion is not None
+    assert companion.name == "cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz"
+    assert companion.url.endswith(companion.name)
+
+
+def test_the_companion_is_matched_without_the_build_id() -> None:
+    """Windows drops the build id from the companion's name.
+
+    `llama-b11724-bin-win-cuda-12.4-x64.zip` ships beside
+    `cudart-llama-bin-win-cuda-12.4-x64.zip`. Matching whole names would miss
+    it, so the shared `bin-…` tail is what is compared.
+    """
+    names = ["llama-b11724-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip"]
+    choice = choose_asset(names, Target(os="windows", arch="x64", simd="avx2", gpu=True))
+    assert choice is not None
+
+    companion = choose_companion_asset(names, choice)
+    assert companion is not None
+    assert companion.name == "cudart-llama-bin-win-cuda-12.4-x64.zip"
+
+
+def test_a_companion_for_a_different_cuda_version_is_not_taken() -> None:
+    names = [
+        "llama-b11724-bin-ubuntu-cuda-13.4-x64.tar.gz",
+        "cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    ]
+    choice = choose_asset(names, Target(os="linux", arch="x64", simd="avx2", gpu=True))
+    assert choice is not None
+    assert choose_companion_asset(names, choice) is None
+
+
+def test_a_cpu_build_has_no_companion_to_fetch() -> None:
+    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=False))
+    assert choice is not None
+    assert choose_companion_asset(REAL_B11724_ASSETS, choice) is None
+
+
+def test_a_missing_companion_is_none_rather_than_a_wrong_guess() -> None:
+    """A machine with its own CUDA installation needs no companion."""
+    names = ["llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz"]
+    choice = choose_asset(names, Target(os="linux", arch="x64", simd="avx2", gpu=True))
+    assert choice is not None
+    assert choose_companion_asset(names, choice) is None
+
+
+# ---------------------------------------------------------------------------
 # the release listing
 # ---------------------------------------------------------------------------
 
@@ -397,6 +462,105 @@ def test_another_signal_is_reported_as_itself() -> None:
     smoke = classify_smoke(-9, "")
     assert smoke.ok is False
     assert "signal 9" in smoke.reason
+
+
+# ---------------------------------------------------------------------------
+# the device gate — liveness is not capability
+# ---------------------------------------------------------------------------
+
+
+def test_devices_are_read_from_what_the_binary_prints() -> None:
+    output = (
+        "Available devices:\n"
+        "  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)\n"
+        "  Vulkan0: llvmpipe (32768 KiB)\n"
+    )
+    devices = parse_devices(output)
+    assert [d.backend for d in devices] == ["cuda", "vulkan"]
+    assert devices[0].label.startswith("CUDA0: Tesla T4")
+
+
+def test_no_devices_is_a_valid_answer() -> None:
+    """The T4 without its CUDA runtime printed exactly this."""
+    assert parse_devices("Available devices:\n  (none)\n") == []
+    assert parse_devices("") == []
+
+
+def test_text_before_the_header_cannot_invent_a_device() -> None:
+    output = "loading backend CUDA0: nonsense\nAvailable devices:\n  (none)"
+    assert parse_devices(output) == []
+
+
+def test_a_cuda_build_that_sees_no_cuda_device_is_refused_plainly() -> None:
+    """Both the liveness gate and a completion pass in this state.
+
+    The message has to name what actually happened — CPU fallback — and the
+    archive that fixes it, because "the worker is slow" is not diagnosable.
+    """
+    check = check_devices("cuda", [], output="(none)")
+    assert check.ok is False
+    assert "no CUDA device" in check.reason
+    assert "on the CPU" in check.reason
+    assert "cudart" in check.reason
+    assert "(none)" in check.reason
+
+
+def test_a_cuda_device_satisfies_the_check() -> None:
+    devices = parse_devices("Available devices:\n  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)")
+    check = check_devices("cuda", devices)
+    assert check.ok is True
+    assert check.probed is True
+    assert "Tesla T4" in check.reason
+
+
+def test_a_cpu_build_has_nothing_to_prove() -> None:
+    check = check_devices("cpu", [])
+    assert check.ok is True
+    assert check.probed is False
+
+
+def test_each_accelerator_is_matched_to_its_own_backend() -> None:
+    vulkan = parse_devices("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4090")
+    assert check_devices("vulkan", vulkan).ok is True
+    assert check_devices("cuda", vulkan).ok is False
+
+    metal = parse_devices("Available devices:\n  Metal: Apple M2")
+    assert check_devices("metal", metal).ok is True
+    assert check_devices("cuda", metal).ok is False
+
+
+async def test_the_probe_asks_the_binary_not_the_platform(tmp_path) -> None:
+    """The gate's question is `--list-devices`, and it is asked of the process."""
+    binary = _script(
+        tmp_path,
+        "llama-server",
+        'echo "Available devices:"; echo "  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)"',
+    )
+    check = await probe_accelerator(binary, "cuda")
+    assert check.ok is True
+    assert "Tesla T4" in check.reason
+
+
+async def test_a_binary_that_cannot_answer_the_device_question_is_refused(tmp_path) -> None:
+    binary = _script(tmp_path, "llama-server", "exit 3")
+    check = await probe_accelerator(binary, "cuda")
+    assert check.ok is False
+    assert "no CUDA device" in check.reason
+
+
+def test_a_cached_tree_is_recognised_by_its_backend_library(tmp_path) -> None:
+    (tmp_path / "libggml-cuda.so").write_text("", encoding="utf-8")
+    assert tree_accelerator(str(tmp_path)) == "cuda"
+
+    other = tmp_path / "vulkan"
+    other.mkdir()
+    (other / "libggml-vulkan.so").write_text("", encoding="utf-8")
+    assert tree_accelerator(str(other)) == "vulkan"
+
+    plain = tmp_path / "cpu"
+    plain.mkdir()
+    (plain / "libggml-cpu-x64.so").write_text("", encoding="utf-8")
+    assert tree_accelerator(str(plain)) is None
 
 
 # ---------------------------------------------------------------------------

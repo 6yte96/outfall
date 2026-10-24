@@ -29,6 +29,7 @@ from outfall.core.runners.llama_release import (
     Target,
     acquire,
     download_asset,
+    install_companion,
     safe_extract,
 )
 
@@ -74,6 +75,80 @@ def _tarball(dest: Path, members: dict[str, str], *, mode: int = 0o755) -> bytes
             with open(f, "rb") as fh:
                 tf.addfile(info, fh)
     return archive.read_bytes()
+
+
+def _blob_tarball(dest: Path, members: dict[str, bytes]) -> bytes:
+    """A .tar.gz of plain files, for archives that are data and not a program."""
+    staging = dest.parent / "staging-blob"
+    staging.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(dest, "w:gz") as tf:
+        for name, payload in members.items():
+            f = staging / Path(name).name
+            f.write_bytes(payload)
+            info = tf.gettarinfo(str(f), arcname=name)
+            info.mode = 0o644
+            with open(f, "rb") as fh:
+                tf.addfile(info, fh)
+    return dest.read_bytes()
+
+
+CUDA_BUILD_ASSET = f"llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"
+CUDA_RUNTIME_ASSET = f"cudart-llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"
+
+#: A server that only sees a GPU when the CUDA runtime is beside it — the exact
+#: behaviour measured on a Colab T4, where a missing `libcudart.so.12` made
+#: `--list-devices` print `(none)` with no error.
+CUDA_SERVER_CONDITIONAL = """case "$1" in
+  --version) echo "version: 11724 (deadbeef)" ;;
+  --list-devices)
+    echo "Available devices:"
+    if [ -f "$(dirname "$0")/libcudart.so.12" ]; then
+      echo "  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)"
+    else
+      echo "  (none)"
+    fi
+    ;;
+esac"""
+
+CUDA_SERVER_WORKING = """case "$1" in
+  --version) echo "version: 11724 (deadbeef)" ;;
+  --list-devices)
+    echo "Available devices:"
+    echo "  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)"
+    ;;
+esac"""
+
+CUDA_SERVER_NEVER = """case "$1" in
+  --version) echo "version: 11724 (deadbeef)" ;;
+  --list-devices)
+    echo "Available devices:"
+    echo "  (none)"
+    ;;
+esac"""
+
+
+def _cuda_runtime_tarball(dest: Path) -> bytes:
+    """A companion archive shaped like upstream's: wrapped in its own directory."""
+    root = CUDA_RUNTIME_ASSET.removesuffix(".tar.gz")
+    return _blob_tarball(dest, {f"{root}/libcudart.so.12": b"\x7fELF"})
+
+
+def _cuda_release(build: bytes, runtime: bytes, seen: list[str]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if "api.github.com" in request.url.host:
+            return httpx.Response(
+                200,
+                json={"assets": [{"name": CUDA_BUILD_ASSET}, {"name": CUDA_RUNTIME_ASSET}]},
+            )
+        if request.url.path.endswith(CUDA_RUNTIME_ASSET):
+            return httpx.Response(200, content=runtime)
+        return httpx.Response(200, content=build)
+
+    return handler
+
+
+CUDA_TARGET = Target(os="linux", arch="x64", simd="avx2", gpu=True, gpu_name="Tesla T4")
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +271,50 @@ def test_an_unknown_archive_format_is_reported(tmp_path) -> None:
         safe_extract(str(blob), str(tmp_path / "unpacked"))
 
 
+def test_the_cuda_runtime_is_placed_beside_the_backend_not_in_a_sibling(tmp_path) -> None:
+    """Both archives wrap their files in their own top-level directory.
+
+    `libggml-cuda.so` has RUNPATH `$ORIGIN`, so the runtime has to be in *its*
+    directory, not in the sibling `cudart-llama-…/` the archive creates. The T4
+    needed an explicit LD_LIBRARY_PATH to cross that gap.
+    """
+    tree = tmp_path / "llama-b11724"
+    tree.mkdir()
+    (tree / "libggml-cuda.so").write_text("", encoding="utf-8")
+    binary = tree / "llama-server"
+    binary.write_text("", encoding="utf-8")
+
+    archive = tmp_path / "cudart-llama-b11724-x64.tar.gz"
+    _blob_tarball(
+        archive,
+        {
+            "cudart-llama-b11724-x64/libcudart.so.12": b"\x7fELF",
+            "cudart-llama-b11724-x64/libcublas.so.12": b"\x7fELF",
+        },
+    )
+
+    written = install_companion(str(archive), str(tmp_path), str(binary))
+
+    assert written == [str(tree)]
+    assert (tree / "libcudart.so.12").is_file()
+    assert (tree / "libcublas.so.12").is_file()
+    # The staging directory is not left behind.
+    assert not (tmp_path / f"{archive.name}.unpacked").exists()
+
+
+def test_a_companion_archive_with_no_runtime_is_reported(tmp_path) -> None:
+    tree = tmp_path / "llama-b11724"
+    tree.mkdir()
+    binary = tree / "llama-server"
+    binary.write_text("", encoding="utf-8")
+
+    archive = tmp_path / "empty.tar.gz"
+    _blob_tarball(archive, {"cudart/readme.txt": b"nothing here"})
+
+    with pytest.raises(AcquireFailed, match="contains no CUDA runtime libraries"):
+        install_companion(str(archive), str(tmp_path), str(binary))
+
+
 # ---------------------------------------------------------------------------
 # the adoption order
 # ---------------------------------------------------------------------------
@@ -226,10 +345,7 @@ async def test_a_binary_the_user_already_has_wins_over_a_download(tmp_path) -> N
 
 
 async def test_the_users_binary_is_used_even_where_no_upstream_build_fits(tmp_path) -> None:
-    """The Ivy Bridge case: AVX only, so there is nothing to download.
-
-    `acquire` must still succeed, because the user built one.
-    """
+    """A user-managed binary is tried before anything is downloaded."""
     mine = _working_server(tmp_path / "mine" / "llama-server")
     result = await acquire(
         IVY_BRIDGE,
@@ -271,17 +387,23 @@ async def test_a_cached_runtime_is_reused_without_the_network(tmp_path) -> None:
     assert result.build == PINNED_BUILD
 
 
-async def test_an_unservable_machine_is_refused_before_the_download(tmp_path) -> None:
-    """Nothing is fetched for a CPU the build cannot run on."""
+async def test_an_unservable_platform_is_refused_before_the_download(tmp_path) -> None:
+    """Nothing is fetched for a platform upstream does not publish for."""
 
     async def no_network(request: httpx.Request) -> httpx.Response:
         raise AssertionError(f"the network was touched: {request.url}")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(no_network)) as http:
-        result = await acquire(IVY_BRIDGE, http=http, root=str(tmp_path), env=EMPTY_ENV, hints=())
+        result = await acquire(
+            Target(os="freebsd", arch="x64", simd="avx2", gpu=False),
+            http=http,
+            root=str(tmp_path),
+            env=EMPTY_ENV,
+            hints=(),
+        )
     assert result.ok is False
     assert result.reason is not None
-    assert "-DGGML_AVX2=OFF" in result.reason
+    assert "freebsd/x64" in result.reason
 
 
 async def test_the_pinned_release_is_downloaded_unpacked_and_proved(tmp_path) -> None:
@@ -375,6 +497,106 @@ async def test_a_release_with_no_matching_asset_says_what_it_does_have(tmp_path)
     assert "macos-arm64" in result.reason
 
 
+async def test_a_cuda_build_that_cannot_see_its_device_gets_the_runtime_beside_it(tmp_path) -> None:
+    """The Colab T4 failure, end to end, with no network.
+
+    The build runs and generates, but `--list-devices` says `(none)` until the
+    CUDA runtime archive is unpacked beside it. Acquisition must fetch that
+    companion — not adopt a server that would answer on the CPU, silently.
+    """
+    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_CONDITIONAL})
+    runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
+    seen: list[str] = []
+    root = tmp_path / "runtime"
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_cuda_release(build, runtime, seen))) as http:
+        result = await acquire(CUDA_TARGET, http=http, root=str(root), env=EMPTY_ENV, hints=())
+
+    assert result.ok, result.reason
+    assert result.accelerator == "cuda"
+    assert result.accelerator_verified is True
+    assert result.companion == CUDA_RUNTIME_ASSET
+    assert result.devices and "Tesla T4" in result.devices[0]
+    assert any(CUDA_BUILD_ASSET in url for url in seen)
+    assert any(CUDA_RUNTIME_ASSET in url for url in seen)
+    assert (root / "llama.cpp" / PINNED_BUILD / "llama-b11724" / "libcudart.so.12").is_file()
+
+
+async def test_a_cuda_build_that_already_sees_a_gpu_does_not_fetch_the_runtime(tmp_path) -> None:
+    """The companion is ~594 MB. A machine with CUDA installed must not pay for it."""
+    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_WORKING})
+    runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
+    seen: list[str] = []
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_cuda_release(build, runtime, seen))) as http:
+        result = await acquire(CUDA_TARGET, http=http, root=str(tmp_path / "runtime"), env=EMPTY_ENV, hints=())
+
+    assert result.ok, result.reason
+    assert result.accelerator_verified is True
+    assert result.companion is None
+    assert not any(CUDA_RUNTIME_ASSET in url for url in seen)
+
+
+async def test_a_cuda_build_that_still_sees_no_device_after_the_runtime_is_refused(tmp_path) -> None:
+    """The fix is not adopted on faith: the device question is asked again."""
+    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_NEVER})
+    runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
+    seen: list[str] = []
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_cuda_release(build, runtime, seen))) as http:
+        result = await acquire(CUDA_TARGET, http=http, root=str(tmp_path / "runtime"), env=EMPTY_ENV, hints=())
+
+    assert result.ok is False
+    assert result.reason is not None
+    assert "no CUDA device" in result.reason
+    assert any("no CUDA device" in line for line in result.tried)
+    # It did try the companion before giving up.
+    assert any(CUDA_RUNTIME_ASSET in url for url in seen)
+
+
+async def test_a_cached_cuda_tree_that_cannot_see_its_device_is_repaired(tmp_path) -> None:
+    """The state a failed run leaves behind — and the one a re-run must fix.
+
+    A previous acquisition can leave the CUDA build in the cache without the
+    runtime. Adopting it because `--version` passes is how the T4 stayed on the
+    CPU across retries; it must fall through and fetch the companion.
+    """
+    root = tmp_path / "runtime"
+    tree = root / "llama.cpp" / PINNED_BUILD / "llama-b11724"
+    _exe(tree / "llama-server", CUDA_SERVER_CONDITIONAL)
+    (tree / "libggml-cuda.so").write_text("", encoding="utf-8")
+
+    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_CONDITIONAL})
+    runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
+    seen: list[str] = []
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_cuda_release(build, runtime, seen))) as http:
+        result = await acquire(CUDA_TARGET, http=http, root=str(root), env=EMPTY_ENV, hints=())
+
+    assert result.ok, result.reason
+    assert result.source == "downloaded"
+    assert result.companion == CUDA_RUNTIME_ASSET
+    assert any("cached" in line for line in result.tried)
+
+
+async def test_a_cached_cuda_tree_that_sees_its_device_is_reused_without_the_network(tmp_path) -> None:
+    root = tmp_path / "runtime"
+    tree = root / "llama.cpp" / PINNED_BUILD / "llama-b11724"
+    _exe(tree / "llama-server", CUDA_SERVER_WORKING)
+    (tree / "libggml-cuda.so").write_text("", encoding="utf-8")
+
+    async def no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"the network was touched: {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(no_network)) as http:
+        result = await acquire(CUDA_TARGET, http=http, root=str(root), env=EMPTY_ENV, hints=())
+
+    assert result.ok
+    assert result.source == "cached"
+    assert result.accelerator == "cuda"
+    assert result.accelerator_verified is True
+
+
 async def test_an_unreachable_release_listing_is_distinguished_from_an_empty_one(tmp_path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route to host")
@@ -419,4 +641,7 @@ async def test_the_result_serialises_for_the_dashboard(tmp_path) -> None:
     assert payload["ok"] is True
     assert payload["binary"] == mine
     assert payload["digestVerified"] is False
+    assert payload["acceleratorVerified"] is False
+    assert payload["devices"] == []
+    assert payload["companion"] is None
     assert isinstance(payload["tried"], list)

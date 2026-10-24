@@ -154,6 +154,11 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         if acquired.get("digest"):
             verified = "verified" if acquired.get("digestVerified") else "recorded, not pinned"
             print(f"        sha  {str(acquired['digest'])[:16]}… ({verified})")
+        if acquired.get("companion"):
+            print(f"        cuda runtime alongside it: {acquired['companion']}")
+        if acquired.get("acceleratorVerified"):
+            devices = ", ".join(str(d) for d in acquired.get("devices") or [])
+            print(f"        dev  {devices or 'accelerator proved'}")
 
         if opts["runtime_only"]:
             print("\n  runtime ready. --runtime-only, so the config was not touched.")

@@ -12,18 +12,18 @@ is established on Kaggle and should stay there.
 
 ## Why Colab, specifically
 
-The measurement has been blocked on hardware for a reason that is not about
-speed: **this development machine cannot run an upstream llama.cpp build at
-all.** Its CPU is Ivy Bridge — `avx`, `f16c`, `sse4_2`, no AVX2, no FMA — and
-every published x64 binary is compiled with AVX2 and FMA, so one would die with
-SIGILL on its first kernel. `llama_release.unsupported_reason()` refuses the
-download before it starts and names the cmake flags instead.
+The measurement needs a GPU, and this development machine has none — its CPU is
+Ivy Bridge (`avx`, `f16c`, `sse4_2`, no AVX2, no FMA). It can run the CPU build
+now (the old AVX2 refusal was removed once `b11724` proved to dispatch to
+`libggml-cpu-ivybridge.so`), but a CPU-only score is not the number the bar is
+set on (**R29**).
 
-A Colab runtime is an ordinary AVX2+ x86-64 machine with a T4, so:
+A Colab runtime is an ordinary x86-64 machine with a T4, so:
 
-- `outfall init` works unmodified — it resolves the CUDA asset from the pinned
-  release (`b11724`), proves the binary with `--version` *and* a one-token
-  completion, then fetches phi4-mini Q4_K_M and starts a server on it;
+- `outfall init` works unmodified — it resolves the CUDA asset and the
+  `cudart-llama-…` runtime from the pinned release (`b11724`), proves the binary
+  with `--version`, a one-token completion **and** `--list-devices`, then fetches
+  phi4-mini Q4_K_M and starts a server on it;
 - the whole measurement is 30 rows × 2 arms. It is minutes of a free session,
   not hours of a paid one;
 - it answers the open question cheaply — see **the probe** below.
@@ -38,7 +38,7 @@ So the VPS is not a prerequisite for the number. It is a prerequisite for
 | runtime | GPU · T4 is plenty (phi4-mini Q4_K_M is ~2.4 GB, so it offloads fully) |
 | a checkout | **required** — the dataset builder lives in `python/tools/rewrite_dataset` and is deliberately not in the wheel, so `outfall train`/`evaluate` from an installed wheel exits 2 with that message |
 | `nCtx` | **4096, and do not raise it.** Above phi4-mini's `rope.scaling.original_context_length` llama.cpp swaps the long-rope factors in and tool calls come back as prose — measured 15/15 at 4096, 0/20 at 8192. `outfall init` defaults to 4096 |
-| network | the release asset (~100 MB) and the GGUF (~2.4 GB) |
+| network | the release asset (~165 MB), its CUDA runtime companion (~566 MB, only if the first probe sees no GPU) and the GGUF (~2.4 GB) |
 
 ## The cells
 
@@ -74,9 +74,21 @@ sh("/usr/local/bin/uv sync --frozen", cwd="/content/outfall")
 !cd /content/outfall && /usr/local/bin/uv run outfall init --accelerator cuda --n-ctx 4096
 ```
 
-`init` writes the config only on success, and the last thing it does before
-writing is ask the server for one token. It then **stops** that server (see the
-gap below), so the next cell starts one that stays up.
+`init` writes the config only on success. Before writing, it asks the server for
+one token **and** asks the runtime which devices it sees. On a T4 the line to
+check is:
+
+```
+        dev  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)
+```
+
+If that line is absent, or says `(none)`, **stop** — the CUDA backend did not
+load, acquisition refused the build, and any score taken afterwards would
+describe a CPU runtime (**R29**). The refusal names the missing piece; it is
+usually the cudart companion, which `init` fetches and installs automatically.
+
+`init` then **stops** that server (see the gap below), so the next cell starts
+one that stays up.
 
 ```python
 # 3 · the worker, detached. setsid keeps it outside the kernel's process tree,
@@ -163,8 +175,9 @@ it before spending a GPU hour on training.
 
 ## Three bugs this trip found
 
-All three were unreachable from the development box, which `unsupported_reason()`
-refuses before any of this code runs. A T4 hit all three inside ten minutes.
+All three were unreachable from the development box at the time, because
+`unsupported_reason()` refused the download before any of this code ran. A T4
+hit all three inside ten minutes.
 
 1. **Every GPU machine downloaded NVIDIA's CUDA runtime instead of llama.cpp.**
    The release ships `cudart-llama-…-bin-ubuntu-cuda-12.8-x64.tar.gz` beside
@@ -181,6 +194,11 @@ refuses before any of this code runs. A T4 hit all three inside ten minutes.
 3. **The worker was saved as a 64-character hash.** Hugging Face resolves a
    `.gguf` link to a CDN path whose basename is the blob SHA-256, and the
    destination came from the final hop. Named from the requested URL now.
+
+A fourth finding from that trip — **the CUDA build served on the CPU, silently**
+— was fixed on 2026-10-24: acquisition fetches the `cudart` companion, installs
+its libraries beside the backend, and refuses a build that `--list-devices` says
+cannot see its GPU. [`HANDOFF.md`](HANDOFF.md) §7n has the evidence.
 
 ## A gap this page uncovered
 

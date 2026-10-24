@@ -155,9 +155,10 @@ own runtime are left alone.
 **Done when:** `outfall init` on a clean machine with no llama.cpp and no model
 produces a working worker, and a deliberately wrong binary is rejected rather than
 adopted. **Both verified**, the second on the dev box itself: it reports
-`linux / x64 / avx / cpu-only`, refuses the download with the two cmake flags that
-would fix it, and still adopts a binary supplied through
-`OUTFALL_LLAMACPP_BIN`.
+`linux / x64 / avx / cpu-only`, and still adopts a binary supplied through
+`OUTFALL_LLAMACPP_BIN`. The pre-download refusal that used to stand in front of
+that was later found obsolete — the pinned build runs on this Ivy Bridge box and
+`outfall init` now downloads it (see below).
 
 Two things this phase added that the plan did not call for, both because the
 code made them obvious:
@@ -176,9 +177,9 @@ asset listed and loudly skipped for one that is not, because a fabricated
 digest is worse than an absent one. `acquire` records the digest of whatever it
 fetched, so a deployment that pins a build can promote those values.
 
-### Still open in Phase 1, and now blocking Phase 2: prove the accelerator ⛔
+### Phase 1's blocker, fixed: prove the accelerator ✅
 
-**A CUDA machine serves the worker on its CPU, and nothing says so.** Found on a
+**A CUDA machine ran the worker on its CPU, and nothing said so.** Found on a
 Colab T4 while taking Phase 2's measurement (`HANDOFF.md` §7m), proved on the
 box:
 
@@ -190,38 +191,40 @@ $ ./llama-server --list-devices          →  (none)
 $ LD_LIBRARY_PATH=<cudart dir> …         →  CUDA0: Tesla T4 (14912 MiB)
 ```
 
-llama.cpp's CUDA build ships `libggml-cuda.so` and not the CUDA runtime it links
-against; upstream publishes that as a separate `cudart-llama-…` archive and
-expects both unpacked together. Without it `dlopen` fails and llama.cpp falls
-back to CPU with no error — 2.7 tok/s on a T4, which is where Phase 2's first
-measurement attempt died.
+**Fixed in two parts, 2026-10-24:**
 
-**Two parts, and the second matters more:**
+1. On the CUDA path, `choose_companion_asset()` resolves `cudart-llama-…` from
+   the same release listing, matched on the shared `bin-…` tail (Windows drops
+   the build id from the companion), and `install_companion()` moves its
+   libraries next to `libggml-cuda.so`. Both archives wrap their files in their
+   own top-level directory and the backend's RUNPATH is `$ORIGIN`, so extracting
+   both into one parent leaves the runtime in a *sibling* the loader does not
+   search — the T4 needed an explicit `LD_LIBRARY_PATH` to cross that gap.
+   Moving rather than copying keeps the 566 MB archive from doubling the peak.
+2. `probe_accelerator()` runs `--list-devices` after the smoke test and refuses
+   an accelerated build that sees no device of its kind, naming the CPU fallback
+   and the missing runtime. A cached CUDA tree is recognised by
+   `libggml-cuda.so`, so a tree a failed run left behind is re-proved — and
+   repaired through the download path — instead of adopted. **R23 — ask the
+   runtime what it did.**
 
-1. On the CUDA path, resolve `cudart-llama-…` from the same release listing and
-   unpack it into the same tree. The accelerator is already known per pattern,
-   so this is a branch, not a redesign. ~560 MB, once per build.
-2. **The gate must assert the accelerator, not just a token.** `classify_smoke`
-   proves the binary runs, `probe_completion` proves it generates, and a CPU
-   fallback satisfies both — so the product's own "proved it twice" claim does
-   not cover the thing that was wrong. `--list-devices` answers it directly:
-   when an accelerated asset was chosen, require the device it implies, and say
-   so plainly on a fallback. **R23 — ask the runtime what it did**, the same
-   failure class as the Kaggle GPU flag that was accepted and ignored.
+**Verified against the real assets** on this non-GPU box: the build and its
+566 MB companion were fetched, `ldd libggml-cuda.so` resolved
+`libcudart`/`libcublas`/`libcublasLt` from the build directory, and only
+`libcuda.so.1` was missing — the driver, which a GPU box has. `--list-devices`
+still printed `(none)` here, so acquisition refused. **The gate has not yet been
+seen to pass**: that is the first check of the measurement run, which is now
+unblocked.
 
-Until this lands, any number taken on a GPU box describes an accidental CPU
-runtime, so **Phase 2's measurement is blocked behind it** — and `STATUS.md`
-keeps saying 37.5 (**R31**).
+### Settled: the AVX2 refusal was obsolete ✅
 
-### Also open: a refusal that may no longer be true
-
-`unsupported_reason()` refuses the download on any x64 CPU without AVX2. But the
-build tree ships per-microarchitecture CPU backends — `libggml-cpu-ivybridge.so`
-among them, which is exactly this development machine. If llama.cpp's dispatch
-picks it, the refusal is wrong and local development stops needing a cloud box
-at all. The check should then test the binary rather than predict from CPU
-flags; the smoke gate already exists for that. Ten minutes to settle, and it
-would change how the rest of this roadmap gets worked on.
+`unsupported_reason()` refused any x64 CPU without AVX2, on the theory that an
+upstream build would die with SIGILL. `b11724` ships per-microarchitecture CPU
+backends (`libggml-cpu-ivybridge.so` among them) and dispatches at runtime: the
+pinned CPU archive ran on this Ivy Bridge development box and generated a token.
+The refusal is gone; `smoke_test` runs the binary and classifies a real SIGILL,
+which is the question that actually matters. Local development no longer needs
+a cloud box for CPU work — only a GPU run needs a GPU.
 
 ### Still open in Phase 1: nothing relaunches the worker
 
@@ -231,20 +234,21 @@ without starting anything, and `POST /api/runners/boot` only validates the
 binary. So `outfall init` → `outfall serve` ends with `worker.status: "down"`,
 and the managed server exists only while something holds it.
 
-The fix belongs in `serve`: it is the long-running process, it already owns the
-`RunnerManager`, and a server left behind by `init` would not survive a reboot.
-On startup, when `local.provider` is `completions`, the `baseUrl` is loopback,
-the model file is in the managed models directory, and the endpoint does not
-answer — relaunch it. Found while writing
+The fix belongs in `serve`: it is the long-running process, the gateway it
+builds already owns the `RunnerManager`, and a server left behind by `init`
+would not survive a reboot. On startup, when `local.provider` is `completions`,
+the `baseUrl` is loopback, the model file is in the managed models directory,
+and the endpoint does not answer — relaunch it. Found while writing
 [`COLAB-MEASURE.md`](COLAB-MEASURE.md), where the measurement needs a worker
 that is actually up.
 
-## Phase 2 — Make the worker correct 🔶 (blocked)
+## Phase 2 — Make the worker correct 🔶 (unblocked, not measured)
 
-**In progress. The grammar is built; the measurement is not taken, and is now
-blocked on proving the accelerator — see §1 above.** The first attempt ran on a
-Colab T4 at 2.7 tok/s because the CUDA backend had silently not loaded; a number
-from that run would describe a runtime nobody chose.
+**In progress. The grammar is built; the measurement is not taken.** The first
+attempt ran on a Colab T4 at 2.7 tok/s because the CUDA backend had silently not
+loaded; that is fixed (§1 above), so the number can now be taken on the runtime
+the bar is set on. A score from the old fallback would have described a runtime
+nobody chose (**R29**).
 
 What *is* ready for the run: the constrained arm refuses to start until it has
 proved the host applies `grammar`, with a one-sentence grammar whose marker must
@@ -429,24 +433,20 @@ unanswerable request is no longer sent silently, and that a repair is visible as
   The `brief_incomplete` rate is the measurement, and it is now collectable.
 - Mode 1's auto-ask, which needs a turn boundary and lands with M12.
 
-## The order to work in, as of 2026-10-23
+## The order to work in, as of 2026-10-24
 
-Revised by what the T4 trip found. The first item is new and it gates the rest.
-
-1. **Prove the accelerator** (§1 above) — fetch the cudart companion, and make
-   the gate require the device the chosen asset implies. Everything measured on
-   a GPU box is meaningless until this is true.
-2. **Settle the AVX2 refusal** (§1 above) — ten minutes, and if the refusal is
-   obsolete then steps 3 and 5 can be done here instead of in a cloud session.
-3. **Take Phase 2's measurement** — [`COLAB-MEASURE.md`](COLAB-MEASURE.md), two
-   arms, same rows, same host. The gap is the share of the shortfall that was
-   shape; what is left is what the fine-tune has to teach.
-4. **Decide the fine-tune from that number**, not before it (**R4** — the
+1. **Take Phase 2's measurement** — [`COLAB-MEASURE.md`](COLAB-MEASURE.md), two
+   arms, same rows, same host. The first thing to check on the T4 is the `dev`
+   line from `outfall init`: it must name `CUDA0: Tesla T4`. If it does not, the
+   gate refused and a score would describe an accidental CPU runtime — stop and
+   read the refusal. The gap between the arms is the share of the shortfall that
+   was shape; what is left is what the fine-tune has to teach.
+2. **Decide the fine-tune from that number**, not before it (**R4** — the
    sampler now enforces call shape, so rows that existed to teach shape are
    teaching the sampler's job).
-5. **Relaunch the worker from `serve`** — the remaining half of Phase 1's
+3. **Relaunch the worker from `serve`** — the remaining half of Phase 1's
    one-command claim, now that the binary can be found.
-6. **Publish** — a trusted publisher on PyPI, then the tag; then
+4. **Publish** — merge PR #1, a trusted publisher on PyPI, then the tag; then
    `brew update-python-resources`.
 
 Phase 4's prompt-side half and M12 sit after those, and both want a worker that

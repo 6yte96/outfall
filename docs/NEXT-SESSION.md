@@ -1,9 +1,9 @@
 # Pick this up here
 
-**2026-10-23.** The brief for whoever carries this forward — a person or a cold
+**2026-10-24.** The brief for whoever carries this forward — a person or a cold
 session. Read this page, then [`STATUS.md`](STATUS.md) for state and
 [`ROADMAP.md`](ROADMAP.md) for the plan. [`HANDOFF.md`](HANDOFF.md) §7m is the
-detail behind everything below.
+trip that found the blocker; §7n is the fix.
 
 ---
 
@@ -11,86 +11,74 @@ detail behind everything below.
 
 | | |
 |---|---|
-| branch | `one-runner-llamacpp`, 15 commits ahead of `master` |
+| branch | `one-runner-llamacpp`, 17 commits ahead of `master` |
 | PR | [6yte96/outfall#1](https://github.com/6yte96/outfall/pull/1) — **CI green**, ready to merge |
-| suite | **782 passed**, `ruff` clean, `mypy --strict` clean |
+| suite | **803 passed**, `ruff` clean, `mypy --strict` clean |
 | the worker's number | **37.5 `six_tool_call%`**, unchanged. Nothing has re-measured it, so per **R31** it stands |
 
 Phases 0, 0b, 1 and 4 are done. Phase 2's mechanism (the GBNF grammar) is built
 but **not measured**. Phase 3's wheel is shippable but **not published**.
 
-## The one thing blocking everything else
+## The blocker is fixed
 
-**A CUDA machine runs the worker on its CPU, silently, about twenty times too
-slowly** — and that was found by trying to take Phase 2's measurement on a
-Colab T4. The measurement cannot be taken until it is fixed, because a number
-measured on an accidental CPU runtime describes nothing (**R29**).
+**A CUDA machine ran the worker on its CPU, silently, about twenty times too
+slowly.** Both halves of the fix landed on 2026-10-24:
 
-It is diagnosed to the bottom, with evidence. From the T4:
+1. **The CUDA runtime is fetched and installed beside the backend.** Acquisition
+   resolves `cudart-llama-…` from the same release listing (matched on the
+   `bin-…` tail, because Windows drops the build id from the companion's name),
+   then **moves** its libraries next to `libggml-cuda.so`. Unpacking both
+   archives into one parent is not enough: each wraps its files in its own
+   top-level directory, and the backend's RUNPATH is `$ORIGIN` — the sibling
+   directory is not searched.
+2. **The gate asserts the accelerator, not just a token.** After `--version` and
+   a completion, an accelerated build is asked `--list-devices`; if it sees no
+   device of the kind it was chosen for, it is refused with a plain explanation
+   instead of adopted. A cached CUDA tree is recognised by `libggml-cuda.so` and
+   gets the same question, so a bad cache from an earlier run is repaired rather
+   than reused.
+
+Evidence, from the real `b11724` assets on this (non-GPU) box:
 
 ```
-$ ldd libggml-cuda.so | grep 'not found'
-        libcudart.so.12 => not found
-        libcublas.so.12 => not found
+$ ldd libggml-cuda.so | grep -E 'cudart|cublas|libcuda'
+        libcudart.so.12  => <build dir>/libcudart.so.12
+        libcublas.so.12  => <build dir>/libcublas.so.12
+        libcublasLt.so.12 => <build dir>/libcublasLt.so.12
+        libcuda.so.1     => not found          ← the NVIDIA driver; a T4 has it
 
-$ ./llama-server --list-devices
+$ llama-server --list-devices
 Available devices:
-  (none)
-
-$ LD_LIBRARY_PATH=<cudart dir> ./llama-server --list-devices
-Available devices:
-  CUDA0: Tesla T4 (14912 MiB, 14807 MiB free)
+  (none)                                      ← correct here, so adoption refused
 ```
 
-llama.cpp's CUDA build ships `libggml-cuda.so` but **not** the CUDA runtime it
-links against. Upstream publishes that separately, as
-`cudart-llama-<build>-bin-<os>-cuda-<ver>-<arch>`, and expects both archives
-unpacked into the same directory. `llama_release.acquire()` fetches only the
-build, `dlopen` of the CUDA backend fails, and llama.cpp falls back to CPU
-**without an error** — the server starts, answers, produces tokens, and passes
-the smoke gate at 2.7 tok/s instead of ~50.
+The CUDA build and its 566 MB companion were downloaded by the product's own
+`acquire()`, and the libraries resolved from the build directory. What has **not**
+been seen yet is the gate *passing* — that needs a GPU, and it is the first thing
+the measurement run does.
 
-### What to do about it, in order
+**The AVX2 refusal is gone too.** `b11724`'s CPU build ran on this Ivy Bridge
+box (`avx`, no AVX2/FMA), loaded a model and generated a token. Upstream now
+ships per-microarchitecture CPU backends and dispatches at runtime, so
+`unsupported_reason()` no longer predicts from `/proc/cpuinfo`; `smoke_test`
+runs the binary and classifies a real SIGILL.
 
-1. **Fetch the companion archive for CUDA targets.** `_ASSET_PREFERENCE` already
-   names the accelerator for each pattern, so when the chosen accelerator is
-   `cuda`, resolve `cudart-llama-…` from the same release listing and unpack it
-   into the same tree. It is ~560 MB, so only on the CUDA path, and only once
-   per build (the cache is keyed by build).
-2. **Make the gate assert the accelerator, not just a token.** This is the
-   deeper lesson and the more valuable half: `classify_smoke` proves the binary
-   runs and `probe_completion` proves it generates, and a CPU fallback passes
-   both. `llama-server --list-devices` prints exactly what is usable, so the
-   gate should require a CUDA/Metal/Vulkan device whenever an accelerated asset
-   was chosen, and say so plainly when it falls back. **R23 — ask the runtime
-   what it did.** The same class of lie as the silently-ignored Kaggle GPU flag
-   in [`FAILURES.md`](FAILURES.md).
-3. **Then take the measurement** — [`COLAB-MEASURE.md`](COLAB-MEASURE.md) is the
-   runbook, rewritten from the run that actually happened, and the constrained
-   arm now refuses to start until it has proved the host honours `grammar`.
+## What to do, in order
 
-## A hypothesis worth ten minutes
+1. **Take Phase 2's measurement** — [`COLAB-MEASURE.md`](COLAB-MEASURE.md) is the
+   runbook. Two arms, same rows, same host. The first thing to check on the T4 is
+   the `dev` line from `outfall init`: it must name `CUDA0: Tesla T4`. If it does
+   not, the gate refused — read the refusal, do not score anything.
+2. **Decide the fine-tune from that number**, not before it (**R4** — the sampler
+   now enforces call shape, so rows that existed to teach shape are teaching the
+   sampler's job).
+3. **Relaunch the worker from `serve`** — the remaining half of Phase 1's
+   one-command claim (`ROADMAP.md` §1).
+4. **Publish** — merge PR #1 first; then the PyPI trusted publisher and tag, then
+   `brew update-python-resources`.
 
-The build tree contains per-microarchitecture CPU backends:
-
-```
-libggml-cpu-ivybridge.so   libggml-cpu-haswell.so   libggml-cpu-sandybridge.so
-libggml-cpu-sse42.so       libggml-cpu-skylakex.so  libggml-cpu-x64.so        …
-```
-
-`llama_release.unsupported_reason()` refuses to download on any x64 CPU without
-AVX2, on the grounds that "upstream x64 builds are compiled with AVX2 and FMA,
-and a downloaded binary would die with SIGILL on its first kernel". **That may
-no longer be true**: llama.cpp now dispatches to a CPU backend matching the
-host, and `libggml-cpu-ivybridge.so` is in the archive — which is exactly this
-development machine's microarchitecture.
-
-If it holds, the refusal is wrong and local development stops needing a cloud
-box at all. Test it directly: download the pinned CPU archive on the dev box,
-run `./llama-server --list-devices` and a one-token completion. If it works,
-`unsupported_reason()` should test the binary rather than predict from CPU
-flags — the acquisition layer already has a smoke gate for exactly that kind of
-question.
+Phase 4's prompt-side half and M12 sit after those, and both want a worker that
+is known-good first.
 
 ## What needs you, not the code
 
@@ -109,8 +97,13 @@ question.
 `/content/outfall`, the acquired runtime and the 2.4 GB GGUF under
 `/root/.outfall/`, and a built dataset. The repo is **private**, so the VM got
 its source by upload, not by clone — do not put a GitHub token on it.
-`colab stop -s outfall-measure` when done; it is free-tier, so nothing is
-burning, but an idle GPU session is still an idle GPU session.
+
+Its cache predates this fix, so the first `outfall init` there will see the CUDA
+build, find no device, refuse the cached tree, and fetch the build plus the
+companion once (~730 MB). That is the repair path working; after it, the `dev`
+line must show the T4. `colab stop -s outfall-measure` when done; it is
+free-tier, so nothing is burning, but an idle GPU session is still an idle GPU
+session.
 
 ## Two decisions already made, so they are not reopened by accident
 
