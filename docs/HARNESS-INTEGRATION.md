@@ -336,9 +336,10 @@ streams tokens as they are generated. `python/tests/privacy_test.py`
 behaviour on tool-call arguments specifically;
 `privacy_corpus_test.py` pins the measured leak and over-redaction rates.
 `harness_surface_test.py::test_mid_stream_failure_emits_an_error_frame_not_the_fallback`
-pins the no-second-answer rule, and
-`test_rehydrated_tool_arguments_are_reported_to_the_harness`, `…_never_keeps_the_placeholder`
-and `…_safe_tools_modes` pin the rehydration policy.
+pins the no-second-answer rule. `test_a_tool_turn_stays_local_even_when_a_remote_is_configured`
+pins the local-only tool route, and `handover_test.py` pins the permission boundary:
+private, default-private, unwritable ledger, whole-task brief, gate block,
+record-before-send ordering, and retry-reuses-the-thin-handover.
 `python/tests/gateway_test.py`
 (`test_a_capped_answer_is_reported_as_length_not_stop`) pins the honest
 `finish_reason` / `stop_reason: max_tokens` mapping.

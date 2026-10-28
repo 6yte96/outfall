@@ -109,7 +109,7 @@ Everything below was run, not argued.
 | Delegation payload | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused, and a brief that points at material it could not carry is repaired before it is sent — attached as a thin slice, or one corrective worker turn | `handover_test.py`, `brief_test.py` (46), WORKER-MODES §5 |
 | Crossing record | a prepared line with the exact sanitized payload is written before every provider call; an unwritable ledger blocks the crossing, and `/api/crossings` / `outfall crossings` read it back | `handover_test.py`, `crossing_test.py` |
 | Private tasks | header or body marker (or `privacy.defaultPrivate`) means no sanitizer, no teacher, no provider — even when the worker fails | `handover_test.py`, `harness_surface_test.py` |
-| Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
+| Privacy gate | generalise → redact → rescan → block on every outbound delegation; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Accelerator gate | an accelerated build must show the device it was chosen for (`--list-devices`) or it is refused; the CUDA runtime is installed beside the backend, and a cached CUDA tree is re-proved | `llama_acquire_test.py`, HANDOFF §7n |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
 | Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; tool turns stay local and never call a remote | `harness_surface_test.py` |
@@ -336,7 +336,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 803 passed
+uv run pytest -q                    # 816 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

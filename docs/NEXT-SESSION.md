@@ -13,7 +13,7 @@ trip that found the blocker; §7n is the fix.
 |---|---|
 | branch | `one-runner-llamacpp`, 17 commits ahead of `master` |
 | PR | [6yte96/outfall#1](https://github.com/6yte96/outfall/pull/1) — **CI green**, ready to merge |
-| suite | **803 passed**, `ruff` clean, `mypy --strict` clean |
+| suite | **816 passed**, `ruff` clean, `mypy --strict` clean |
 | the worker's number | **37.5 `six_tool_call%`**, unchanged. Nothing has re-measured it, so per **R31** it stands |
 
 Phases 0, 0b, 1 and 4 are done. Phase 2's mechanism (the GBNF grammar) is built

@@ -438,10 +438,11 @@ class LlmGateway:
                 "models": {
                     "router": "worker-first: the local worker answers what it can, "
                     "escalates the rest through the privacy gate. In an agentic turn "
-                    "(tools present) 'router' prefers the remote and the gate covers the "
-                    "whole conversation — the harness authors it, not the worker",
+                    "(tools present) the turn runs locally: the harness conversation is "
+                    "the private task, so there is no worker-authored handover to send",
                     "local": "force the local worker; no delegation",
-                    "provider/model": "force one remote provider, still privacy-gated",
+                    "provider/model": "force one remote provider for a prose turn, still "
+                    "privacy-gated; a remote target on a tools turn is rejected with 400",
                 },
                 "privacy": {
                     "redaction": "deterministic — detect, redact, rescan, block if still critical",
