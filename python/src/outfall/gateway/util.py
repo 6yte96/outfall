@@ -193,7 +193,30 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         "privacy": privacy,
         "gated": gated,
         "cost": cost,
+        # The permission decision, not just the route. `crossed` is true only
+        # when a prepared ledger record was written and the provider was called;
+        # `handover` is that record's numbers, so a client can see how thin the
+        # slice was and what a full send would have cost without reading the log.
+        "taskId": result.task_id,
+        "private": bool(result.private),
+        "crossed": bool(result.crossed),
     }
+    crossing = result.crossing
+    if isinstance(crossing, dict):
+        summary["handover"] = {
+            key: crossing.get(key)
+            for key in (
+                "attempt",
+                "keptFraction",
+                "taskChars",
+                "crossedChars",
+                "tokensCrossed",
+                "tokensFull",
+                "costCrossed",
+                "costFull",
+            )
+            if crossing.get(key) is not None
+        }
     if rehydrated:
         summary["rehydratedToolArgs"] = rehydrated
     if withheld:

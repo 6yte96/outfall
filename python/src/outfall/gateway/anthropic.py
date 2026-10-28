@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .openai import IGNORED_FIELD_NOTES
+from .openai import IGNORED_FIELD_NOTES, parse_private
 from .resolve import resolve_model, to_target
 from .util import (
     MAX_BODY_BYTES,
@@ -33,7 +33,9 @@ from .util import (
 # Honoured on /v1/messages. `max_tokens` is required by the Anthropic schema.
 # Anything else is rejected rather than ignored — see `IGNORED_FIELD_NOTES` in
 # .openai for the shared list of what the router cannot honour.
-_ANTHROPIC_SUPPORTED = frozenset({"model", "messages", "system", "stream", "max_tokens", "temperature"})
+_ANTHROPIC_SUPPORTED = frozenset(
+    {"model", "messages", "system", "stream", "max_tokens", "temperature", "outfall"}
+)
 
 # Endpoint-specific notes. The shared list describes the OpenAI surface, where
 # tools ARE supported now; this endpoint has not grown Anthropic-native tool
@@ -121,6 +123,10 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
             detail = f"{detail} — {notes}"
         return JSONResponse(anthropic_error(400, f"Invalid request body: {detail}"), status_code=400)
 
+    private, private_err = parse_private(body, request)
+    if private_err:
+        return JSONResponse(anthropic_error(400, f"Invalid request body: {private_err}"), status_code=400)
+
     messages_raw = body.get("messages")
     if not isinstance(messages_raw, list) or len(messages_raw) == 0:
         return JSONResponse(anthropic_error(400, "messages must be a non-empty array"), status_code=400)
@@ -147,7 +153,8 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
 
     if not stream:
         result = await gw.router.chat_messages(
-            messages, gw.opts_for(target, temperature=temperature, max_tokens=max_tokens)
+            messages,
+            gw.opts_for(target, temperature=temperature, max_tokens=max_tokens, private=private),
         )
         err_msg = result_error(result)
         if err_msg:
@@ -199,7 +206,13 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
         task = asyncio.create_task(
             gw.router.chat_messages(
                 messages,
-                gw.opts_for(target, temperature=temperature, max_tokens=max_tokens, on_token=write),
+                gw.opts_for(
+                    target,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    on_token=write,
+                    private=private,
+                ),
             )
         )
         while not task.done():

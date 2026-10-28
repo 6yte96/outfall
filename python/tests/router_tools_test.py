@@ -71,21 +71,21 @@ async def test_the_users_own_words_do_not_cross_on_delegation(tmp_path) -> None:
     assert "apology email" in sent
 
 
-async def test_without_a_worker_the_conversation_is_still_forwarded(tmp_path) -> None:
-    """No worker means nobody authored anything, so there is no brief to honour.
+async def test_without_a_worker_nothing_crosses(tmp_path) -> None:
+    """No worker means no author, and no author means no crossing.
 
-    The fallback keeps the remote-only path working. With no local model there is
-    no rewrite step at all, and silently sending an empty payload would be worse
-    than forwarding what the user actually said.
+    This used to forward the user's conversation as a fallback. That is the exact
+    path the product forbids: a missing local model is not permission to send the
+    task wholesale, even though the privacy gate would have redacted it.
     """
     remote = FakeRemote("claude")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=None, remotes=[remote]))
 
-    await router.chat("summarise the contract in src/secret-plan.docx")
+    res = await router.chat("summarise the contract in src/secret-plan.docx")
 
-    assert len(remote.calls) == 1
-    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
-    assert "summarise the contract" in sent
+    assert remote.calls == []
+    assert "no handover" in res.text.lower()
+    assert not any(e.type == "delegation_sent" for e in res.events)
 
 
 def _with_tools(tmp_path, tools: dict) -> str:
@@ -314,10 +314,11 @@ async def test_max_cost_becomes_a_hard_output_token_cap(tmp_path) -> None:
     opts = remote.options[0]
     assert opts is not None
     # $0.006 at $3/Mtok allows 2000 output tokens, and the brief's own input
-    # cost is deducted first — so the cap lands just under 2000 rather than at
-    # the 4096 default. `policy_test.py` pins the exact arithmetic; this pins
+    # cost — including the remote system prompt, which now travels exactly as
+    # recorded — is deducted first, so the cap lands just under 2000 rather than
+    # at the 4096 default. `policy_test.py` pins the exact arithmetic; this pins
     # that the cap the provider actually sees comes from the budget.
-    assert 1900 < opts.max_tokens < 2000
+    assert 1800 < opts.max_tokens < 2000
 
 
 async def test_budget_skip_when_input_alone_exceeds_max_cost(tmp_path) -> None:

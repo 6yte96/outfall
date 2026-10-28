@@ -26,8 +26,8 @@ model:    router
 ```
 
 `model: router` is the default and the recommended value: the local worker tries
-first, and escalation is automatic. In an agentic turn (tools present) it picks
-the route that can actually run the loop — see §6.
+first, and escalation is automatic. In an agentic turn (tools present) the turn
+runs on the local worker — see §6.
 
 ### Auth
 
@@ -60,7 +60,7 @@ full OpenAI schema:
     "protocols": ["openai", "anthropic"],
     "streaming": true,
     "supports": ["max_completion_tokens", "max_tokens", "messages", "model",
-                 "stream", "temperature", "tool_choice", "tools"],
+                 "outfall", "stream", "temperature", "tool_choice", "tools"],
     "rejects_unknown_params": true,
     "unsupported": {
       "function_call": "the legacy function_call spelling is not honoured; use tools/tool_choice",
@@ -70,7 +70,13 @@ full OpenAI schema:
       "response_format": "the worker answers in prose; ..."
     }
   },
-  "tools": { "supported": true, "relay": "...", "route": "...", "history": "..." },
+  "tools": { "supported": true, "relay": "...", "route": "tool turns always run locally",
+             "history": "..." },
+  "handover": { "policy": "the worker authors the only content that may cross ...",
+                "record": "prepared before every provider call ...",
+                "ledger": "GET /api/crossings" },
+  "private": { "marker": "x-outfall-private: true or outfall.private ...",
+               "effect": "no sanitizer, no provider ..." },
   "models": { "router": "...", "local": "...", "provider/model": "..." },
   "privacy": { "redaction": "deterministic — detect, redact, rescan, block ...",
                "audit": "append-only JSONL of every outbound call" }
@@ -114,8 +120,9 @@ retry.
 | `model` | `router` (default), `local`, a worker model id, `provider`, or `provider/model` |
 | `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) the harness owns the prompt and the conversation is relayed as written. |
 | `stream` | SSE. Chunks are OpenAI `chat.completion.chunk`; terminates with `data: [DONE]`. |
-| `tools` | Forwarded to the model verbatim. Tool calls come back as `message.tool_calls` (or streamed `delta.tool_calls`). **Nothing executes server-side.** Definitions are still scanned by the privacy gate: descriptions, enum values and defaults are generalised/redacted, while tool and parameter names are preserved. |
-| `tool_choice` | Forwarded. |
+| `tools` | Forwarded to the **local worker** verbatim. Tool calls come back as `message.tool_calls` (or streamed `delta.tool_calls`). **Nothing executes server-side.** Tool turns never call a remote: the harness conversation is the private task, and there is no worker-authored handover to send. |
+| `tool_choice` | Forwarded to the local worker. |
+| `outfall` | `{"private": true}` marks the whole task private: no sanitizer, no teacher, no provider. `x-outfall-private: true` is the header spelling; a malformed value is a 400, never a silent downgrade. `privacy.defaultPrivate` makes it the install-wide default. |
 | `temperature` | Accepted and applied on the delegation path. |
 | `max_tokens` / `max_completion_tokens` | **This is the real bound on a remote call.** Enforced as a hard provider limit, not a request. On the local route it is capped to the room the worker's context has left (and a `length` finish reason says if that cap was hit). |
 | `store` | `false` only. The router persists no completion, so `true` is refused — with the field named, not ignored. |
@@ -130,8 +137,8 @@ optional `name`). The legacy `function` role is rejected rather than dropped.
 ## 5. Tools are relayed, never executed
 
 The router has no allow-list and no executor: whatever a model writes, the router
-does not act on it. Tool definitions travel to the model and tool calls travel
-back; the harness runs them. Pinned by
+does not act on it. Tool definitions travel to the local worker and tool calls
+travel back; the harness runs them. Pinned by
 `test_tool_lines_in_worker_text_are_inert` (model text is inert) and by
 `test_tools_reach_the_worker_and_calls_come_back` (relay, not execution).
 
@@ -145,8 +152,9 @@ back; the harness runs them. Pinned by
 **The router keeps:**
 
 - the local worker, and the decision to escalate
-- the privacy gate on every outbound call — including, in an agentic turn, every
-  text message, tool result, and **tool-call argument**
+- the privacy gate on every outbound delegation
+- the crossing ledger: a prepared record with the exact payload before any
+  provider call
 - quota windows, fallback chains, cost accounting
 - the audit log
 
@@ -155,51 +163,23 @@ That split is the point. If a harness needs to bypass the gate, the only switch 
 flag that does it. `legacyDelegation` is accepted for config compatibility and is
 deliberately visible: `/api/status` reports it as ignored, with a warning.
 
-### Two privacy topologies, stated honestly
+### One privacy topology: the worker-authored handover
 
-1. **Worker-authored delegation (prose turns).** The worker writes the brief and
-   that is what crosses; the harness conversation never leaves. The router's
-   strongest story.
-2. **Relayed agentic turns.** The harness's conversation *is* the request, so the
-   gate's deterministic generalise → redact → rescan → block pipeline runs over
-   the whole conversation, tool-call arguments included. That is a redaction
-   floor, not authorship: the value of routing an agent loop through outfall is
-   that nothing crosses without the gate, not that the worker wrote it.
+A prose turn that escalates sends only the brief the worker wrote, after the
+deterministic handover guard (`core/handover.py`) and the gate. The harness
+conversation never leaves. That is the whole outbound story now:
 
-### Rehydrated tool arguments
+- **Tool turns run locally.** The harness conversation is the private task, so
+  there is no thin handover to send. The old remote-relay topology — gate over
+  the whole conversation, rehydrated tool arguments — was retired with it. Tool
+  arguments reach the harness byte-for-byte because they never left the machine.
+- **No brief, no crossing.** There is no fallback to the conversation, even when
+  the worker is missing, the gate blocks, or the ledger cannot be written.
+- **Private is absolute.** `x-outfall-private: true` or `outfall.private` means
+  no sanitizer and no provider, even if the worker fails.
 
-A remote model only ever sees placeholders (`[path]`, `[identity]`, `[email]`).
-By default the router restores the real values in a tool call *before* the
-harness sees it, because a literal `[path]/file.py` would be executed as that
-literal. The remote never sees the value, but the restored call now names a real
-local target — so a prompt-injected remote could build a destructive command
-out of values it never had to know.
-
-Only the router knows which argument values came from this machine. Every
-response therefore carries that fact:
-
-- `outfall.rehydratedToolArgs` — `[{callId, tool, path}, …]`, one entry per
-  restored argument;
-- `outfall.withheldToolArgs` — `[{callId, tool, argument, path, reason}, …]`,
-  when a policy kept the placeholder;
-- a `tool_args_rehydrated` event carrying the same two lists plus `mode`.
-
-The keys are on the non-streaming response body and on the final streaming
-chunk (the Anthropic `message_delta`) under `outfall`. A harness that executes
-tool calls should treat a call named in `rehydratedToolArgs` as requiring
-approval, exactly as it would treat any call from a remote model.
-
-The policy is `privacy.rehydrateToolArgs`:
-
-| value | behaviour |
-|---|---|
-| `"always"` | restore every placeholder in every call — the default, and the historical behaviour |
-| `"never"` | leave placeholders in place; the call is reported in `withheldToolArgs` |
-| `"safe-tools"` | restore only calls whose function name is in `privacy.rehydrateSafeTools`; everything else is withheld |
-
-`"never"` and a non-matching `"safe-tools"` call return the model's placeholder
-text unchanged. That is safe, and usually means the call will fail locally — it
-is there for a harness that wants to inspect or rewrite the arguments itself.
+`privacy.rehydrateToolArgs` is still accepted in config for compatibility, but
+with no remote tool relay there are no remote-authored arguments to restore.
 
 ---
 
@@ -207,7 +187,7 @@ is there for a harness that wants to inspect or rewrite the arguments itself.
 
 | Value | Behaviour |
 |---|---|
-| `router` | Local worker first; escalate when it cannot answer. **Default.** With tools present, prefers a configured remote (the loop needs a tool-capable model) and falls back to the local worker when no remote exists. |
+| `router` | Local worker first; escalate when it cannot answer. **Default.** With tools present, runs the local worker only — a tool turn carries the harness conversation, not a worker-authored handover, so there is nothing to send. |
 | `local` | Force the worker. No delegation, so nothing leaves the machine. |
 | `<worker model id>` | Same as `local`, matched against the loaded model. |
 | `<provider>` or `<provider/model>` | Force one remote. **Still privacy-gated.** |

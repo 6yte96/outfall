@@ -58,7 +58,11 @@ async def test_answers_chat_completions_with_worker(tmp_path) -> None:
 
 async def test_delegates_to_remote_through_openai_endpoint(tmp_path) -> None:
     remote = FakeRemote("deepseek")
-    gw, router, base = await _start(tmp_path, local=FakeLocal(["DELEGATE build me a platform"]), remotes=[remote])
+    gw, router, base = await _start(
+        tmp_path,
+        local=FakeLocal(["DELEGATE design a multi-tenant platform architecture"]),
+        remotes=[remote],
+    )
     try:
         async with httpx.AsyncClient() as client:
             res = await _post(

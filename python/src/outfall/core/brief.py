@@ -286,11 +286,21 @@ def inspect_brief(
     )
 
 
-def attach_material(brief: str, payload: Payload) -> tuple[str, int]:
+def attach_material(
+    brief: str,
+    payload: Payload,
+    max_chars: int | None = None,
+) -> tuple[str, int]:
     """The outbound request with the referenced material under it.
 
     Returns the text and how many characters of the payload were dropped, so
     the caller can report a truncation rather than hide it.
+
+    `max_chars` is the caller's thin-slice budget (`core/handover.py`). It is
+    passed in rather than read here because the budget depends on the task the
+    brief is being checked against, which this module does not hold. The
+    default keeps the function usable on its own; the router never calls it
+    without a budget.
 
     The brief stays first and stays the request: the worker is still the author
     of what is being asked for, and the attachment is the material it pointed
@@ -301,11 +311,12 @@ def attach_material(brief: str, payload: Payload) -> tuple[str, int]:
     knowing where their instructions end; a harness that fences its material
     gets the fence and nothing else.
     """
+    limit = MAX_ATTACHMENT_CHARS if max_chars is None else max(0, max_chars)
     body = payload.text
     omitted = 0
-    if len(body) > MAX_ATTACHMENT_CHARS:
-        omitted = len(body) - MAX_ATTACHMENT_CHARS
-        body = body[:MAX_ATTACHMENT_CHARS] + f"\n\n[truncated — {omitted} characters omitted]"
+    if len(body) > limit:
+        omitted = len(body) - limit
+        body = body[:limit] + f"\n\n[truncated — {omitted} characters omitted]"
     return (
         f"{brief.strip()}\n\nThe material this refers to, included verbatim:\n\n{body}",
         omitted,

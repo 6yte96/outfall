@@ -16,6 +16,9 @@ const state = {
   audit: [],
   auditAt: 0,
   auditBadge: 0,
+  crossings: [],
+  crossingsSummary: null,
+  crossingsAt: 0,
   evFilter: "all",
   evPaused: false,
   auditOutcome: "",
@@ -161,7 +164,7 @@ $("token-input").addEventListener("keydown", (e) => {
 
 /* ------------------------------------------------------------- tabs */
 
-const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "config"];
+const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "crossings", "config"];
 
 function switchTab(tab, silent) {
   if (!PANELS.includes(tab)) tab = "overview";
@@ -184,6 +187,7 @@ function switchTab(tab, silent) {
     renderAuditTabBadge();
     loadAudit();
   }
+  if (tab === "crossings") loadCrossings();
   if (tab === "config") loadConfig();
   if (tab === "providers") loadProviders();
   if (tab === "chat") renderChatModels();
@@ -1702,6 +1706,65 @@ $("audit-q").addEventListener("input", () => {
     loadAudit();
   }, 300);
 });
+
+/* ------------------------------------------------------------- crossings */
+
+async function loadCrossings() {
+  try {
+    const out = await api("/api/crossings?limit=200");
+    if (!out) return;
+    state.crossings = out.records || [];
+    state.crossingsSummary = out.summary || null;
+    state.crossingsAt = Date.now();
+    renderCrossings();
+  } catch (err) {
+    toastOnce("crossings", "crossings: " + String(err.message || err));
+  }
+}
+
+function pct(v) {
+  return typeof v === "number" ? (v * 100).toFixed(1) + "%" : "—";
+}
+
+function renderCrossings() {
+  const rows = $("crossings-rows");
+  const records = state.crossings;
+  const s = state.crossingsSummary || {};
+  rows.innerHTML = "";
+  $("crossings-count").textContent =
+    records.length + " records" + (state.crossingsAt ? " · updated " + fmtAgo(state.crossingsAt) : "");
+  $("crossings-summary").textContent =
+    (s.crossings || 0) + " crossed · " + (s.failed || 0) + " failed · " +
+    (s.payloadChars || 0).toLocaleString() + " of " + (s.taskChars || 0).toLocaleString() + " chars sent";
+  $("crossings-empty").classList.toggle("hidden", records.length > 0);
+  for (const r of records) {
+    const tr = document.createElement("tr");
+    const cost = typeof r.costCrossed === "number"
+      ? "$" + r.costCrossed.toFixed(6) + " vs $" + Number(r.costFull || 0).toFixed(6)
+      : "—";
+    tr.innerHTML = `
+      <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(r.timestamp))}</td>
+      <td><span class="badge">${esc(r.event || "?")}</span></td>
+      <td class="model-id">${esc(r.taskId || "—")}</td>
+      <td>${esc(r.provider || "—")}<span style="color:var(--faint)">/${esc(r.model || "?")}</span></td>
+      <td>${esc(pct(r.keptFraction))}</td>
+      <td style="white-space:nowrap">${r.crossedChars || 0} / ${r.payloadChars || 0}</td>
+      <td style="white-space:nowrap">${r.tokensCrossed || 0} vs ${r.tokensFull || 0}</td>
+      <td style="white-space:nowrap">${esc(cost)}</td>
+      <td>${r.ok === true ? "ok" : r.ok === false ? "failed" : "—"}${r.latencyMs != null ? " · " + r.latencyMs + " ms" : ""}</td>`;
+    if (r.payload) {
+      tr.style.cursor = "pointer";
+      tr.addEventListener("click", () => {
+        const box = $("crossings-detail");
+        box.textContent = r.payload.map((m) => `[${m.role}]\n${m.content || ""}`).join("\n\n");
+        box.classList.remove("hidden");
+      });
+    }
+    rows.appendChild(tr);
+  }
+}
+
+$("crossings-refresh").addEventListener("click", loadCrossings);
 
 /* ------------------------------------------------------------- config */
 

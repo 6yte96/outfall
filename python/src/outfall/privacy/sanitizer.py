@@ -319,7 +319,7 @@ class PrivacySanitizer:
         if not all_hits:
             outcome: SanitizeOutcome = "generalised" if removed else "pass"
             audit = _make_audit(req, outcome, [], messages, out, tool_defs, out_tools)
-            await self._audit.record(audit)
+            await self._audit.record(audit, strict=True)
             return SanitizeResult(
                 messages=out,
                 outcome=outcome,

@@ -82,6 +82,7 @@
     <span class="tab-gap" aria-hidden="true"></span>
     <button data-tab="events" class="tab">Events</button>
     <button data-tab="audit" class="tab">Audit</button>
+    <button data-tab="crossings" class="tab">Crossings</button>
     <button data-tab="config" class="tab">Config</button>
   </nav>
 
@@ -406,6 +407,45 @@
         </table>
       </div>
       <div class="empty hidden" id="audit-empty">No outbound calls have been scanned yet. Chat something that delegates.</div>
+    </section>
+  </section>
+
+  <section class="panel-view" id="tab-crossings">
+    <div class="page-head">
+      <div>
+        <h1>Crossings</h1>
+        <p class="page-sub">Did anything leave? Exactly what, and why. A prepared record is written before every provider call; if it cannot be written, the call is not made.</p>
+      </div>
+      <div class="row gap wrap">
+        <span class="micro-label" id="crossings-summary">—</span>
+        <button class="btn ghost sm" id="crossings-refresh">refresh</button>
+      </div>
+    </div>
+    <section class="block">
+      <div class="block-head">
+        <h2>Ledger</h2>
+        <span class="micro-label" id="crossings-count">—</span>
+      </div>
+      <div class="table-wrap">
+        <table id="crossings-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Event</th>
+              <th>Task</th>
+              <th>Target</th>
+              <th>Kept</th>
+              <th>Chars</th>
+              <th>Tokens</th>
+              <th>Cost</th>
+              <th>Result</th>
+            </tr>
+          </thead>
+          <tbody id="crossings-rows"></tbody>
+        </table>
+      </div>
+      <div class="empty hidden" id="crossings-empty">Nothing has crossed. A worker-authored handover will appear here before it is sent.</div>
+      <pre class="console hidden" id="crossings-detail"></pre>
     </section>
   </section>
 

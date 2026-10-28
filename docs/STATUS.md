@@ -1,6 +1,6 @@
 # Outfall — where we are
 
-**2026-10-24.** This page is the current state of the product: what it is, what is
+**2026-10-28.** This page is the current state of the product: what it is, what is
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
@@ -44,21 +44,29 @@ and every dead end returns a normal completion plus a `fallback` event — never
 `error`, so the gateway answers 200 instead of 500.
 
 **The harness owns the loop.** The router does not execute tools. A request carrying
-`tools` (or tool history) is a relay turn: definitions go to the model verbatim,
-`tool_calls` come back verbatim with `finish_reason: "tool_calls"`, the harness's
-system prompt and `tool` / `assistant.tool_calls` history are preserved, and the
-privacy gate covers the whole conversation — tool-call arguments included, with
-placeholders rehydrated before the harness runs them. `contracts/tool_calls.py` is
-the one place that knows that shape.
+`tools` (or tool history) is a relay turn that **runs locally**: definitions go to
+the worker verbatim, `tool_calls` come back verbatim with
+`finish_reason: "tool_calls"`, and the harness's system prompt and `tool` /
+`assistant.tool_calls` history are preserved. The harness conversation is the
+private task, so there is no worker-authored handover to send; remote tool relay
+was retired, and an explicit remote tools target is a 400. `contracts/tool_calls.py`
+is the one place that knows the call shape.
+
+**Every crossing is recorded before it happens.** A prose `DELEGATE` writes a
+prepared ledger line with the exact sanitized payload, the worker's reason and the
+kept/cost arithmetic; an unwritable record blocks the call. A task marked private
+(`x-outfall-private: true`, `outfall.private`, or `privacy.defaultPrivate`) never
+reaches the sanitizer or a provider at all.
 
 ```text
 POST /v1/chat/completions  or  /v1/messages
   → gateway (parse, auth, SSE)
   → resolve (model field → router | worker | provider)
   → router, one worker turn:
-       request carries tools / tool history → relay tools, return tool_calls verbatim
+       request carries tools / tool history → local relay, return tool_calls verbatim
        worker answers                        → stream it back
-       worker emits DELEGATE <reason>        → privacy gate → remote call → stream back
+       worker emits DELEGATE <reason>        → handover guard → privacy gate
+                                             → prepared crossing record → remote call → stream back
 ```
 
 **What ships**
@@ -67,7 +75,7 @@ POST /v1/chat/completions  or  /v1/messages
 |---|---|
 | Library | `python/src/outfall/` |
 | Gateway — OpenAI and Anthropic compatible, SSE streaming | `gateway/openai.py`, `gateway/anthropic.py` |
-| CLI — `serve`, `chat`, `status`, `audit`, `config`, `usage`, `kill`, `validate` | `cli/` |
+| CLI — `serve`, `chat`, `status`, `audit`, `crossings`, `config`, `usage`, `kill`, `validate` | `cli/` |
 | Dashboard control plane — static SPA, no build step | `gateway/site/`, served at `/dashboard` |
 | Worker host — **one runner**: a llama.cpp server spoken to as a bare completion engine, local or in a GitHub Codespace (`docs/ROADMAP.md` §0.1) | `providers/local/completion_host.py`, `core/runners/llamacpp.py`, `core/runners/codespace.py` |
 
@@ -96,13 +104,15 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **803 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
+| Test suite | **816 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
 | Lint / types | `ruff` clean, `mypy --strict` clean, 71 source files | `uv run ruff check src tests`, `uv run mypy src` |
-| Delegation payload | the worker's brief is what crosses, and a brief that points at material it could not carry is repaired before it is sent — attached, or one corrective worker turn — with the gate still over the result | `brief_test.py` (46), WORKER-MODES §5 |
+| Delegation payload | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused, and a brief that points at material it could not carry is repaired before it is sent — attached as a thin slice, or one corrective worker turn | `handover_test.py`, `brief_test.py` (46), WORKER-MODES §5 |
+| Crossing record | a prepared line with the exact sanitized payload is written before every provider call; an unwritable ledger blocks the crossing, and `/api/crossings` / `outfall crossings` read it back | `handover_test.py`, `crossing_test.py` |
+| Private tasks | header or body marker (or `privacy.defaultPrivate`) means no sanitizer, no teacher, no provider — even when the worker fails | `handover_test.py`, `harness_surface_test.py` |
 | Privacy gate | generalise → redact → rescan → block; tool definitions included; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Accelerator gate | an accelerated build must show the device it was chosen for (`--list-devices`) or it is refused; the CUDA runtime is installed beside the backend, and a cached CUDA tree is re-proved | `llama_acquire_test.py`, HANDOFF §7n |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
-| Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; a completion-host worker returns a structured call | `harness_surface_test.py` |
+| Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; tool turns stay local and never call a remote | `harness_surface_test.py` |
 | Worker protocol | rendered prompt bytes and parsed reply pinned exactly | `worker_protocol_test.py` |
 | Codespace runner | live: boot, idempotent bootstrap, model download, `/props` read-back, restart on model mismatch, tunnel | `codespace_test.py`, HANDOFF §7j |
 | Dashboard | all control-plane endpoints; provider keys masked; dangerous deletes behind `x-confirm-danger` | `api_test.py`, `dashboard_test.py` |
@@ -268,7 +278,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **803 tests**, `ruff` clean, `mypy --strict` clean.
+- **816 tests**, `ruff` clean, `mypy --strict` clean.
 - **GitHub Actions now runs them.** Every `ci` run had failed in ~10 seconds since
   the workflow was added on 2026-10-08: each step ran at the repo root, which has no
   `pyproject.toml`, so `uv sync --frozen` exited before a single test did. The jobs

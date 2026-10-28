@@ -59,8 +59,41 @@ SUPPORTED_PARAMS = frozenset(
         "tool_choice",
         "store",
         "stream_options",
+        "outfall",
     }
 )
+
+# Header spelling of the private marker. `x-outfall-private: true` is the
+# harness-facing switch; the body form is `{"outfall": {"private": true}}`.
+PRIVATE_HEADER = "x-outfall-private"
+
+
+def parse_private(body: dict[str, Any], request: Any) -> tuple[bool, str | None]:
+    """The request's private marker, from the body object or the header.
+
+    Private is a promise, not a hint: a malformed value is refused rather than
+    read as "not private", because silently downgrading it would let a typo
+    turn a no-crossing task into a delegating one.
+    """
+    private = False
+    block = body.get("outfall")
+    if block is not None:
+        if not isinstance(block, dict):
+            return False, "outfall must be an object"
+        unknown = sorted(k for k in block if k != "private")
+        if unknown:
+            return False, f"unsupported outfall key(s): {', '.join(unknown)}"
+        if "private" in block:
+            if not isinstance(block["private"], bool):
+                return False, "outfall.private must be a boolean"
+            private = block["private"]
+    header = request.headers.get(PRIVATE_HEADER)
+    if header is not None:
+        value = header.strip().lower()
+        if value not in ("true", "false", "1", "0"):
+            return False, f"{PRIVATE_HEADER} must be true or false"
+        private = private or value in ("true", "1")
+    return private, None
 
 # Fields a client may send that we deliberately ignore, with the reason. Kept so
 # the error message is actionable instead of just "unsupported".
@@ -230,6 +263,13 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
             status_code=400,
         )
 
+    private, private_err = parse_private(body, request)
+    if private_err:
+        return JSONResponse(
+            oai_error(400, f"Invalid request body: {private_err}", "invalid_request_error", param="outfall"),
+            status_code=400,
+        )
+
     messages_raw = body.get("messages")
     if not isinstance(messages_raw, list) or len(messages_raw) == 0:
         return JSONResponse(oai_error(400, "messages must be a non-empty array"), status_code=400)
@@ -312,7 +352,14 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     if not stream:
         result = await gw.router.chat_messages(
             messages,
-            gw.opts_for(target, temperature=temperature, max_tokens=max_tokens, tools=tools, tool_choice=tool_choice),
+            gw.opts_for(
+                target,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tools=tools,
+                tool_choice=tool_choice,
+                private=private,
+            ),
         )
         err_msg = result_error(result)
         if err_msg:
@@ -374,6 +421,7 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                     on_token=write,
                     tools=tools,
                     tool_choice=tool_choice,
+                    private=private,
                 ),
             )
         )

@@ -67,8 +67,12 @@ async def test_delegation_spend_is_bounded_by_a_real_token_cap(tmp_path) -> None
     opts = remote.options[0]
     assert opts is not None and opts.max_tokens == 4096
     prompt = remote.calls[0]["messages"][1]["content"]
+    # The provider receives the worker's handover verbatim. The cap is enforced
+    # by `ProviderCallOptions`, not requested as prose — a model cannot police a
+    # number it does not measure.
+    assert prompt == "deep work"
     assert "$0.1 budget" not in prompt
-    assert "4096 tokens" in prompt
+    assert "4096 tokens" not in prompt
 
 
 async def test_explicit_max_tokens_overrides_the_default_cap(tmp_path) -> None:
@@ -110,14 +114,20 @@ async def test_does_not_delegate_instructional_answers(tmp_path) -> None:
     assert len(remote.calls) == 0
 
 
-async def test_delegates_directly_without_local_worker(tmp_path) -> None:
+async def test_no_local_worker_means_no_handover_and_no_crossing(tmp_path) -> None:
+    """Nothing leaves unless the worker authored the thing that leaves.
+
+    This used to call the remote with the user's conversation when no worker was
+    loaded. That is the exact fallback the product forbids: a missing author is
+    not permission to forward the task. The request stays and says so.
+    """
     remote = FakeRemote("claude")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(remotes=[remote]))
     res = await router.chat("explain quantum computing simply")
-    assert res.text == "fake remote answer"
-    assert len(remote.calls) == 1
-    sent = next(e for e in res.events if e.type == "delegation_sent")
-    assert sent.data.get("provider") == "claude"
+    assert len(remote.calls) == 0
+    assert "no handover" in res.text.lower()
+    assert not any(e.type == "delegation_sent" for e in res.events)
+    assert any(e.type == "crossing_skipped" and e.data.get("reason") == "empty_brief" for e in res.events)
     assert res.cost_tracker is not None
     assert res.cost_tracker.summary().worker.calls == 0
 
@@ -143,12 +153,12 @@ async def test_matches_delegation_targets_by_task_pattern(tmp_path) -> None:
     assert sent.data.get("provider") == "claude"
 
 
-async def test_delegates_when_worker_returns_nothing(tmp_path) -> None:
-    """A silent worker escalates instead of looping.
+async def test_a_silent_worker_does_not_forward_the_task(tmp_path) -> None:
+    """One silent turn ends the request; it does not become a remote call.
 
-    The worker used to be retried up to `maxIterations`, so an empty response
-    burned the whole budget at ~1 tok/s before delegating. One silent turn now
-    escalates straight away.
+    A worker that produced no text authored no handover, so there is nothing to
+    send. The old behaviour escalated straight away, which made silence a
+    permission slip for forwarding the task.
     """
     local = FakeLocal(["", "", ""])
     remote = FakeRemote("claude")
@@ -157,7 +167,8 @@ async def test_delegates_when_worker_returns_nothing(tmp_path) -> None:
         json.dump({"delegation": {"defaults": {"maxCost": 0.1, "maxIterations": 2, "timeoutSec": 120}}}, f)
     router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("do something")
-    assert res.text == "fake remote answer"
+    assert len(remote.calls) == 0
+    assert "no handover" in res.text.lower()
     # One worker call, not two iterations' worth.
     assert len(local.prompt_history) == 1
 

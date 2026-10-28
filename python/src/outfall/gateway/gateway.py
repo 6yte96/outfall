@@ -24,6 +24,7 @@ from .anthropic import handle_anthropic_messages
 from .api import (
     handle_api_audit,
     handle_api_config,
+    handle_api_crossings,
     handle_api_events,
     handle_api_status,
     handle_dashboard,
@@ -403,12 +404,30 @@ class LlmGateway:
                 "tools": {
                     "supported": True,
                     "path": "/v1/chat/completions (OpenAI protocol; /v1/messages rejects tools)",
-                    "relay": "tool definitions are forwarded to the model and its tool calls are "
-                    "relayed back verbatim; the router executes nothing",
-                    "route": "with tools present, model 'router' prefers a configured remote "
-                    "(privacy-gated) and falls back to the local worker when no remote exists",
-                    "history": "assistant.tool_calls and role 'tool' messages are preserved through "
-                    "the gate, including the arguments the gate rewrites",
+                    "relay": "tool definitions are forwarded to the local worker and its tool calls "
+                    "are relayed back verbatim; the router executes nothing",
+                    "route": "tool turns always run locally. The harness conversation is the "
+                    "private task, so there is no worker-authored handover to send; an explicit "
+                    "remote target on a tool turn is rejected with 400",
+                    "history": "assistant.tool_calls and role 'tool' messages are preserved "
+                    "unchanged for the local worker",
+                },
+                "handover": {
+                    "policy": "the local worker holds the task and authors the only content "
+                    "that may cross: a DELEGATE brief. No brief means no crossing — there is no "
+                    "fallback to the conversation",
+                    "guard": "empty, whole-task and over-long briefs (4,000 chars) are refused; "
+                    "attachments are capped at 25% of the private context",
+                    "record": "every crossing writes a prepared record with the exact payload "
+                    "before the provider call; an unwritable record blocks the crossing",
+                    "ledger": "GET /api/crossings (auth required) or `outfall crossings`",
+                },
+                "private": {
+                    "marker": "x-outfall-private: true header and/or {\"outfall\": "
+                    "{\"private\": true}} body",
+                    "effect": "no sanitizer, no teacher, no provider — the task stays local "
+                    "even if the worker fails or a specialist is available",
+                    "config": "privacy.defaultPrivate marks every request private",
                 },
                 "wire_notes": {
                     "store": "always false — outfall persists no completion; `store: true` is rejected",
@@ -600,6 +619,10 @@ class LlmGateway:
         async def api_audit(request: Request) -> Any:
             return await handle_api_audit(self, request)
 
+        @app.get("/api/crossings")
+        async def api_crossings(request: Request) -> Any:
+            return await handle_api_crossings(self, request)
+
         @app.get("/api/events")
         async def api_events(request: Request) -> Any:
             return handle_api_events(self, request)
@@ -631,6 +654,7 @@ class LlmGateway:
         on_token: Callable[[str], None] | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any = None,
+        private: bool = False,
     ) -> ChatMessagesOptions:
         return ChatMessagesOptions(
             target=target,
@@ -639,6 +663,7 @@ class LlmGateway:
             on_token=on_token,
             tools=tools,
             tool_choice=tool_choice,
+            private=private,
         )
 
     def authorized(self, request: Request) -> bool:

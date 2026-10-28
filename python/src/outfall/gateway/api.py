@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from starlette.responses import Response
 
 from outfall.core.policy import gate_warnings
 from outfall.privacy.audit import audit_salt, mask_hits
+from outfall.privacy.crossing import read_crossings, summarise_crossings
 
 from .util import SSE_HEADERS, SSE_QUEUE_MAX, enqueue_bounded, oai_error
 
@@ -262,6 +264,14 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             if not isinstance(p["auditLogPath"], str):
                 return False, "privacy.auditLogPath must be a string"
             p_out["auditLogPath"] = p["auditLogPath"]
+        if "crossingLogPath" in p:
+            if not isinstance(p["crossingLogPath"], str):
+                return False, "privacy.crossingLogPath must be a string"
+            p_out["crossingLogPath"] = p["crossingLogPath"]
+        if "defaultPrivate" in p:
+            if not isinstance(p["defaultPrivate"], bool):
+                return False, "privacy.defaultPrivate must be a boolean"
+            p_out["defaultPrivate"] = p["defaultPrivate"]
         if "denyList" in p:
             if not isinstance(p["denyList"], list) or any(not isinstance(x, str) for x in p["denyList"]):
                 return False, "privacy.denyList must be an array of strings"
@@ -647,6 +657,35 @@ async def handle_api_audit(gw: Any, request: Request) -> Any:
     path = privacy.audit_log_path if privacy else None
     entries = await read_audit_log(path, limit, outcome, q)
     return JSONResponse({"entries": entries, "total": len(entries)})
+
+
+async def handle_api_crossings(gw: Any, request: Request) -> Any:
+    """The crossing ledger: what left, what it cost, and what stayed.
+
+    The audit log says the gate saw something; this says exactly which bytes
+    crossed and under what handover. `include_payload=0` drops the payloads for
+    a list view; the default keeps them because "exactly what left" is the
+    question the endpoint exists to answer.
+    """
+    params = request.query_params
+    try:
+        limit = int(params.get("limit", "100"))
+    except ValueError:
+        limit = 100
+    task_id = params.get("taskId") or None
+    include_payload = (params.get("payload") or "").lower() not in ("0", "false", "no")
+    path = gw.router.crossings.path
+    records = await asyncio.to_thread(
+        read_crossings, path, limit, task_id=task_id, include_payload=include_payload
+    )
+    return JSONResponse(
+        {
+            "records": records,
+            "summary": summarise_crossings(records),
+            "path": path,
+            "enabled": gw.router.crossings.enabled,
+        }
+    )
 
 
 def sse_event_frame(seq: int, payload: dict[str, Any]) -> str:

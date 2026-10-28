@@ -12,6 +12,7 @@ import contextlib
 import json
 import re
 import sys
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable
@@ -20,16 +21,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from outfall.contracts import (
-    ContextItem,
-    Delegation,
     DelegationResult,
     DelegationTarget,
     FallbackRef,
     LocalModelConfig,
-    ResponseFormat,
     RouterEvent,
     StyleMode,
-    TaskConstraints,
 )
 from outfall.contracts.tool_calls import serialize_tool_calls
 from outfall.core.brief import attach_material, brief_nudge, inspect_brief
@@ -43,10 +40,22 @@ from outfall.core.decision import (
     parse_ask,
     strip_control_tokens,
 )
+from outfall.core.handover import (
+    MAX_HANDOVER_CHARS,
+    attachment_budget,
+    check_handover,
+    handover_nudge,
+)
 from outfall.core.knowledge import KnowledgeStore
 from outfall.core.policy import budget_for, estimate_tokens, pricing_for
 from outfall.core.quota import QuotaTracker
 from outfall.core.request_log import RequestLog, RequestLogEntry
+from outfall.privacy.audit import AuditWriteError
+from outfall.privacy.crossing import (
+    CrossingLedger,
+    CrossingLogError,
+    CrossingRecord,
+)
 from outfall.privacy.detector import detect_critical_info, redact_text
 from outfall.privacy.sanitizer import PrivacySanitizer
 from outfall.privacy.types import AuditEntry, SanitizeRequest
@@ -102,6 +111,56 @@ SOLO_FALLBACK = (
     "delegation."
 )
 
+# A private task never calls the sanitizer or a provider. The worker is told so
+# before its first turn; if it still tries to delegate it gets one corrective
+# turn, then the request is answered locally with an explanation.
+PRIVATE_NUDGE = (
+    "This task is marked private. No external model may see any part of it.\n"
+    "Answer the request yourself as fully as you can. If part of it is beyond you, say\n"
+    "plainly what you could not do and why. Never reply DELEGATE."
+)
+PRIVATE_FALLBACK = (
+    "This task is marked private, so nothing left this machine. The local worker could\n"
+    "not complete it by itself. Marking a task private is a promise, not a preference:\n"
+    "it is not relaxed because the worker was unsure or a specialist was available."
+)
+NO_HANDOVER = (
+    "Nothing was sent to a specialist: no handover was written, so there was nothing\n"
+    "that could travel. The task stayed on this machine."
+)
+WHOLE_TASK_REFUSED = (
+    "Nothing was sent to a specialist: the handover repeated the whole task, and the\n"
+    "whole task never leaves this machine. The task stayed here."
+)
+HANDOVER_TOO_LARGE = (
+    "Nothing was sent to a specialist: the handover was larger than the thin-slice cap,\n"
+    "so it was refused. The task stayed on this machine."
+)
+HANDOVER_BLOCKED = (
+    "Nothing was sent to a specialist: the privacy gate blocked the handover. The task\n"
+    "stayed on this machine."
+)
+MATERIAL_TOO_LARGE = (
+    "Nothing was sent to a specialist: the handover pointed at material too large to\n"
+    "send as a thin slice. The task stayed on this machine."
+)
+BRIEF_INCOMPLETE = (
+    "Nothing was sent to a specialist: the handover pointed at material it did not\n"
+    "carry, so the request could not be acted on. The task stayed on this machine."
+)
+NO_TARGET = (
+    "Nothing was sent to a specialist: no delegation target is configured. The task\n"
+    "stayed on this machine."
+)
+CROSSING_UNRECORDED = (
+    "Nothing was sent to a specialist: the crossing ledger could not be written, and a\n"
+    "handover is not allowed to leave unrecorded. The task stayed on this machine."
+)
+AUDIT_UNRECORDED = (
+    "Nothing was sent to a specialist: the privacy audit log could not be written, and a\n"
+    "handover is not allowed to leave unaudited. The task stayed on this machine."
+)
+
 
 def _chunk_text(text: str, size: int = 32) -> list[str]:
     chunks = re.findall(rf".{{1,{size}}}", text, re.DOTALL)
@@ -124,6 +183,25 @@ def _estimate_prompt_tokens(
             chars += len(content)
         chars += len(serialize_tool_calls(m.get("tool_calls")))
     return estimate_tokens(chars)
+
+
+def _private_context(state: WorkerState) -> str:
+    """Everything the caller brought, plus tool results — the private task.
+
+    Router-injected corrective turns are excluded: they are instructions this
+    code added, not material the caller supplied, and counting them would let a
+    nudge inflate the attachment budget. Assistant turns are excluded too, so
+    the measure is what a wholesale send would actually upload.
+    """
+    injected = {t.strip() for t in state.injected if t and t.strip()}
+    parts = [
+        str(m.get("content"))
+        for m in state.messages
+        if m.get("role") in ("user", "tool")
+        and isinstance(m.get("content"), str)
+        and str(m.get("content")).strip() not in injected
+    ]
+    return "\n".join(parts) or state.task
 
 
 def _changed_argument_keys(before: str, after: str) -> list[str]:
@@ -244,6 +322,10 @@ class ChatOptions:
     on_event: Callable[[RouterEvent], None] | None = None
     on_token: Callable[[str], None] | None = None
     signal: Callable[[], bool] | None = None
+    # The whole task is private: no part of it may cross, even if the worker
+    # fails or a specialist is available. `privacy.defaultPrivate` widens this
+    # to every request when set.
+    private: bool = False
 
 
 @dataclass
@@ -266,6 +348,14 @@ class ChatResult:
     # gateway answers 500; 400 says the request itself is the problem — which is
     # the difference between a harness retry loop and an actionable error.
     status: int | None = None
+    # The task id the crossing ledger and every route event share. Stable for
+    # one request, so a record can be tied back to the answer it describes.
+    task_id: str | None = None
+    private: bool = False
+    # True only when a prepared crossing record was written and the provider
+    # was called. `crossing` is the public summary from that record.
+    crossed: bool = False
+    crossing: dict[str, Any] | None = None
 
 
 # A wire message. Prose turns are `{"role", "content"}`; an agentic turn adds
@@ -287,6 +377,9 @@ class ChatMessagesOptions:
     # request into an agentic relay turn — see `_is_agentic`.
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
+    # The whole task is private: no part of it may cross. Agentic turns already
+    # run locally; this also covers the prose turn and the teacher path.
+    private: bool = False
 
 
 @dataclass
@@ -301,6 +394,13 @@ class RouterDeps:
 class WorkerState:
     messages: list[ChatMessage]
     iteration: int = 0
+    # The task as the caller submitted it. `_delegate` compares the worker's
+    # handover against it so "the worker wrote it" cannot mean "the worker
+    # echoed the whole request" (core/handover.py).
+    task: str = ""
+    # Shared by every event and ledger record for this request.
+    task_id: str = ""
+    private: bool = False
     # The task as the worker *wrote it*, when it chose to escalate.
     #
     # This is the product's central claim, so it is worth being precise about what
@@ -309,8 +409,8 @@ class WorkerState:
     # brief in the event only — so the remote received the original conversation
     # with the floor applied, and the worker was a routing decision rather than an
     # author. Empty when nothing authored a brief: no local worker loaded, or the
-    # worker returned nothing usable. `_delegate` falls back to the conversation in
-    # that case, since there is no brief to honour.
+    # worker returned nothing usable. `_delegate` refuses in that case; it does
+    # not fall back to the conversation.
     delegate_brief: str = ""
     # Set once the worker has used its single recovery turn. Without it a worker
     # that asks for help and then asks again would loop.
@@ -319,11 +419,13 @@ class WorkerState:
     # been told so and given a turn to answer directly. Guards the corrective
     # turn the same way `asked` guards the ask recovery: bounded to once.
     solo: bool = False
+    # Set once a worker on a private task has been told that nothing may leave
+    # and given a turn to answer locally. Bounded to once, like `solo`.
+    private_nudged: bool = False
     # Set once a worker whose brief pointed at material it did not carry has
     # been told which phrase cannot travel and given a turn to rewrite it
     # (`core/brief.py`). Bounded to once, like `asked` and `solo`: a worker that
-    # keeps pointing outward gets the material attached instead, not another
-    # turn.
+    # keeps pointing outward gets no crossing, never another turn.
     rebriefed: bool = False
     # Text the router itself appended to `messages`. The corrective turns are
     # `user` messages because that is where the worker reads, which means they
@@ -363,6 +465,9 @@ class Outfall:
         if rl_cfg and rl_cfg.enabled:
             rl_path = rl_cfg.path if rl_cfg.path is not None else f"{config.source_path}.requests.jsonl"
         self.request_log = deps.request_log or RequestLog(rl_path)
+        # The ledger that answers "what left?" is independent of the gate's
+        # redaction switch: turning redaction off must not turn the record off.
+        self.crossings = CrossingLedger(self._crossing_path(config))
 
         self.local: ILocalProvider | None = deps.local
         self.sanitizer: PrivacySanitizer | None = None
@@ -482,10 +587,32 @@ class Outfall:
         self.config.update(patch)
         if "privacy" in patch:
             self._rebuild_privacy()
+            self.crossings = CrossingLedger(self._crossing_path(self.config))
         if "providers" in patch:
             self._rebuild_remotes()
         if "local" in patch:
             await self._reload_local()
+
+    @staticmethod
+    def _crossing_path(config: Any) -> str | None:
+        """Where the crossing ledger lives.
+
+        Derived beside the config (like quota and request logs) so a fresh
+        install records without asking. `privacy.crossingLogPath` overrides it;
+        an empty override is *not* an off switch — the router refuses to cross
+        when the ledger is unusable, and an empty path is unusable.
+        """
+        privacy = config.privacy
+        explicit = privacy.crossing_log_path if privacy is not None else None
+        if explicit:
+            return str(explicit)
+        return f"{config.source_path}.crossings.jsonl"
+
+    def _private_default(self, requested: bool) -> bool:
+        if requested:
+            return True
+        privacy = self.config.privacy
+        return bool(privacy.default_private) if privacy is not None else False
 
     def _rebuild_privacy(self) -> None:
         p = self.config.privacy
@@ -580,6 +707,8 @@ class Outfall:
         opts = opts or ChatOptions()
         emit = opts.on_event or (lambda ev: None)
         events: list[RouterEvent] = []
+        task_id = str(uuid.uuid4())
+        private = self._private_default(opts.private)
 
         def track(ev: RouterEvent) -> None:
             events.append(ev)
@@ -591,25 +720,50 @@ class Outfall:
         if self.local is None and not self.remotes.list():
             err = "No local model loaded and no remote providers configured."
             track(create_event("error", {"error": err}))
-            return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
+            return ChatResult(
+                text=err, events=events, cost_tracker=self.cost_tracker, task_id=task_id, private=private
+            )
 
         state = WorkerState(
             messages=[
-                {"role": "system", "content": self._worker_prompt(message)},
+                {"role": "system", "content": self._worker_prompt(message, private=private)},
                 {"role": "user", "content": message},
             ],
             iteration=0,
+            task=message,
+            task_id=task_id,
+            private=private,
         )
 
         if self.local:
             result = await self._run_worker(state, track, events, opts.on_token, opts.signal)
             if result:
+                result.task_id = result.task_id or task_id
+                result.private = private
                 return result
 
-        if not self.remotes.list():
-            return await self._answer_alone(state, track, events, opts.on_token, opts.signal)
+        if private:
+            # No worker-authored answer, and a private task may not be handed
+            # off. Failure is not permission.
+            return self._stay(
+                task_id=task_id,
+                text=PRIVATE_FALLBACK,
+                reason="private",
+                track=track,
+                events=events,
+                private=True,
+            )
 
-        return await self._delegate(message, state, track, events)
+        if not self.remotes.list():
+            result = await self._answer_alone(state, track, events, opts.on_token, opts.signal)
+            result.task_id = result.task_id or task_id
+            result.private = private
+            return result
+
+        result = await self._delegate(message, state, track, events)
+        result.task_id = result.task_id or task_id
+        result.private = private
+        return result
 
     async def chat_messages(
         self,
@@ -619,6 +773,8 @@ class Outfall:
         opts = opts or ChatMessagesOptions()
         emit = opts.on_event or (lambda ev: None)
         events: list[RouterEvent] = []
+        task_id = str(uuid.uuid4())
+        private = self._private_default(opts.private)
 
         def track(ev: RouterEvent) -> None:
             events.append(ev)
@@ -628,12 +784,18 @@ class Outfall:
         if self.local is None and not self.remotes.list():
             err = "No local model loaded and no remote providers configured."
             track(create_event("error", {"error": err}))
-            return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
+            return ChatResult(
+                text=err, events=events, cost_tracker=self.cost_tracker, task_id=task_id, private=private
+            )
 
-        # An agentic turn is relayed, not answered: the calling harness owns the
-        # loop, the system prompt and the tool results. See `_is_agentic`.
+        # An agentic turn is relayed to the local worker, not answered by the
+        # prose router: the calling harness owns the loop, the system prompt and
+        # the tool results. It never takes the remote path — see `_relay_agentic`.
         if self._is_agentic(messages, opts):
-            return await self._relay_agentic(messages, opts, track, events)
+            result = await self._relay_agentic(messages, opts, track, events)
+            result.task_id = result.task_id or task_id
+            result.private = private
+            return result
 
         client_systems = [m.get("content", "") for m in messages if m.get("role") == "system" and m.get("content")]
         rest = [m for m in messages if m.get("role") in WIRE_ROLES]
@@ -653,26 +815,61 @@ class Outfall:
                 if m.get("role") == "user" and not m.get("content", "").startswith(UNTRUSTED_PREFIX):
                     task = m.get("content", "")
                     break
-        base_system = self._worker_prompt(task or None)
-        state = WorkerState(messages=[{"role": "system", "content": base_system}, *rest], iteration=0)
+        base_system = self._worker_prompt(task or None, private=private)
+        state = WorkerState(
+            messages=[{"role": "system", "content": base_system}, *rest],
+            iteration=0,
+            task=task,
+            task_id=task_id,
+            private=private,
+        )
 
         if opts.target and opts.target.get("mode") == "ask":
-            return await self._user_ask(task, opts, track, events)
+            if private:
+                return self._stay(
+                    task_id=task_id,
+                    text=PRIVATE_FALLBACK,
+                    reason="private",
+                    track=track,
+                    events=events,
+                    private=True,
+                )
+            result = await self._user_ask(task, opts, track, events)
+            result.task_id = result.task_id or task_id
+            result.private = private
+            return result
 
         if self.local:
-            result = await self._run_worker(state, track, events, opts.on_token, opts.signal)
-            if result:
-                return result
+            worker_result = await self._run_worker(state, track, events, opts.on_token, opts.signal)
+            if worker_result:
+                worker_result.task_id = worker_result.task_id or task_id
+                worker_result.private = private
+                return worker_result
 
         if opts.target and opts.target.get("mode") == "worker-only":
             msg = "Worker could not answer directly."
             track(create_event("error", {"error": msg}))
-            return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
+            return ChatResult(
+                text=msg, events=events, cost_tracker=self.cost_tracker, task_id=task_id, private=private
+            )
+
+        if private:
+            return self._stay(
+                task_id=task_id,
+                text=PRIVATE_FALLBACK,
+                reason="private",
+                track=track,
+                events=events,
+                private=True,
+            )
 
         if not self.remotes.list():
-            return await self._answer_alone(state, track, events, opts.on_token, opts.signal)
+            result = await self._answer_alone(state, track, events, opts.on_token, opts.signal)
+            result.task_id = result.task_id or task_id
+            result.private = private
+            return result
 
-        return await self._delegate(
+        result = await self._delegate(
             task,
             state,
             track,
@@ -682,6 +879,9 @@ class Outfall:
             opts.temperature,
             opts.max_tokens,
         )
+        result.task_id = result.task_id or task_id
+        result.private = private
+        return result
 
 # ------------------------------------------------------------------
     # Worker turn
@@ -778,13 +978,6 @@ class Outfall:
             # turn fell through and returned the raw `ASK {...}` line to the user
             # as if it were an answer — the escalation was silently lost.
             if state.delegate_brief.strip():
-                track(
-                    create_event(
-                        "delegation_sent",
-                        {"reason": state.delegate_brief, "iteration": state.iteration,
-                         "afterAsk": True},
-                    )
-                )
                 return None
 
         # An ASK the router could not answer is protocol syntax, not an answer.
@@ -803,6 +996,41 @@ class Outfall:
         # legitimate signal — unlike the old capability-refusal regexes, which
         # turned "I can't help with that" into a billable remote call.
         if has_delegate_signal(response):
+            if state.private:
+                # A private task never reaches the sanitizer or a provider. One
+                # corrective turn, then the promise stands.
+                track(
+                    create_event(
+                        "crossing_skipped",
+                        {
+                            "taskId": state.task_id,
+                            "reason": "private",
+                            "detail": "the task is marked private",
+                        },
+                    )
+                )
+                if not state.private_nudged:
+                    state.private_nudged = True
+                    state.messages.append({"role": "assistant", "content": response})
+                    state.messages.append({"role": "user", "content": PRIVATE_NUDGE})
+                    state.injected.append(PRIVATE_NUDGE)
+                    retry = await self._run_worker(state, track, events, on_token, signal)
+                    if retry is not None:
+                        return retry
+                track(
+                    create_event(
+                        "fallback",
+                        {"from": "delegate", "to": "worker", "reason": "private"},
+                    )
+                )
+                return ChatResult(
+                    text=PRIVATE_FALLBACK,
+                    events=events,
+                    cost_tracker=self.cost_tracker,
+                    task_id=state.task_id,
+                    private=True,
+                )
+
             if not self.remotes.list():
                 # No external model exists, so delegation is not a move today:
                 # the worker handles everything itself. The prompt says so, but
@@ -827,51 +1055,75 @@ class Outfall:
                 track(create_event("fallback", {"from": "delegate", "to": "none",
                                                 "reason": "no remote provider configured"}))
                 return ChatResult(text=SOLO_FALLBACK, events=events,
-                                  cost_tracker=self.cost_tracker)
+                                  cost_tracker=self.cost_tracker, task_id=state.task_id)
 
-            # The brief is the product's payload, so it has to survive this call.
-            # It used to be formatted into the event and then dropped on the
-            # floor by `return None`, which meant the remote model was sent the
-            # user's own conversation and never saw the task the worker wrote.
-            state.delegate_brief = extract_delegate_reason(response)
+            # The brief is the product's payload. It is assigned before any
+            # repair turn on purpose: if the second turn produces nothing
+            # usable, the first is still what the worker authored — and the
+            # final guard in `_delegate` decides whether it may leave.
+            brief = extract_delegate_reason(response).strip()
+            state.delegate_brief = brief
+
+            # The deterministic handover guard (`core/handover.py`). Empty,
+            # whole-task and over-cap handovers are refused. The worker gets one
+            # bounded turn to write a thin one; `_delegate` is the final
+            # authority even after that turn.
+            verdict = check_handover(state.task, brief)
+            if verdict.refused:
+                track(
+                    create_event(
+                        "crossing_skipped",
+                        {
+                            "taskId": state.task_id,
+                            "reason": verdict.reason,
+                            "detail": verdict.detail,
+                            "handoverChars": verdict.chars,
+                            "action": "rewrite" if not state.rebriefed else "stayed",
+                        },
+                    )
+                )
+                if not state.rebriefed:
+                    state.rebriefed = True
+                    nudge = handover_nudge(verdict.reason)
+                    state.messages.append({"role": "assistant", "content": response})
+                    state.messages.append({"role": "user", "content": nudge})
+                    state.injected.append(nudge)
+                    retry = await self._run_worker(state, track, events, on_token, signal)
+                    if retry is not None:
+                        # It answered instead of delegating. That is the better
+                        # outcome and it is already the caller's result.
+                        return retry
+                    # It delegated again; `_delegate` judges the new handover.
+                    return None
+                return None
 
             # …and the payload has to be usable when it gets there. A brief that
             # points at material still sitting on this machine ("summarise the
             # document I gave you") is a request no external model can act on,
             # and spending a frontier call to find that out is the worst of the
-            # available outcomes. `core/brief.py` decides this deterministically
-            # and splits the repair by what the one-line protocol allows: when
-            # the material is here the worker *cannot* carry it in one line, so
-            # `_delegate` attaches it and no turn is spent arguing with the
-            # model. Only the case with nothing to attach — a reference to
-            # something that is not in the conversation as a block — is the
+            # available outcomes. `core/brief.py` decides this deterministically.
+            # `_delegate` attaches a bounded thin slice when it can, and refuses
+            # when it cannot; only the case with nothing to attach is the
             # worker's to fix, and it gets one turn.
-            #
-            # The brief is assigned *before* that turn on purpose: if the second
-            # one produces nothing usable, the first is still what the worker
-            # authored, and still beats falling back to the conversation.
-            check = inspect_brief(state.delegate_brief, state.messages, state.injected)
-            if check.rewritable and not state.rebriefed:
-                state.rebriefed = True
-                track(create_event("brief_incomplete", {**check.to_event(), "action": "rewrite"}))
-                nudge = brief_nudge(check.phrase or "")
-                state.messages.append({"role": "assistant", "content": response})
-                state.messages.append({"role": "user", "content": nudge})
-                state.injected.append(nudge)
-                retry = await self._run_worker(state, track, events, on_token, signal)
-                if retry is not None:
-                    # It answered instead of delegating. That is the better
-                    # outcome and it is already the caller's result.
-                    return retry
-                # The retry escalated in its own right: its brief, its event.
-                return None
+            check = inspect_brief(brief, state.messages, state.injected)
+            if not check.travels and not state.rebriefed:
+                budget = attachment_budget(_private_context(state), brief) if check.attachable else 0
+                if check.rewritable or budget == 0:
+                    state.rebriefed = True
+                    track(create_event("brief_incomplete", {**check.to_event(), "action": "rewrite"}))
+                    nudge = brief_nudge(check.phrase or "")
+                    state.messages.append({"role": "assistant", "content": response})
+                    state.messages.append({"role": "user", "content": nudge})
+                    state.injected.append(nudge)
+                    retry = await self._run_worker(state, track, events, on_token, signal)
+                    if retry is not None:
+                        return retry
+                    return None
 
-            track(
-                create_event(
-                    "delegation_sent",
-                    {"reason": state.delegate_brief, "iteration": state.iteration},
-                )
-            )
+            # Nothing is emitted as "sent" here: `_delegate` emits that only
+            # after the handover passed its guard, the gate ran, and the
+            # prepared crossing record is durable. A refusal must not look like
+            # a send in the event log.
             return None
 
         clean = strip_control_tokens(response)
@@ -947,24 +1199,35 @@ class Outfall:
         track: Callable[[RouterEvent], None],
         events: list[RouterEvent],
     ) -> ChatResult:
-        task = ""
-        for m in reversed(messages):
-            if m.get("role") == "user":
-                content = m.get("content")
-                task = content if isinstance(content, str) else ""
-                break
+        """A harness-owned tool loop runs on the local worker. Always.
 
+        A tool turn carries the harness's system prompt, its full conversation
+        and its tool results — the raw private task, not a handover the worker
+        authored. Sending that to a frontier model would make the specialist
+        the recipient of the whole thing, which is exactly the guarantee this
+        product makes. There is no worker-authored brief to send instead, so the
+        turn stays local and the remote is never called.
+
+        A caller that names a remote explicitly gets a 400 rather than a silent
+        downgrade: it asked for something the router will not do.
+        """
         target = opts.target or {}
-        if target.get("mode") == "worker-only" and self.local:
-            return await self._relay_local(messages, opts, track, events)
-
-        chain = self._build_chain(task, opts.target)
-        if not chain:
-            # No remote to relay to, or the caller forced the worker: the
-            # harness's loop runs against the local model. This is the
-            # solo configuration, not a failure.
-            return await self._relay_local(messages, opts, track, events)
-        return await self._relay_remote(messages, opts, chain, track, events)
+        if target.get("mode") == "remote":
+            provider = str(target.get("provider") or "")
+            msg = (
+                "Remote tool relay is retired: a turn carrying tools or tool history is "
+                "the harness's whole conversation, not a worker-authored handover, and it "
+                "never leaves this machine. Use model 'router' or 'local' for tool turns; "
+                f"'{provider}' is only reachable for prose tasks through the worker's handover."
+            )
+            track(create_event("error", {"error": msg}))
+            return ChatResult(
+                text=msg,
+                events=events,
+                cost_tracker=self.cost_tracker,
+                status=400,
+            )
+        return await self._relay_local(messages, opts, track, events)
 
     async def _relay_local(
         self,
@@ -1070,356 +1333,6 @@ class Outfall:
             finish_reason=gen.finish_reason,
         )
 
-    async def _relay_remote(
-        self,
-        messages: list[ChatMessage],
-        opts: ChatMessagesOptions,
-        chain: list[ChainEntry],
-        track: Callable[[RouterEvent], None],
-        events: list[RouterEvent],
-    ) -> ChatResult:
-        """Relay a harness conversation to a remote model, behind the gate.
-
-        Unlike `_delegate` there is no brief: the conversation IS the request,
-        because the harness — not the worker — is driving. That is a weaker
-        privacy topology and the gate is honest about it: it generalises and
-        redacts the whole conversation deterministically, including tool-call
-        arguments and tool results, and blocks when something critical survives.
-        """
-        task_id = str(uuid.uuid4())
-        vault = PlaceholderVault()
-        sanitized_by_provider: dict[str, dict] = {}
-        prev: ChainEntry | None = None
-        won: ChainEntry | None = None
-        attempted: list[str] = []
-        skipped_quotas: list[str] = []
-        skipped_budgets: list[str] = []
-        spent_dollars = 0.0
-        res: ProviderCallResult | None = None
-        last_error: str | None = None
-        last_error_class: str | None = None
-
-        for target in chain:
-            quota = self.quota.state(target.provider)
-            if quota and quota.exhausted:
-                skipped_quotas.append(f"{target.provider}/{target.model} ({quota.percent_used}%)")
-                track(
-                    create_event(
-                        "quota_skip",
-                        {**quota.to_dict(), "provider": target.provider, "model": target.model},
-                    )
-                )
-                continue
-            if not self.remotes.get(target.provider):
-                continue
-
-            target_max_cost = (
-                target.max_cost if target.max_cost is not None else self.config.delegation.defaults.max_cost
-            )
-            # Tool definitions are part of the prompt. A harness sends ~26 KB
-            # of schemas, so leaving them out under-counted agentic turns by
-            # roughly 6–7k tokens and let `maxCost` drift.
-            budget = budget_for(
-                max_cost=target_max_cost,
-                pricing=pricing_for(self.config, target.provider),
-                est_input_tokens=_estimate_prompt_tokens(messages, opts.tools),
-            )
-            if budget is None or (budget.dollars is not None and spent_dollars >= budget.dollars):
-                skipped_budgets.append(f"{target.provider}/{target.model}")
-                track(
-                    create_event(
-                        "budget_skip",
-                        {
-                            "provider": target.provider,
-                            "model": target.model,
-                            "maxCost": target_max_cost,
-                            "spent": round(spent_dollars, 6),
-                        },
-                    )
-                )
-                continue
-
-            if prev:
-                track(
-                    create_event(
-                        "fallback",
-                        {
-                            "from": f"{prev.provider}/{prev.model}",
-                            "to": f"{target.provider}/{target.model}",
-                            "reason": "previous delegation target failed",
-                            "attempted": list(attempted),
-                            "error": last_error,
-                            "errorClass": last_error_class,
-                        },
-                    )
-                )
-            attempted.append(f"{target.provider}/{target.model}")
-
-            outbound: list[ChatMessage] = messages
-            outbound_tools = opts.tools or None
-            sanitized_hits: list[dict] = []
-            sanitized_generalised: dict[str, int] = {}
-            sanitized_outcome: str | None = None
-            if self.sanitizer:
-                cached = sanitized_by_provider.get(target.provider)
-                if cached:
-                    outbound = cached["messages"]
-                    outbound_tools = cached["tools"]
-                    sanitized_hits = cached["hits"]
-                    sanitized_generalised = cached["generalised"]
-                else:
-                    sres = await self.sanitizer.sanitize(
-                        messages,
-                        SanitizeRequest(
-                            task_id=task_id,
-                            target_provider=target.provider,
-                            target_model=target.model,
-                        ),
-                        vault=vault,
-                        tools=opts.tools,
-                    )
-                    if sres.outcome == "blocked":
-                        msg = "Delegation blocked: critical information could not be sanitized."
-                        track(create_event("error", {"error": msg, "hits": _hit_summaries(sres.hits)}))
-                        return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
-                    outbound = sres.messages
-                    outbound_tools = sres.tools
-                    sanitized_hits = [
-                        {"label": h.label, "severity": h.severity, "count": len(h.matches)} for h in sres.hits
-                    ]
-                    sanitized_generalised = dict(sres.generalised)
-                    sanitized_by_provider[target.provider] = {
-                        "messages": outbound,
-                        "tools": outbound_tools,
-                        "hits": sanitized_hits,
-                        "generalised": sanitized_generalised,
-                    }
-                    sanitized_outcome = sres.outcome
-                if sanitized_outcome or not cached:
-                    track(
-                        create_event(
-                            "privacy_sanitized",
-                            {
-                                "outcome": sanitized_outcome or "clean",
-                                "hits": sanitized_hits,
-                                "generalised": sanitized_generalised,
-                                "definitions": len(outbound_tools or []),
-                                "taskId": task_id,
-                            },
-                        )
-                    )
-
-            # Hold the estimated spend *before* the network call. Checking
-            # `state()` here and recording after the response left a window
-            # where parallel harness requests all passed the same check.
-            estimate = _estimate_prompt_tokens(outbound, outbound_tools) + min(
-                budget.cap_with(opts.max_tokens), QUOTA_OUTPUT_RESERVE
-            )
-            reservation = self.quota.reserve(target.provider, estimate)
-            if reservation is None:
-                qstate = self.quota.state(target.provider)
-                skipped_quotas.append(f"{target.provider}/{target.model} (reservation)")
-                track(
-                    create_event(
-                        "quota_skip",
-                        {
-                            **(qstate.to_dict() if qstate else {}),
-                            "provider": target.provider,
-                            "model": target.model,
-                            "estimated": estimate,
-                            "reason": "reservation",
-                        },
-                    )
-                )
-                continue
-
-            track(
-                create_event(
-                    "delegation_sent",
-                    {
-                        "provider": target.provider,
-                        "model": target.model,
-                        "contextSize": len(messages),
-                        "attempted": list(attempted),
-                        "agentic": True,
-                    },
-                )
-            )
-
-            tap = RehydratingTap(vault, opts.on_token) if opts.on_token is not None else None
-            try:
-                timeout_sec = self.config.delegation.defaults.timeout_sec or 120
-                async with asyncio.timeout(timeout_sec):
-                    res = await self.remotes.call(
-                        target.provider,
-                        target.model,
-                        outbound,
-                        ProviderCallOptions(
-                            max_tokens=budget.cap_with(opts.max_tokens),
-                            temperature=opts.temperature,
-                            stream=opts.on_token is not None,
-                            on_token=tap.push if tap is not None else None,
-                            tools=outbound_tools,
-                            tool_choice=opts.tool_choice,
-                        ),
-                    )
-            except asyncio.CancelledError:
-                # A disconnected client must not keep its reservation held for
-                # the rest of the quota window.
-                self.quota.release(reservation)
-                raise
-            except Exception as exc:
-                self.quota.release(reservation)
-                if tap is not None:
-                    tap.flush()
-                detail = _error_detail(exc)
-                partial_out = estimate_tokens(tap.emitted) if tap is not None and tap.emitted else 0
-                if tap is not None and tap.emitted > 0:
-                    # A delta is already on the wire. Falling through to the
-                    # next provider would append its answer to this one, so the
-                    # stream ends here with an explicit error frame instead.
-                    msg = (
-                        f"Remote {target.provider}/{target.model} failed mid-stream "
-                        f"after {tap.emitted} characters: {detail}"
-                    )
-                    track(
-                        create_event(
-                            "error",
-                            {
-                                "error": msg,
-                                "provider": target.provider,
-                                "model": target.model,
-                                "errorClass": type(exc).__name__,
-                                "detail": detail,
-                                "midStream": True,
-                                "tokensOut": partial_out,
-                            },
-                        )
-                    )
-                    self.quota.record(
-                        target.provider,
-                        _estimate_prompt_tokens(outbound, outbound_tools) + partial_out,
-                    )
-                    self._note_request(
-                        RequestLogEntry(
-                            ts=_utc_now(),
-                            kind="remote",
-                            provider=target.provider,
-                            model=target.model,
-                            tokens_in=_estimate_prompt_tokens(outbound, outbound_tools),
-                            tokens_out=partial_out,
-                            cost=0,
-                            latency_ms=0,
-                            ok=False,
-                            error=detail,
-                        )
-                    )
-                    return ChatResult(
-                        text="",
-                        events=events,
-                        cost_tracker=self.cost_tracker,
-                        status=502,
-                    )
-                last_error = detail
-                last_error_class = type(exc).__name__
-                prev = target
-                continue
-            if tap is not None:
-                tap.flush()
-            won = target
-            self.quota.settle(reservation, res.tokens_in + res.tokens_out)
-            break
-
-        if res is None:
-            notes = ""
-            if skipped_quotas:
-                notes += f" (quota-exhausted: {', '.join(skipped_quotas)})"
-            if skipped_budgets:
-                notes += f" (budget-exhausted: {', '.join(skipped_budgets)})"
-            plural = "" if len(attempted) == 1 else "s"
-            err = (
-                f"Delegation failed on all {len(attempted) or 'available'} target{plural}: "
-                f"{', '.join(attempted) or 'none'}{notes}."
-            )
-            track(create_event("error", {"error": err}))
-            return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
-
-        track(
-            create_event(
-                "delegation_result",
-                {
-                    "taskId": task_id,
-                    "success": True,
-                    "summary": res.content[:120],
-                    "model": res.model,
-                    "cost": res.cost,
-                    "tokensIn": res.tokens_in,
-                    "tokensOut": res.tokens_out,
-                },
-            )
-        )
-        self.cost_tracker.record(
-            CallRecord(
-                timestamp=_utc_now(),
-                tier="remote",
-                provider=won.provider if won else None,
-                model=won.model if won else None,
-                tokens_in=res.tokens_in,
-                tokens_out=res.tokens_out,
-                cost=res.cost,
-                latency_ms=res.latency_ms or 0,
-            )
-        )
-        self._note_request(
-            RequestLogEntry(
-                ts=_utc_now(),
-                kind="remote",
-                provider=won.provider if won else None,
-                model=won.model if won else None,
-                tokens_in=res.tokens_in,
-                tokens_out=res.tokens_out,
-                cost=res.cost,
-                latency_ms=res.latency_ms or 0,
-                ok=True,
-            )
-        )
-        track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
-
-        # Placeholders went out; originals come back for everything the
-        # harness will act on — the text AND the tool-call arguments, because
-        # the harness executes those locally and a placeholder would be
-        # executed as a literal.
-        text = vault.rehydrate(res.content)
-        privacy_cfg = self.config.privacy
-        tool_calls, rehydrated_args, withheld_args = _rehydrate_tool_calls(
-            vault,
-            res.tool_calls,
-            mode=privacy_cfg.rehydrate_tool_args if privacy_cfg else "always",
-            safe_tools=privacy_cfg.rehydrate_safe_tools if privacy_cfg else None,
-        )
-        if rehydrated_args or withheld_args:
-            track(
-                create_event(
-                    "tool_args_rehydrated",
-                    {
-                        "rehydrated": rehydrated_args,
-                        "withheld": withheld_args,
-                        "mode": privacy_cfg.rehydrate_tool_args if privacy_cfg else "always",
-                    },
-                )
-            )
-        display = text[:300] + "..." if len(text) > 300 else text
-        if display:
-            track(create_event("text", {"text": f"Remote: {display}"}))
-        return ChatResult(
-            text=text,
-            tool_calls=tool_calls or None,
-            rehydrated_tool_args=rehydrated_args or None,
-            withheld_tool_args=withheld_args or None,
-            events=events,
-            cost_tracker=self.cost_tracker,
-        )
-
     # ------------------------------------------------------------------
     # Delegation
     # ------------------------------------------------------------------
@@ -1435,68 +1348,151 @@ class Outfall:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> ChatResult:
-        chain = self._build_chain(message, target_hint)
-        if not chain:
-            err = "No matching delegation target found and no fallback configured."
-            track(create_event("error", {"error": err}))
-            return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
+        """Send the worker's handover — never the conversation.
 
-        task_id = str(uuid.uuid4())
-        # What actually crosses the boundary.
-        #
-        # If the worker escalated, its brief IS the request. Forwarding
-        # `state.messages` here sent the remote model the user's own
-        # conversation with the generalisation floor applied — safe, but it made
-        # the regex the author and reduced the worker to a yes/no gate. The brief
-        # is the product's whole claim: a description of the problem, written for
-        # a model that cannot see this machine.
-        #
-        # Falling back to the conversation when no brief exists is deliberate: that
-        # means there was no local worker, or it returned nothing usable, so nobody
-        # authored anything and there is nothing to honour but the user's words.
-        # The floor still runs over either shape.
-        #
-        # One repair happens here, and only here, so every path that reaches a
-        # provider gets it — the ask-recovery escalation included: a brief that
-        # points at material it could not carry is sent with that material
-        # attached underneath it (`core/brief.py`). A `DELEGATE` line is one
-        # line by construction, so a worker cannot paste a document into it; the
-        # attachment is the mechanism for content, not a punishment for a bad
-        # brief. The brief stays first and stays the request — the rest of the
-        # conversation, and the harness's system prompt, still do not travel —
-        # and the gate runs over the result either way, so an attached document
-        # is redacted exactly like an authored one.
+        `_run_worker` decides *whether* the worker asked for help. This method
+        decides *whether anything may leave*: it re-runs the handover guard as
+        the final authority, attaches at most a thin slice of referenced
+        material, runs the gate, writes the prepared crossing record, and only
+        then calls a provider.
+
+        Every refusal path returns the task to the caller with an explanation.
+        None of them falls back to `state.messages`: a missing, empty or
+        unusable handover means nothing crosses, not that the whole task is
+        sent instead. Failure is never permission.
+        """
+        task = state.task or message
+        task_id = state.task_id or str(uuid.uuid4())
+        private = state.private
+
+        # What would have left on a wholesale send. The handover is judged
+        # against the request (`task`), but the kept fraction and the attachment
+        # budget are measured against the whole private conversation — a
+        # document pasted three turns ago is still part of the task, and
+        # attaching a slice of it is not bounded by the length of the last
+        # sentence. Router-injected corrective turns are excluded: they are not
+        # the caller's material.
+        private_context = _private_context(state) or task
+
+        if private:
+            # Belt and braces: `chat`/`chat_messages` short-circuit before this
+            # point, but a private task must never reach a provider even if a
+            # future caller forgets. The check is here because this is the only
+            # method that calls one for a prose task.
+            return self._stay(
+                task_id=task_id,
+                text=PRIVATE_FALLBACK,
+                reason="private",
+                detail="the task is marked private",
+                track=track,
+                events=events,
+                private=True,
+            )
+
         brief = state.delegate_brief.strip()
-        context_messages: list[ChatMessage]
-        if brief:
-            request_text = brief
-            check = inspect_brief(brief, state.messages, state.injected)
-            if check.attachable and check.payload is not None:
-                request_text, omitted = attach_material(brief, check.payload)
-                track(
-                    create_event(
-                        "brief_incomplete",
-                        {
-                            **check.to_event(),
-                            "action": "attached",
-                            "attachedChars": check.payload.chars - omitted,
-                            "omittedChars": omitted,
-                        },
-                    )
+
+        # Final handover guard. `_run_worker` checks this before spending a
+        # corrective turn, but the ask-recovery and no-worker paths arrive here
+        # directly, so the bound is re-asserted at the boundary itself.
+        verdict = check_handover(task, brief)
+        if verdict.refused:
+            text = {
+                "empty_brief": NO_HANDOVER,
+                "whole_task": WHOLE_TASK_REFUSED,
+                "handover_too_large": HANDOVER_TOO_LARGE,
+            }.get(verdict.reason, NO_HANDOVER)
+            return self._stay(
+                task_id=task_id,
+                text=text,
+                reason=verdict.reason,
+                detail=verdict.detail,
+                track=track,
+                events=events,
+                private=private,
+            )
+
+        # The brief stays first and stays the request. Referenced material may
+        # be attached underneath it, but only as a thin slice: the worker is the
+        # author, and the caller's other turns never travel with it.
+        request_text = brief
+        check = inspect_brief(brief, state.messages, state.injected)
+        if not check.travels:
+            if not check.attachable or check.payload is None:
+                return self._stay(
+                    task_id=task_id,
+                    text=BRIEF_INCOMPLETE,
+                    reason="brief_incomplete",
+                    detail=f"the brief points at {check.phrase or 'material'} it did not carry",
+                    track=track,
+                    events=events,
+                    private=private,
                 )
-            context_messages = [{"role": "user", "content": request_text}]
-        else:
-            context_messages = [m for m in state.messages if m.get("role") != "system"]
-        sanitized_by_provider: dict[str, dict] = {}
+            attach_budget = attachment_budget(private_context, brief)
+            if attach_budget <= 0:
+                return self._stay(
+                    task_id=task_id,
+                    text=MATERIAL_TOO_LARGE,
+                    reason="material_too_large",
+                    detail="referenced material cannot be sent as a thin slice of this task",
+                    track=track,
+                    events=events,
+                    private=private,
+                )
+            request_text, omitted = attach_material(brief, check.payload, max_chars=attach_budget)
+            track(
+                create_event(
+                    "brief_incomplete",
+                    {
+                        **check.to_event(),
+                        "taskId": task_id,
+                        "action": "attached",
+                        "attachedChars": check.payload.chars - omitted,
+                        "omittedChars": omitted,
+                    },
+                )
+            )
+            if len(request_text) > MAX_HANDOVER_CHARS:
+                # `attachment_budget` reserves room for the truncation note, so
+                # this should be unreachable. If it is not, refuse rather than
+                # trim a request the worker authored into one nobody wrote.
+                return self._stay(
+                    task_id=task_id,
+                    text=HANDOVER_TOO_LARGE,
+                    reason="handover_too_large",
+                    detail=f"{len(request_text)} characters exceeds the handover cap",
+                    track=track,
+                    events=events,
+                    private=private,
+                )
+
+        chain = self._build_chain(task, target_hint)
+        if not chain:
+            return self._stay(
+                task_id=task_id,
+                text=NO_TARGET,
+                reason="no_target",
+                detail="no delegation target matched and no fallback is configured",
+                track=track,
+                events=events,
+                private=private,
+            )
+
+        # The exact provider payload is assembled once, before any target is
+        # considered, so every attempt and every fallback carries the same thin
+        # handover. `_call_remote` adds nothing to it.
+        base_messages = self._remote_messages(request_text)
+        sanitized_by_provider: dict[str, list[ChatMessage]] = {}
         prev: ChainEntry | None = None
         result: DelegationResult | None = None
         won: ChainEntry | None = None
+        won_record: CrossingRecord | None = None
         attempted: list[str] = []
         skipped_quotas: list[str] = []
         skipped_budgets: list[str] = []
         spent_dollars = 0.0
         last_error: str | None = None
         last_error_class: str | None = None
+        attempts = 0
         # Reversible placeholders for this request: the gate registers what it
         # generalised, and the remote's answer is rehydrated before it reaches
         # the client. Request-scoped, never serialised — see privacy/vault.py.
@@ -1516,22 +1512,81 @@ class Outfall:
             if not self.remotes.get(target.provider):
                 continue
 
-            # Budget. `maxCost` is an enforced bound now (core/policy.py), not
-            # prose in the prompt: with pricing configured it becomes a hard
-            # output-token cap, and a target whose input alone already spends
-            # the budget is skipped before anything leaves. Failures also spend
-            # — `spent_dollars` accumulates them, so a fallback chain cannot
-            # burn ten budgets by failing ten times.
+            target_key = f"{target.provider}/{target.model}"
+
+            # Gate first. The payload that is sanitized here is the payload the
+            # ledger records and the provider receives — no second assembly.
+            payload = sanitized_by_provider.get(target.provider)
+            if payload is None:
+                payload = base_messages
+                if self.sanitizer:
+                    try:
+                        sres = await self.sanitizer.sanitize(
+                            base_messages,
+                            SanitizeRequest(
+                                task_id=task_id,
+                                target_provider=target.provider,
+                                target_model=target.model,
+                            ),
+                            vault=vault,
+                        )
+                    except AuditWriteError as err:
+                        # A configured audit log that cannot be written is a
+                        # refusal, not a warning: no crossing leaves unaudited.
+                        return self._stay(
+                            task_id=task_id,
+                            text=AUDIT_UNRECORDED,
+                            reason="audit_unwritable",
+                            detail=str(err),
+                            track=track,
+                            events=events,
+                            private=private,
+                        )
+                    hits = [
+                        {"label": h.label, "severity": h.severity, "count": len(h.matches)}
+                        for h in sres.hits
+                    ]
+                    track(
+                        create_event(
+                            "privacy_sanitized",
+                            {
+                                "outcome": sres.outcome,
+                                "hits": hits,
+                                "generalised": dict(sres.generalised),
+                                "taskId": task_id,
+                            },
+                        )
+                    )
+                    if sres.outcome == "blocked":
+                        return self._stay(
+                            task_id=task_id,
+                            text=HANDOVER_BLOCKED,
+                            reason="gate_blocked",
+                            detail="critical information could not be sanitized",
+                            track=track,
+                            events=events,
+                            private=private,
+                        )
+                    payload = sres.messages
+                sanitized_by_provider[target.provider] = payload
+
+            # Budget. `maxCost` is an enforced bound (core/policy.py): with
+            # pricing configured it becomes a hard output-token cap, and a
+            # target whose input alone already spends the budget is skipped
+            # before anything leaves. Failures accumulate too, so a fallback
+            # chain cannot burn ten budgets by failing ten times.
             target_max_cost = (
                 target.max_cost if target.max_cost is not None else self.config.delegation.defaults.max_cost
             )
+            pricing = pricing_for(self.config, target.provider)
+            est_input = _estimate_prompt_tokens(payload, None)
             budget = budget_for(
                 max_cost=target_max_cost,
-                pricing=pricing_for(self.config, target.provider),
-                est_input_tokens=_estimate_prompt_tokens(context_messages, None),
+                pricing=pricing,
+                est_input_tokens=est_input,
             )
             if budget is None or (budget.dollars is not None and spent_dollars >= budget.dollars):
-                skipped_budgets.append(f"{target.provider}/{target.model}")
+                skipped_budgets.append(target_key)
                 track(
                     create_event(
                         "budget_skip",
@@ -1551,7 +1606,7 @@ class Outfall:
                         "fallback",
                         {
                             "from": f"{prev.provider}/{prev.model}",
-                            "to": f"{target.provider}/{target.model}",
+                            "to": target_key,
                             "reason": "previous delegation target failed",
                             "attempted": list(attempted),
                             "error": last_error,
@@ -1559,71 +1614,14 @@ class Outfall:
                         },
                     )
                 )
-            attempted.append(f"{target.provider}/{target.model}")
+            attempted.append(target_key)
 
-            outbound: list[ChatMessage] = context_messages
-            sanitized_hits: list[dict] = []
-            sanitized_generalised: dict[str, int] = {}
-            sanitized_outcome: str | None = None
-            # The gate is unconditional while privacy is enabled.
-            # `legacyDelegation` used to reach this line and skip the whole gate;
-            # it no longer does — see core/policy.py. A config that still carries
-            # the flag gets a warning in /api/status, not a silent bypass.
-            if self.sanitizer:
-                cached = sanitized_by_provider.get(target.provider)
-                if cached:
-                    outbound = cached["messages"]
-                    sanitized_hits = cached["hits"]
-                    sanitized_generalised = cached["generalised"]
-                else:
-                    sres = await self.sanitizer.sanitize(
-                        context_messages,
-                        SanitizeRequest(
-                            task_id=task_id,
-                            target_provider=target.provider,
-                            target_model=target.model,
-                        ),
-                        vault=vault,
-                    )
-                    if sres.outcome == "blocked":
-                        msg = "Delegation blocked: critical information could not be sanitized."
-                        track(create_event("error", {"error": msg, "hits": _hit_summaries(sres.hits)}))
-                        return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
-                    outbound = sres.messages
-                    sanitized_hits = [
-                        {"label": h.label, "severity": h.severity, "count": len(h.matches)} for h in sres.hits
-                    ]
-                    sanitized_generalised = dict(sres.generalised)
-                    sanitized_by_provider[target.provider] = {
-                        "messages": outbound,
-                        "hits": sanitized_hits,
-                        "generalised": sanitized_generalised,
-                    }
-                    sanitized_outcome = sres.outcome
-                if sanitized_outcome or not cached:
-                    track(
-                        create_event(
-                            "privacy_sanitized",
-                            {
-                                "outcome": sanitized_outcome or "clean",
-                                "hits": sanitized_hits,
-                                # What the *generalisation* stage removed (paths,
-                                # hosts, repo names, emails). Without this the event
-                                # said "generalised" with an empty hits list, and
-                                # the dashboard had nothing to show for it.
-                                "generalised": sanitized_generalised,
-                                "taskId": task_id,
-                            },
-                        )
-                    )
-
-            estimate = _estimate_prompt_tokens(outbound, None) + min(
-                budget.cap_with(max_tokens), QUOTA_OUTPUT_RESERVE
-            )
+            cap = budget.cap_with(max_tokens)
+            estimate = est_input + min(cap, QUOTA_OUTPUT_RESERVE)
             reservation = self.quota.reserve(target.provider, estimate)
             if reservation is None:
                 qstate = self.quota.state(target.provider)
-                skipped_quotas.append(f"{target.provider}/{target.model} (reservation)")
+                skipped_quotas.append(f"{target_key} (reservation)")
                 track(
                     create_event(
                         "quota_skip",
@@ -1638,68 +1636,106 @@ class Outfall:
                 )
                 continue
 
+            # ---- the crossing record, before the crossing -----------------
+            #
+            # This write is the permission decision. If it fails, the provider
+            # is never called: an unrecorded crossing is the one failure this
+            # product cannot have. `record` is the exact payload, not a summary
+            # of it, because "exactly what left?" is the question the ledger
+            # exists to answer.
+            attempts += 1
+            record = CrossingRecord.prepared(
+                task_id=task_id,
+                kind="delegation",
+                attempt=attempts,
+                provider=target.provider,
+                model=target.model,
+                reason=brief,
+                task_chars=len(private_context),
+                crossed_chars=len(request_text),
+                payload=payload,
+                max_output_tokens=cap,
+                pricing=pricing,
+                private=private,
+                fallback_from=f"{prev.provider}/{prev.model}" if prev else None,
+            )
+            try:
+                await self.crossings.write(record)
+            except CrossingLogError as err:
+                self.quota.release(reservation)
+                return self._stay(
+                    task_id=task_id,
+                    text=CROSSING_UNRECORDED,
+                    reason="ledger_unwritable",
+                    detail=str(err),
+                    track=track,
+                    events=events,
+                    private=private,
+                )
+
+            crossing_view = record.to_dict(include_payload=False)
+            track(create_event("crossing_recorded", {**crossing_view, "taskId": task_id}))
             track(
                 create_event(
                     "delegation_sent",
                     {
                         "provider": target.provider,
                         "model": target.model,
-                        "contextSize": len(context_messages),
+                        "contextSize": len(payload),
                         "attempted": list(attempted),
+                        "taskId": task_id,
+                        "reason": brief,
+                        "crossedChars": record.crossed_chars,
+                        "keptFraction": round(record.kept, 6),
                     },
                 )
-            )
-
-            sanitized_task = message
-            for m in reversed(outbound):
-                if m.get("role") == "user":
-                    sanitized_task = m.get("content", "")
-                    break
-
-            delegation = Delegation(
-                taskId=task_id,
-                task=sanitized_task,
-                context=[
-                    ContextItem(type="snippet", content=f"{m.get('role', '')}: {m.get('content', '')}")
-                    for m in outbound
-                ],
-                allowedTools=[],
-                constraints=TaskConstraints(
-                    maxIterations=target.max_iterations or self.config.delegation.defaults.max_iterations,
-                    maxCost=target_max_cost,
-                    timeoutSec=self.config.delegation.defaults.timeout_sec,
-                    maxOutputTokens=budget.cap_with(max_tokens),
-                ),
-                responseFormat=ResponseFormat(
-                    requiredSections=["analysis", "changes"],
-                    includeCodeBlocks=True,
-                    includeExplanation=True,
-                ),
             )
 
             # Stream through the vault so a placeholder split across chunks is
             # never emitted raw and never shown as `[email]` to the client
             # either — the tap rehydrates before the sink sees it.
             tap = RehydratingTap(vault, on_token) if on_token is not None else None
+            started = time.monotonic()
             res = await self._call_remote(
                 target.provider,
                 target.model,
-                delegation,
-                tap.push if tap is not None else None,
-                temperature,
-                budget.cap_with(max_tokens),
+                payload,
+                task_id=task_id,
+                timeout_sec=self.config.delegation.defaults.timeout_sec,
+                max_tokens=cap,
+                temperature=temperature,
+                on_token=tap.push if tap is not None else None,
             )
+            elapsed_ms = int((time.monotonic() - started) * 1000)
             if tap is not None:
                 tap.flush()
+
+            result_record = await self._record_result(
+                record,
+                track,
+                ok=res.success,
+                latency_ms=res.latency_ms,
+                elapsed_ms=elapsed_ms,
+                tokens_in=res.tokens_in,
+                tokens_out=res.tokens_out,
+                cost=res.cost if res.success else 0.0,
+                error=res.error,
+            )
+
             if res.success:
                 result = res
                 won = target
+                won_record = result_record
                 self.quota.settle(reservation, res.tokens_in + res.tokens_out)
                 break
+
             detail = res.error or "Delegation failed without a reason."
             self.quota.release(reservation)
             partial_out = estimate_tokens(tap.emitted) if tap is not None and tap.emitted else 0
             if tap is not None and tap.emitted > 0:
+                # SSE cannot take back bytes the client already received. The
+                # crossing record still shows what left; the response is a
+                # truncation, not a completed answer.
                 msg = (
                     f"Remote {target.provider}/{target.model} failed mid-stream "
                     f"after {tap.emitted} characters: {detail}"
@@ -1715,12 +1751,13 @@ class Outfall:
                             "detail": detail,
                             "midStream": True,
                             "tokensOut": partial_out,
+                            "taskId": task_id,
                         },
                     )
                 )
                 self.quota.record(
                     target.provider,
-                    _estimate_prompt_tokens(outbound, None) + partial_out,
+                    _estimate_prompt_tokens(payload, None) + partial_out,
                 )
                 self._note_request(
                     RequestLogEntry(
@@ -1728,7 +1765,7 @@ class Outfall:
                         kind="remote",
                         provider=target.provider,
                         model=target.model,
-                        tokens_in=_estimate_prompt_tokens(outbound, None),
+                        tokens_in=_estimate_prompt_tokens(payload, None),
                         tokens_out=partial_out,
                         cost=0,
                         latency_ms=0,
@@ -1741,25 +1778,46 @@ class Outfall:
                     events=events,
                     cost_tracker=self.cost_tracker,
                     status=502,
+                    task_id=task_id,
+                    private=private,
                 )
             last_error = detail
             last_error_class = detail.split(":", 1)[0] if ":" in detail else "Error"
             spent_dollars += res.cost
             prev = target
 
-        if not result:
+        if not result or won is None:
             notes = ""
             if skipped_quotas:
                 notes += f" (quota-exhausted: {', '.join(skipped_quotas)})"
             if skipped_budgets:
                 notes += f" (budget-exhausted: {', '.join(skipped_budgets)})"
-            plural = "" if len(attempted) == 1 else "s"
-            err = (
-                f"Delegation failed on all {len(attempted) or 'available'} target{plural}: "
-                f"{', '.join(attempted) or 'none'}{notes}."
+            if attempted:
+                text = (
+                    "No specialist returned a usable answer, so the task stayed on this\n"
+                    f"machine. Attempted: {', '.join(attempted)}{notes}."
+                )
+            else:
+                text = (
+                    "No specialist was available to take this task, so it stayed on this\n"
+                    f"machine{notes}."
+                )
+            if self.crossings.enabled:
+                text += (
+                    "\nThe crossing record shows exactly what was sent, if anything; "
+                    "`outfall crossings` prints it."
+                )
+            if last_error:
+                text += f"\nLast error: {last_error}"
+            return self._stay(
+                task_id=task_id,
+                text=text,
+                reason="specialist_unavailable",
+                detail=last_error,
+                track=track,
+                events=events,
+                private=private,
             )
-            track(create_event("error", {"error": err}))
-            return ChatResult(text=err, events=events, cost_tracker=self.cost_tracker)
 
         track(create_event("delegation_result", result.model_dump(by_alias=True)))
 
@@ -1796,53 +1854,51 @@ class Outfall:
         text = vault.rehydrate(result.details or result.summary)
         display = text[:300] + "..." if len(text) > 300 else text
         track(create_event("text", {"text": f"Remote: {display}"}))
-        return ChatResult(text=text, events=events, cost_tracker=self.cost_tracker)
+        crossing = won_record.to_dict(include_payload=False) if won_record else None
+        return ChatResult(
+            text=text,
+            events=events,
+            cost_tracker=self.cost_tracker,
+            task_id=task_id,
+            private=private,
+            crossed=True,
+            crossing=crossing,
+        )
 
     async def _call_remote(
         self,
         provider_name: str,
         model: str,
-        d: Delegation,
-        on_token: Callable[[str], None] | None = None,
+        messages: list[ChatMessage],
+        *,
+        task_id: str,
+        timeout_sec: int,
+        max_tokens: int,
         temperature: float | None = None,
-        max_tokens: int | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> DelegationResult:
-        context_str = "\n\n".join(f"--- {c.path or c.type} ---\n{c.content}" for c in d.context)
-        format_req = "\n".join(
-            x
-            for x in [
-                "Required response format:",
-                f"- sections: {', '.join(d.response_format.required_sections)}",
-                "- include code blocks where relevant" if d.response_format.include_code_blocks else "",
-                "- explain your reasoning briefly" if d.response_format.include_explanation else "",
-                # The limit is enforced below as a hard token cap, not requested
-                # here as prose. Telling a model to self-police a bound it does
-                # not measure is not enforcement.
-                f"- stay within about {max_tokens or d.constraints.max_output_tokens} tokens",
-            ]
-            if x
-        )
-        prompt = f"{d.task}\n\n{'Context:\n' + context_str + '\n\n' if context_str else ''}{format_req}"
+        """Call one provider with exactly `messages`.
 
-        timeout_sec = d.constraints.timeout_sec or 120
+        No context assembly happens here. The crossing record was written from
+        `messages`, so this method must not add, reorder or summarise a byte:
+        anything invented here would cross without a record of it.
+        """
+        started = time.monotonic()
         try:
-            async with asyncio.timeout(timeout_sec):
+            async with asyncio.timeout(timeout_sec or 120):
                 res: ProviderCallResult = await self.remotes.call(
                     provider_name,
                     model,
-                    [
-                        {"role": "system", "content": self._remote_prompt()},
-                        {"role": "user", "content": prompt},
-                    ],
+                    [dict(m) for m in messages],
                     ProviderCallOptions(
-                        max_tokens=max_tokens or d.constraints.max_output_tokens,
+                        max_tokens=max_tokens,
                         temperature=temperature,
                         stream=on_token is not None,
                         on_token=on_token,
                     ),
                 )
             return DelegationResult(
-                taskId=d.task_id,
+                taskId=task_id,
                 success=True,
                 summary=res.content[:120],
                 details=res.content,
@@ -1853,8 +1909,9 @@ class Outfall:
                 latencyMs=res.latency_ms,
             )
         except TimeoutError:
+            elapsed = int((time.monotonic() - started) * 1000)
             return DelegationResult(
-                taskId=d.task_id,
+                taskId=task_id,
                 success=False,
                 summary="Delegation failed",
                 details="",
@@ -1862,11 +1919,13 @@ class Outfall:
                 cost=0,
                 tokensIn=0,
                 tokensOut=0,
+                latencyMs=elapsed,
                 error=f"TimeoutError: Delegation timed out after {timeout_sec}s",
             )
         except Exception as err:
+            elapsed = int((time.monotonic() - started) * 1000)
             return DelegationResult(
-                taskId=d.task_id,
+                taskId=task_id,
                 success=False,
                 summary="Delegation failed",
                 details="",
@@ -1874,8 +1933,113 @@ class Outfall:
                 cost=0,
                 tokensIn=0,
                 tokensOut=0,
+                latencyMs=elapsed,
                 error=_error_detail(err),
             )
+
+    async def _record_result(
+        self,
+        record: CrossingRecord,
+        track: Callable[[RouterEvent], None],
+        *,
+        ok: bool,
+        latency_ms: int | None = None,
+        elapsed_ms: int | None = None,
+        tokens_in: int | None = None,
+        tokens_out: int | None = None,
+        cost: float | None = None,
+        error: str | None = None,
+    ) -> CrossingRecord:
+        """Write the result line for a prepared crossing and report it.
+
+        A failure here cannot undo a crossing that already happened, and the
+        prepared record still answers what left. Report the write failure on
+        the event rather than turning a real answer into an error.
+        """
+        result = record.result(
+            ok=ok,
+            latency_ms=latency_ms,
+            elapsed_ms=elapsed_ms,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost=cost,
+            error=error,
+        )
+        recorded = True
+        write_error: str | None = None
+        try:
+            await self.crossings.write(result)
+        except CrossingLogError as err:
+            recorded = False
+            write_error = str(err)
+        data: dict[str, Any] = {
+            **result.to_dict(include_payload=False),
+            "recorded": recorded,
+        }
+        if write_error:
+            data["writeError"] = write_error
+        track(create_event("crossing_result", data))
+        return result
+
+    def _stay(
+        self,
+        *,
+        task_id: str,
+        text: str,
+        reason: str,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+        private: bool = False,
+        detail: str | None = None,
+    ) -> ChatResult:
+        """A turn that stayed here, returned as a normal completion.
+
+        Deliberately no `error` event: a refused crossing or an unavailable
+        specialist is a product outcome, not a server failure, and
+        `result_error` would turn it into a 500 for the harness. The text says
+        what happened and the ledger says what left — which is usually nothing.
+        """
+        track(
+            create_event(
+                "crossing_skipped",
+                {
+                    "taskId": task_id,
+                    "reason": reason,
+                    "detail": detail or "",
+                    "private": private,
+                },
+            )
+        )
+        track(
+            create_event(
+                "fallback",
+                {
+                    "from": "delegate",
+                    "to": "worker" if self.local else "none",
+                    "reason": reason,
+                },
+            )
+        )
+        track(create_event("text", {"text": text[:300]}))
+        return ChatResult(
+            text=text,
+            events=events,
+            cost_tracker=self.cost_tracker,
+            task_id=task_id,
+            private=private,
+        )
+
+    def _remote_messages(self, request_text: str) -> list[ChatMessage]:
+        """The exact payload for a delegated turn: static brief + handover.
+
+        The system prompt contains no task content, and the user turn is the
+        worker's handover (plus, at most, a thin attachment). Nothing from the
+        caller's conversation is added here.
+        """
+        return [
+            {"role": "system", "content": self._remote_prompt()},
+            {"role": "user", "content": request_text},
+        ]
 
     # ------------------------------------------------------------------
     # Teacher — ASK / AID competency aid
@@ -2281,12 +2445,16 @@ class Outfall:
             )
         return ""
 
-    def _worker_prompt(self, goal: str | None = None) -> str:
+    def _worker_prompt(self, goal: str | None = None, *, private: bool = False) -> str:
         if self.worker_prompt_override is not None:
-            return self.worker_prompt_override(self, goal)
-        return self.default_worker_prompt(goal)
+            base = self.worker_prompt_override(self, goal)
+            # A custom prompt may still teach delegation. On a private task the
+            # promise is the router's, not the prompt's, but saying it here
+            # avoids spending a corrective turn on a worker that was never told.
+            return f"{base}\n\n{PRIVATE_NUDGE}" if private else base
+        return self.default_worker_prompt(goal, private=private)
 
-    def default_worker_prompt(self, goal: str | None = None) -> str:
+    def default_worker_prompt(self, goal: str | None = None, *, private: bool = False) -> str:
         """The built-in worker prompt.
 
         Deliberately short. A small model latches onto the most salient thing in
@@ -2325,6 +2493,18 @@ class Outfall:
             "briefly. Do not describe what you would do; just answer.\n"
             "\n"
         )
+        if private:
+            return (
+                head
+                + "This task is marked private. No external model may see any part of it.\n"
+                "You are the only model that will read it. Answer it yourself as fully as you\n"
+                "can. If something is genuinely beyond you, say plainly what you could not do\n"
+                "and why; do not hand it off and never reply DELEGATE. Nothing you write here\n"
+                "will leave this machine.\n"
+                "\n"
+                "Never claim you read, ran, or changed anything you did not."
+                f"{style}"
+            )
         if not self.remotes.list():
             return (
                 head
@@ -2386,7 +2566,8 @@ class Outfall:
             "Rules:\n"
             "- Be thorough and complete. The worker cannot follow up with you on your behalf.\n"
             "- If the task asks for code, files, or commands, produce exact content ready to use.\n"
-            "- Return your response in the requested format (sections, code blocks, explanation).\n"
+            "- Put a short analysis first, then the result or changes; use code blocks where\n"
+            "  relevant and explain briefly.\n"
             "- Never claim to have executed anything you did not execute."
             f"{style}"
         )

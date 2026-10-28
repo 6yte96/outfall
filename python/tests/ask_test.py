@@ -183,10 +183,9 @@ async def test_auto_ask_is_bounded_to_one_recovery_turn(tmp_path) -> None:
     iteration budget asking repeatedly — that failure is why the original loop
     was deleted.
 
-    The second ask is the end of the road for the teacher path, so it escalates:
-    one teacher call, then one frontier call. It used to look like a single call
-    because the raw `ASK {...}` line was returned to the client as the answer —
-    the escalation this test is named after never happened.
+    The second ask is the end of the road for the teacher path. It used to
+    escalate into a frontier call; now it stops, because the worker authored no
+    handover. Silence is not permission to forward the task.
     """
     local = FakeLocal([ASK_LINE, ASK_LINE, ASK_LINE])
     remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
@@ -195,23 +194,25 @@ async def test_auto_ask_is_bounded_to_one_recovery_turn(tmp_path) -> None:
     await router.stop()
 
     assert len(local.prompt_history) == 2  # asked, recovered once, then stopped
-    assert len(remote.calls) == 2  # the teacher once, then the escalation
-    # Protocol syntax never reaches the client as prose.
-    assert result.text == "call web_search(query='weather berlin')"
+    # Only the teacher was called. The second ASK has no worker-authored
+    # handover, so it cannot become a frontier call — that is the boundary this
+    # path used to cross by falling back to the conversation.
+    assert len(remote.calls) == 1
+    assert "no handover" in result.text.lower()
     assert "ASK" not in result.text
 
 
 async def test_malformed_ask_falls_through_instead_of_looping(tmp_path) -> None:
-    """A bad envelope is reported and ignored; the request still resolves.
+    """A bad envelope is reported and ignored; the request does not leak.
 
-    Falling through is the safe direction: the worker escalates rather than
-    stalling, and the payload is never sent to a teacher.
+    Falling through is the safe direction: the worker stops rather than
+    stalling, and the rejected envelope never becomes the answer. With no
+    worker-authored handover there is nothing to send, so the task stays.
     """
     # A disallowed field, which parse_ask rejects outright. (An empty `tools`
     # list is *valid* — the envelope just names nothing.)
     local = FakeLocal(
-        ['ASK {"goal": "x", "tools": ["bash"], "files": ["/home/dana/acme"]}',
-         "DELEGATE explain it"]
+        ['ASK {"goal": "x", "tools": ["bash"], "files": ["/home/dana/acme"]}']
     )
     remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
     router = await Outfall.init(_teacher_cfg(tmp_path), RouterDeps(local=local, remotes=[remote]))
@@ -221,8 +222,8 @@ async def test_malformed_ask_falls_through_instead_of_looping(tmp_path) -> None:
     assert any(ev.type == "ask_rejected" for ev in result.events)
     assert not any(ev.type == "ask_sent" for ev in result.events)
     assert len(local.prompt_history) == 1  # no recovery turn for a bad envelope
-    # It escalated, and the rejected envelope never became the answer.
-    assert len(remote.calls) == 1
+    assert remote.calls == []
+    assert "no handover" in result.text.lower()
     assert "ASK" not in result.text
 
 

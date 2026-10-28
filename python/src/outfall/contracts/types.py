@@ -280,6 +280,18 @@ class PrivacyConfig(BaseModel):
     # this only when full values are needed as evidence; they are written
     # owner-only and `/api/audit` still masks them on read.
     audit_raw_matches: bool = Field(default=False, alias="auditRawMatches")
+    # Every crossing is recorded before it happens (privacy/crossing.py). The
+    # ledger is separate from the audit log on purpose: the audit keeps
+    # fingerprints, while the ledger keeps the exact sanitized payload that
+    # left, because "what left?" is a question a fingerprint cannot answer.
+    # Defaults beside the config, like the audit and request logs. There is no
+    # off switch: a crossing that cannot be recorded is a crossing that does
+    # not happen.
+    crossing_log_path: str | None = Field(default=None, alias="crossingLogPath")
+    # Mark every task private when the caller does not say otherwise. The
+    # per-request marker (`x-outfall-private: true` or `outfall.private`) is
+    # what the product uses; this is the install-wide default.
+    default_private: bool = Field(default=False, alias="defaultPrivate")
     # What to do with placeholders the remote put into tool-call arguments.
     # `always` (the historical behaviour) restores them before the harness
     # executes the call; `never` leaves the placeholder in place; `safe-tools`
@@ -363,6 +375,13 @@ EventType = Literal[
     # A brief that pointed at material still on this machine: the worker was
     # given a turn to rewrite it, or the material was attached (core/brief.py).
     "brief_incomplete",
+    # The crossing ledger. `crossing_recorded` is emitted only after the
+    # prepared record is durable and before the provider is called;
+    # `crossing_result` reports what came back; `crossing_skipped` explains a
+    # turn that stayed on this machine.
+    "crossing_recorded",
+    "crossing_result",
+    "crossing_skipped",
     "text",
     "error",
     "cost_update",

@@ -323,12 +323,15 @@ async def test_material_the_brief_pointed_at_is_attached(tmp_path) -> None:
 
     assert len(local.prompt_history) == 1, "the protocol made the brief incomplete, not the worker"
     sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
-    assert "clause 11" in sent, "the material has to be there, or the request is unanswerable"
+    # A slice, not the document: the first clauses cross, the last ones stay.
+    assert "clause 0" in sent, "the slice has to be enough to act on"
+    assert "clause 11" not in sent, "the whole document must not leave"
     assert sent.index("summarise the document") < sent.index("clause 0"), "the brief stays the request"
     attached = [e for e in result.events if e.type == "brief_incomplete"]
     assert len(attached) == 1
     assert attached[0].data["action"] == "attached"
-    assert attached[0].data["attachedChars"] == len(_conversation(material)[0]["content"])
+    assert attached[0].data["attachedChars"] <= len(_conversation(material)[0]["content"]) // 4
+    assert attached[0].data["omittedChars"] > 0
     assert attached[0].data["phrase"]
 
 
@@ -341,7 +344,7 @@ async def test_a_brief_with_nothing_to_attach_gets_the_worker_one_more_turn(tmp_
     local = FakeLocal(
         [
             "DELEGATE proofread it",
-            "DELEGATE fix the grammar in this sentence: thanks for you're order, we ship it tommorow",
+            "DELEGATE correct the grammar in a short shipping-delay note from a customer",
         ]
     )
     remote = FakeRemote("claude")
@@ -353,7 +356,7 @@ async def test_a_brief_with_nothing_to_attach_gets_the_worker_one_more_turn(tmp_
 
     assert len(local.prompt_history) == 2, "the worker should have been given a corrective turn"
     sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
-    assert "thanks for you're order" in sent
+    assert "shipping-delay note" in sent
     assert "The material this refers to" not in sent, "the worker fixed it; nothing should be attached"
     rewrites = [e for e in result.events if e.type == "brief_incomplete"]
     assert len(rewrites) == 1
@@ -362,23 +365,25 @@ async def test_a_brief_with_nothing_to_attach_gets_the_worker_one_more_turn(tmp_
 
 
 async def test_the_corrective_turn_is_bounded_to_one(tmp_path) -> None:
-    """A worker that points outward twice is not asked a third time.
+    """A worker that points outward twice gets no third turn and no crossing.
 
-    With nothing to attach there is no deterministic repair left, so the brief
-    goes as written — the same decision as `state.solo` and `state.asked`: one
-    recovery turn, never a loop.
+    With nothing to attach there is no deterministic repair left. The old
+    behaviour sent the brief as written; that is now refused, because a brief
+    that still points at material it did not carry is not a usable request. The
+    task stays and the user is told.
     """
     local = FakeLocal(["DELEGATE proofread it", "DELEGATE proofread it"])
     remote = FakeRemote("claude")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
-    await router.chat_messages(
+    result = await router.chat_messages(
         [{"role": "user", "content": "proofread: thanks for you're order, we ship it tommorow"}]
     )
 
     assert len(local.prompt_history) == 2
-    sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
-    assert "proofread it" in sent
+    assert remote.calls == []
+    assert "could not be acted on" in result.text
+    assert any(e.type == "crossing_skipped" for e in result.events)
 
 
 async def test_a_corrective_turn_can_be_answered_instead_of_delegated(tmp_path) -> None:
@@ -433,7 +438,8 @@ async def test_the_callers_other_turns_still_do_not_cross(tmp_path) -> None:
     )
 
     sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
-    assert "clause 11" in sent
+    assert "clause 0" in sent
+    assert "clause 4" not in sent, "only a thin slice of the referenced document crosses"
     assert "PENGUIN9" not in sent
     assert "Priya" not in sent
 
@@ -446,19 +452,21 @@ async def test_the_gate_runs_over_attached_material(tmp_path) -> None:
     """
     material = "\n".join(
         [
-            "deploy notes for the quarter, retained for audit purposes only",
             "the staging key is sk-live-6yte96abcdefghijklmnopqrstuvwxyz0123",
             "contact dana@acme-portal.example for the rollback window",
+            "deploy notes for the quarter, retained for audit purposes only",
         ]
-        + [f"step {i}: restart the ingest workers and wait for the queue to drain." for i in range(8)]
+        + [f"step {i}: restart the ingest workers and wait for the queue to drain." for i in range(10)]
     )
     local = FakeLocal(["DELEGATE review the deploy notes I pasted and flag anything unsafe"])
     remote = FakeRemote("claude")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
-    await router.chat_messages([{"role": "user", "content": material}])
+    result = await router.chat_messages([{"role": "user", "content": material}])
 
     sent = "\n".join(m["content"] for m in remote.calls[0]["messages"])
-    assert "restart the ingest workers" in sent, "the material should have been attached"
+    assert "restart the ingest" in sent, "the material should have been attached"
     assert "sk-live-6yte96abcdefghijklmnopqrstuvwxyz0123" not in sent
     assert "dana@acme-portal.example" not in sent
+    gate = [e for e in result.events if e.type == "privacy_sanitized"]
+    assert gate and gate[0].data["outcome"] in ("redacted", "generalised")

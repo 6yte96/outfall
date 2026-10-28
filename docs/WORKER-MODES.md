@@ -230,9 +230,10 @@ Three, in `tests/router_tools_test.py`:
   ship.** Confirmed to fail against the old code.
 - `test_the_users_own_words_do_not_cross_on_delegation` — the user's message stays
   local by default.
-- `test_without_a_worker_the_conversation_is_still_forwarded` — the fallback, so
-  remote-only installs keep working. With no local model nobody authored a brief, so
-  forwarding what the user said beats sending an empty payload.
+- `test_no_local_worker_means_no_handover_and_no_crossing` — the old fallback
+  ("nobody authored a brief, so forward the conversation") is **gone**. A
+  remote-only install gets a normal completion and a `crossing_skipped` event;
+  a missing author is not permission.
 
 Four existing privacy tests were rewritten. They had put the secret in the *user
 message* and relied on the transcript being forwarded — an artifact of the bug. The
@@ -292,6 +293,42 @@ right to say "this should help"; only a measurement buys "this helped by *n*". W
 *is* claimed is narrower and verified: an unanswerable request is no longer sent
 silently, and when one is repaired the dashboard says so (`brief_incomplete`).
 
+### The permission boundary around the handover (2026-10)
+
+Authorship says *who* writes the outbound text. It does not bound *how much* of
+the private task that text may carry, and it does not record the decision. Four
+pieces close that:
+
+- **`core/handover.py` — a deterministic ceiling.** Empty, whole-task and
+  over-4,000-character handovers are refused; attached material is capped at 25%
+  of the private context and at 4,000 characters total. One corrective turn,
+  then the task stays. `is_whole_task` catches an exact copy, a task embedded in
+  a longer brief, and a light reword that keeps ≥90% of the task's words at ≥80%
+  of its length. The worker never gets to decide that "send everything" is the
+  safe fallback.
+- **`privacy/crossing.py` — the record before the crossing.** Every remote
+  attempt writes a `prepared` line containing the exact sanitized payload, the
+  worker's reason, task/crossed/payload character counts, kept fraction, token
+  comparison and cost arithmetic. Only after that write is durable is the
+  provider called; a `result` line follows with latency, tokens and outcome. If
+  the prepared line cannot be written, the provider is never called. The ledger
+  is owner-only (`0600`), append-only, and has no off switch — `privacy.enabled`
+  turns off redaction, not the record.
+- **Private tasks never cross.** `x-outfall-private: true` or
+  `{"outfall": {"private": true}}` (or `privacy.defaultPrivate`) short-circuits
+  before the sanitizer and before any provider. The worker gets one nudge, then
+  the caller is told nothing left. The same holds when the router cannot decide:
+  an empty handover with a reason is a valid outcome, and a refused crossing is
+  a normal completion, not an `error`/500.
+- **Tool turns stay local.** An agentic turn carries the harness's conversation,
+  not a worker-authored handover, so there is nothing thin to send. Remote tool
+  relay was retired; an explicit remote tools target returns 400. The local
+  worker relays calls and the harness owns the loop.
+
+Pinned by `tests/handover_test.py` (private, default-private, unwritable ledger,
+whole-task brief, gate block, record-before-send ordering, retry reuses only the
+thin handover) and the wire-level tests in `tests/harness_surface_test.py`.
+
 ---
 
 ## 6. No remote model, no delegation — the worker handles everything
@@ -340,26 +377,25 @@ claim, and the two have to be stated together or the picture is wrong.
 
 **In an agentic turn the router is not the agent.** The harness owns the loop,
 the session, the system prompt and the tool execution. A request that carries
-`tools` — or tool history — is relayed: the harness's messages go to the model as
-written, the definitions go verbatim, and `tool_calls` come back verbatim with
-`finish_reason: "tool_calls"`. Nothing is executed server-side, and no worker
-prompt is injected, because the harness's prompt is the one the model is
-following. `test_tool_lines_in_worker_text_are_inert` still holds: model text is
-inert here, always.
+`tools` — or tool history — is relayed: the harness's messages go to the local
+worker as written, the definitions go verbatim, and `tool_calls` come back
+verbatim with `finish_reason: "tool_calls"`. Nothing is executed server-side, and
+no worker prompt is injected, because the harness's prompt is the one the model
+is following. `test_tool_lines_in_worker_text_are_inert` still holds: model text
+is inert here, always.
 
-That means the **authorship invariant does not apply to the relay** — there is no
-worker-authored brief in an agentic turn, and pretending otherwise would be
-worse than saying so. What sits under the relay is the deterministic gate:
+**Tool turns are local-only.** There is no worker-authored handover in an
+agentic turn — the conversation is the harness's, and sending it would be the
+whole-task fallback this product forbids. So the router does not call a remote
+for a tools request: the local worker relays the call, and the harness owns the
+loop. An explicit remote tools target returns 400 rather than silently rerouting.
+The old remote-relay path (gate over the whole conversation, rehydrated tool
+arguments) was retired with this change; local tool arguments reach the harness
+byte-for-byte.
 
-| Topology | Who answers | What crosses | The gate |
-|---|---|---|---|
-| Local relay | the worker, with the harness's tools | nothing | **not on the path** — nothing leaves the machine, and pretending to scan adds only latency and false confidence |
-| Remote relay | a configured remote provider | the whole conversation, tool-call arguments included | sanitise → rescan → block; placeholders are rehydrated in the arguments **before** the harness runs them |
-
-The worker's authorship still matters where it always did: the Mode 2 brief on
-the `DELEGATE` path, where the worker writes what leaves. Two mechanisms, one
-rule each — the worker decides what a *delegation* says; the gate is the floor
-when a harness conversation crosses.
+The worker's authorship matters on the Mode 2 `DELEGATE` path, where the worker
+writes what leaves. One rule: if the worker did not author a thin handover,
+nothing crosses.
 
 **What this changes for the worker's job.** With a harness in front, an agentic
 turn asks the worker to *act*: pick a tool, emit a call, read the result. That is

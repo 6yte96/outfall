@@ -30,6 +30,15 @@ AUDIT_ROTATE_BYTES = 8 * 1024 * 1024
 _SALT_SUFFIX = ".salt"
 
 
+class AuditWriteError(RuntimeError):
+    """A configured audit log could not be written.
+
+    On the outbound path this is fail-closed: the sanitizer raises, the router
+    refuses the crossing, and the user is told nothing left. An unrecorded
+    crossing is not a lesser crossing.
+    """
+
+
 def audit_salt(path: str | None) -> str:
     """The per-install audit salt, created owner-only beside the log.
 
@@ -126,9 +135,16 @@ class AuditLogger:
             return hits
         return [{**hit, "fingerprinted": True} for hit in mask_hits(hits, self._salt)]
 
-    async def record(self, entry: AuditEntry) -> None:
+    async def record(self, entry: AuditEntry, *, strict: bool = False) -> bool:
+        """Append one audit entry. Returns False when logging is disabled.
+
+        `strict=True` is for the outbound path: when an audit log is configured
+        and cannot be written, raise `AuditWriteError` so the caller can refuse
+        the crossing. The default remains forgiving for local, non-outbound
+        callers — a broken audit file must not take down a worker answer.
+        """
         if not self._path:
-            return
+            return False
         try:
             os.makedirs(os.path.dirname(self._path), exist_ok=True)
             # Owner-only, append-only. Append-only means this cannot use the
@@ -157,8 +173,11 @@ class AuditLogger:
                 )
                 f.write(line + "\n")
             self._rotate_if_needed()
-        except Exception:
-            pass  # audit logging must never break the request path
+            return True
+        except Exception as err:  # noqa: BLE001 — strict mode must catch every write failure
+            if strict:
+                raise AuditWriteError(f"audit log write failed at {self._path}: {err}") from err
+            return False  # audit logging must never break a local request path
 
     def _rotate_if_needed(self) -> None:
         """Archive the active file once it passes `rotate_bytes`.
@@ -178,4 +197,11 @@ class AuditLogger:
             pass  # rotation is housekeeping; never break the request path for it
 
 
-__all__ = ["AUDIT_ROTATE_BYTES", "AuditLogger", "audit_salt", "fingerprint", "mask_hits"]
+__all__ = [
+    "AUDIT_ROTATE_BYTES",
+    "AuditLogger",
+    "AuditWriteError",
+    "audit_salt",
+    "fingerprint",
+    "mask_hits",
+]

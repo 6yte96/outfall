@@ -20,6 +20,7 @@ Commands:
   chat [message]      Interactive chat with the router (or a one-shot message)
   status              Worker, providers, privacy, quotas and cost summary
   audit [--limit N]   Tail the privacy audit log (--outcome, --q, --limit)
+  crossings           Read the crossing ledger (--limit, --task, --payload, --json)
   config [--json]     Show the merged config (secrets redacted) and validate
   usage [--path P]    Usage analytics from the request log (per-provider + trend)
   serve [--port N]    Run the OpenAI/Anthropic gateway + dashboard
@@ -89,6 +90,10 @@ async def _run(cmd: str, args: list[str], config: str | None) -> None:
         from . import audit
 
         await audit.main(args, config)
+    elif cmd == "crossings":
+        from . import crossings
+
+        await crossings.main(args, config)
     elif cmd == "config":
         from outfall.cli import config as config_cmd
 
