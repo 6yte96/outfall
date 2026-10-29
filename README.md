@@ -65,9 +65,11 @@ user request
   genuinely needs frontier capability. One turn, two moves.
 
 > **Note:** the brief has to be self-sufficient. If a task depends on actual content — a
-> document to summarise, a diff to review — the worker must include it, because only the brief
-> crosses. An untrained worker tends to reference what you gave it instead of quoting it; that
-> gap is what the fine-tune closes. Detail in [`docs/WORKER-MODES.md` §5](docs/WORKER-MODES.md).
+> document to summarise, a diff to review — the router attaches a thin slice of that material
+> under the brief when it can (capped at a quarter of the task and 4,000 characters). A
+> `DELEGATE` line is one line, so a worker cannot paste a document into it; a brief that points
+> at material with nothing attachable gets one corrective worker turn. Detail in
+> [`docs/WORKER-MODES.md` §5](docs/WORKER-MODES.md).
 - Anything it hands off is redacted first — detection is deterministic regex + Luhn,
   so untrusted content can't talk its way past the gate.
 - Think "outbound Cloudflare for AI requests": one control point in front of all remote AI
@@ -87,7 +89,7 @@ user request
 | Router | `core/router.py` | Single worker turn → privacy gate → delegate phase. Observable via events, costed per tier. |
 | Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus the local worker — a llama.cpp server spoken to as a bare completion engine, or a hosted model used as a Guide-mode worker. |
 | Gateway | `gateway/` | FastAPI app exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the bundled vanilla SPA (no build step). |
-| Contract | `contracts/types.py` | `Delegation` / `DelegationResult` — designed so the remote can later run its own agent loop with tools. |
+| Contract | `contracts/types.py` | `Delegation` / `DelegationResult` — a bounded task contract: the remote returns a result, it does not run a tool loop. |
 
 ## Install
 
@@ -421,16 +423,20 @@ Backing API: `GET /api/status`, `GET /api/audit`, `GET/POST /api/config`, `GET /
 ## Scope discipline
 
 This package is deliberately **not** a coding agent toolkit:
-- **no tool surface at all** — no executors, no allow-list, no text protocol. Model text is
-  inert here. The agent loop and tool calls belong to the harness that drives this router,
-  and building them here is what broke it before
+- **no tool executor** — no registry, no allow-list, no text protocol. Model text is
+  inert here. The agent loop belongs to the harness that drives this router; the router
+  only relays the harness's tool definitions and tool calls to and from the **local**
+  worker, and building an executor here is what broke it before
+- **tool turns stay local** — a request carrying `tools` or tool history is the harness's
+  whole conversation, not a worker-authored handover, so it never takes the remote path.
+  An explicit remote target on a tool turn is rejected with a 400
 - the CLI is subcommands and plain text; the dashboard is one self-contained page — no TUI
   framework, no per-user frontend build (the SPA is bundled once at release time)
 - the model lifecycle is ours, because the runtime is: `outfall init` and the
   dashboard acquire, verify and serve the GGUF, since a sidecar that templates the
   tools block cannot host the worker at all (`docs/WORKER-CONTRACT.md` §3)
-- the remote stays a specialist, not an agent: `Delegation.allowedTools` is reserved for a
-  future tool-permitted remote, but nothing sends your data there unfiltered
+- the remote stays a specialist, not an agent: it receives a thin worker-authored
+  handover for a prose task, and there is no remote tool path to widen
 
 Future additions should extend the delegation contract, not creep back into agent territory.
 
@@ -453,11 +459,12 @@ It also publishes a machine-readable capability contract:
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/v1/capabilities
 ```
 
-which states exactly which request fields are honoured. Anything it cannot
-honour — `tools`, `stop`, `seed`, `response_format` — is **rejected with a 400
-naming the field**, never silently dropped. That is deliberate: a harness that
-quietly gets different behaviour than it asked for is the failure mode that cost
-this project its context-window bug.
+which states exactly which request fields are honoured. `tools` and `tool_choice`
+are honoured on the local route; anything it cannot honour — `stop`, `seed`,
+`response_format`, `n`, the penalty fields — is **rejected with a 400 naming the
+field**, never silently dropped. That is deliberate: a harness that quietly gets
+different behaviour than it asked for is the failure mode that cost this project
+its context-window bug.
 
 The split: **your harness owns the tool loop and sessions. The router keeps the
 worker, the escalate-or-answer decision, the privacy gate, quotas, and the

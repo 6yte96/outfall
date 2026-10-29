@@ -73,7 +73,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 803 passed
+uv run pytest              # 816 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -89,9 +89,9 @@ POST /v1/chat/completions (or /v1/messages)
   → gateway/openai.py or anthropic.py   (parse, auth, SSE stream)
   → gateway/resolve.py                   (model field → target: router|worker|provider)
   → core/router.py  → chat_messages()
-       request carries tools / tool history  → agentic relay (harness owns the loop)
-         → remote if configured (privacy gate over the whole conversation)
-           else local worker — both with tools passed through
+       request carries tools / tool history  → local relay (harness owns the loop)
+         → worker only — the harness conversation is the private task,
+           so a tool turn never takes the remote path
          → tool_calls relayed back verbatim; nothing executed
        worker answers directly                    → streamed back to the client
        worker emits DELEGATE <reason>
@@ -103,8 +103,9 @@ POST /v1/chat/completions (or /v1/messages)
 
 The worker takes a **single turn**. Tool invocation and the agent loop belong to
 the external harness driving this router — the router never executes a tool call
-it found in model text, and in an agentic relay turn it only moves tool calls
-between the harness and the model.
+it found in model text, and in a tool turn it only moves tool calls between the
+harness and the **local** worker. A tool turn never calls a remote: the harness
+conversation is the private task, and there is no worker-authored handover to send.
 
 Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask_sent`,
 `delegation_sent`, `privacy_sanitized`, `fallback`, `brief_incomplete`, `error`, … These feed
@@ -186,13 +187,13 @@ external harness's job now. Model text is inert here — see
 `test_tool_lines_in_worker_text_are_inert`.
 
 What the router **does** do is **relay** tools for a harness-owned loop: a
-request carrying `tools` (or tool history) is an agentic turn. The definitions go
-to the model verbatim, `tool_calls` come back verbatim (`finish_reason:
+request carrying `tools` (or tool history) is a tool turn. The definitions go to
+the **local worker** verbatim, `tool_calls` come back verbatim (`finish_reason:
 "tool_calls"`), the harness's system prompt and `tool`/`assistant.tool_calls`
-history are preserved, and nothing is executed server-side. The privacy gate
-covers the whole conversation in that mode — tool-call arguments included — and
-rehydrates placeholders in the arguments before the harness runs them
-(`contracts/tool_calls.py` is the one place that knows the shape).
+history are preserved, and nothing is executed server-side. The turn never takes
+the remote path, so the privacy gate does not run on it — nothing crosses.
+Remote tool relay was retired; an explicit remote tools target returns 400.
+`contracts/tool_calls.py` is the one place that knows the call shape.
 
 A legacy `tools` block in an existing config file is **accepted and ignored**, so
 upgrading does not break a working install.
@@ -307,6 +308,9 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   covers delegation authorship: `state.delegate_brief` is what crosses the boundary,
   and the tests that pin it. Read before changing the delegation path in
   `core/router.py` — that code was wrong once and every test passed anyway.
+- `docs/DEMO-2026-10-28.md` — **the permission boundary, measured.** Real delegated,
+  worker-only and private runs: what crossed, what stayed, the ledger records, and the
+  cost/latency caveats. Read this before quoting a savings number.
 - `docs/ASK-SPEC.md` — ask/envelope protocol details (Mode 1).
 - `docs/MODEL-RUNNERS.md` — dashboard runner layer (llama.cpp, unsloth, codespace).
 - `docs/PYTHON-MIGRATION.md` — migration status; **M12** (agent-to-agent layer, message bus,

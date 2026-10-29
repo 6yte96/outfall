@@ -118,8 +118,10 @@ Properties:
   it. The worker keeps ownership of the machine throughout.
 - **The floor still runs** on the brief — a guarantee, not the mechanism.
 
-Shipped in part: the worker prompt, the delegation chain, target matching, quotas,
-provider failover, cost accounting, the floor. **Not** working: see §5.
+Shipped: the worker prompt, the delegation chain, target matching, quotas,
+provider failover, cost accounting, the floor, and the permission ceiling that
+bounds the handover (`core/handover.py`, 2026-10-28). The authorship defect in
+§5 is fixed and pinned by regression tests.
 
 ---
 
@@ -158,7 +160,7 @@ Better hardware buys a better brief, not a safer one.
 | **Worker authors the payload** | 2 | **shipped — §5** |
 | Worker auto-asks when stuck | 1 | not started (needs a turn boundary) |
 | Subagent process per delegation | 2 | not started (M12) |
-| Light fine-tune of the worker | both | spec + dataset + Colab notebook written; **no training run** |
+| Light fine-tune of the worker | both | spec + dataset + Kaggle runs; **no scored adapter yet** |
 
 M12 (agent-to-agent layer, typed message bus, MCP) is where the subagent work
 lands. See `docs/PYTHON-MIGRATION.md`.
@@ -369,7 +371,7 @@ the escalation quietly never happens.
 
 ---
 
-## 7. Where the harness sits — the agentic relay
+## 7. Where the harness sits — the local tool relay
 
 Modes 1 and 2 describe what the *router* decides. A coding harness (DeepSeek
 Harness, or anything else that speaks OpenAI) is a third party with its own
@@ -409,8 +411,9 @@ and a harness's default tool surface is large — dsh's stock profile mounts 25
 tools, whose schemas alone are ~26 KB. Asking a 4096-token worker to hold that
 gets the prompt truncated by the runtime and an answer written from a
 half-rendered tool set. The router refuses that turn with the numbers instead
-(`HARNESS-INTEGRATION.md` §8), and the fix is one of three: a narrower tool set, a
-larger `local.nCtx`, or a remote.
+(`HARNESS-INTEGRATION.md` §8), and the fix is one of two: a narrower tool set or a
+larger `local.nCtx`. A remote is not an option for a tool turn — the turn never
+leaves the machine.
 
 ---
 

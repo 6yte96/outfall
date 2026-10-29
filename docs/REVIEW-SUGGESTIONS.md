@@ -47,6 +47,16 @@ are clean. Each behavioural change has a Python test that pins it.
 | **11** Anthropic drops unsupported blocks | **done** | `/v1/messages` returns 400 naming `tool_use`, `tool_result`, `document`, `thinking` or `image`, and points at `/v1/chat/completions` for tool relay. |
 | **12** `?token=` docs | **done** | `AGENTS.md` now says `?token=` is dashboard-page-only; API clients use a header, and no server-side query token was added. |
 
+> **Superseded on 2026-10-28 — items 2 and 5.** Remote tool relay was retired. A
+> tool turn now runs only on the local worker, so tool definitions never cross and
+> there are no remote-authored tool arguments to rehydrate. The sanitizer still
+> knows how to walk tool definitions, and `privacy.rehydrateToolArgs` is still
+> accepted for config compatibility, but neither sits on a live outbound path. The
+> findings below are kept as history. The current boundary is
+> `core/handover.py` + `privacy/crossing.py`; see
+> [`WORKER-MODES.md` §5](WORKER-MODES.md) and
+> [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md).
+
 ---
 
 ## Tier 1 — must fix

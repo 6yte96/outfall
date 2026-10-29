@@ -374,7 +374,7 @@ class ChatMessagesOptions:
     temperature: float | None = None
     max_tokens: int | None = None
     # Tool definitions from the calling harness. Their presence turns the
-    # request into an agentic relay turn — see `_is_agentic`.
+    # request into a local tool-relay turn — see `_is_agentic`.
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
     # The whole task is private: no part of it may cross. Agentic turns already
@@ -1263,8 +1263,8 @@ class Outfall:
                 f"Worker context is {context_max} tokens; this turn needs about "
                 f"{needed}{tool_note} of prompt and leaves no room to answer. "
                 "Nothing was sent — the runtime would truncate the prompt and the "
-                "model would answer from a damaged context. Narrow the tool set, "
-                "raise local.nCtx, or route this turn to a remote."
+                "model would answer from a damaged context. Narrow the tool set or "
+                "raise local.nCtx; a tool turn always runs on the local worker."
             )
             track(
                 create_event(

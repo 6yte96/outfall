@@ -1,10 +1,11 @@
 # Outfall — where we are
 
-**2026-10-28.** This page is the current state of the product: what it is, what is
+**2026-10-29.** This page is the current state of the product: what it is, what is
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
 - **how to carry the work forward, in order → [`NEXT-SESSION.md`](NEXT-SESSION.md)**
+- **the permission boundary on real runs, with numbers → [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md)**
 - where it is going, and the two decisions that shape it → [`ROADMAP.md`](ROADMAP.md)
 - how we got here, decision by decision → [`HANDOFF.md`](HANDOFF.md)
 - the product picture and the invariant → [`WORKER-MODES.md`](WORKER-MODES.md)
@@ -105,13 +106,14 @@ Everything below was run, not argued.
 | Area | State | Pinned by |
 |---|---|---|
 | Test suite | **816 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
-| Lint / types | `ruff` clean, `mypy --strict` clean, 71 source files | `uv run ruff check src tests`, `uv run mypy src` |
+| Lint / types | `ruff` clean, `mypy --strict` clean, 74 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Delegation payload | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused, and a brief that points at material it could not carry is repaired before it is sent — attached as a thin slice, or one corrective worker turn | `handover_test.py`, `brief_test.py` (46), WORKER-MODES §5 |
 | Crossing record | a prepared line with the exact sanitized payload is written before every provider call; an unwritable ledger blocks the crossing, and `/api/crossings` / `outfall crossings` read it back | `handover_test.py`, `crossing_test.py` |
 | Private tasks | header or body marker (or `privacy.defaultPrivate`) means no sanitizer, no teacher, no provider — even when the worker fails | `handover_test.py`, `harness_surface_test.py` |
+| Permission boundary, real runs | a delegated run kept **90.56 %** of a 4,574-char task local (432 chars crossed); worker-only and private runs crossed nothing and added no ledger record | [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md) |
 | Privacy gate | generalise → redact → rescan → block on every outbound delegation; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Accelerator gate | an accelerated build must show the device it was chosen for (`--list-devices`) or it is refused; the CUDA runtime is installed beside the backend, and a cached CUDA tree is re-proved | `llama_acquire_test.py`, HANDOFF §7n |
-| Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → a worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed | `harness_surface_test.py`, HANDOFF §7h |
+| Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → the local worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed locally | `harness_surface_test.py`, HANDOFF §7h |
 | Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; tool turns stay local and never call a remote | `harness_surface_test.py` |
 | Worker protocol | rendered prompt bytes and parsed reply pinned exactly | `worker_protocol_test.py` |
 | Codespace runner | live: boot, idempotent bootstrap, model download, `/props` read-back, restart on model mismatch, tunnel | `codespace_test.py`, HANDOFF §7j |
@@ -285,11 +287,14 @@ declares — so the next surprise of this kind is one line in the probe, not one
   now run in `python/`, and `.github/workflows/release.yml` builds, verifies and
   publishes the wheel on a `v*` tag — including a check that the tag and
   `pyproject.toml` agree, since PyPI does not allow a version to be replaced.
-- The tree is clean and synced with `origin/master`. The Kaggle snapshot is `git ls-files`,
-  so commit the module you intend to train before starting a run.
+- The work is on **`architecture`**, **21 commits ahead of `master` / `origin/master` and
+  not yet pushed**. It stacks on `one-runner-llamacpp` (PR #1, still open, 17 commits).
+  The tree is clean. The Kaggle snapshot is `git ls-files`, so commit the module you
+  intend to train before starting a run.
 - `kaggle/` is the user's. The only edits there are the approved `cell_03_export.py`
   change and the publish scripts.
-- Docs: this page is the state · [`HANDOFF.md`](HANDOFF.md) is the history ·
+- Docs: this page is the state · [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md) is the
+  permission-boundary evidence · [`HANDOFF.md`](HANDOFF.md) is the history ·
   [`WORKER-MODES.md`](WORKER-MODES.md) is the product picture ·
   [`HARNESS-INTEGRATION.md`](HARNESS-INTEGRATION.md) is the harness contract ·
   [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) is the wire format ·
@@ -302,6 +307,9 @@ declares — so the next surprise of this kind is one line in the probe, not one
 ## 6. Known gaps
 
 - **No tuned adapter yet.** The worker today is stock phi4-mini at 37.5 %.
+- **The permission boundary has one real delegated run behind it, not a distribution.**
+  The 2026-10-28 demo is one task on a free model; the 90.56 % kept fraction is a
+  character ratio, not a general savings claim ([`DEMO-2026-10-28.md`](DEMO-2026-10-28.md)).
 - The tuned release is not hosted; the 16 GB codespace is shut down, and `up()` boots
   it.
 - **The accelerator gate has not yet been seen to pass on a GPU box.** It was

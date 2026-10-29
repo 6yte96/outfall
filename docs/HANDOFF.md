@@ -1,11 +1,15 @@
 # Development Handoff — outfall
 
-History through **2026-10-20**, written for an agent (or human) picking this up cold.
+History through **2026-10-29**, written for an agent (or human) picking this up cold.
 **For the current state read [`STATUS.md`](STATUS.md) first**; this document is the
 build log underneath it — what was tried, what failed, and why each decision was made.
 `AGENTS.md` is the module map.
 
 Everything below was verified by running it. Commands and outputs are real.
+
+> The **TL;DR below is the 2026-10-20 snapshot** (521 tests, 68 source files). It is
+> kept as history; current numbers are in [`STATUS.md`](STATUS.md). §7o is the
+> 2026-10-28 permission-boundary work and its real runs.
 
 > **The product picture is `docs/WORKER-MODES.md`** — the two modes, the invariant
 > that makes them work, and the Mode 2 authorship bug that was fixed on 2026-10-10
@@ -1682,3 +1686,84 @@ its displayed output still matches what the gate produces, and searches upward t
 project (override with `OUTFALL_REPO`). That script is what stopped the site from quietly shipping
 invented output — it caught a real international-phone leak and a `+[REDACTED:phone]` artifact, and
 later caught an install command still asserting the old package name.
+
+---
+
+## 7o. The permission boundary — authorship was not enough (2026-10-28)
+
+§5 fixed *who* writes the outbound text. It did not bound *how much* of the private
+task that text may be, and it did not cover the harness path at all. Two holes
+remained:
+
+1. **The worker could echo the whole task.** A `DELEGATE` line that restated the
+   user's request satisfied "the worker wrote it" while handing the specialist
+   everything. The gate would redact recognised patterns and still forward the
+   prose.
+2. **A tool turn sent the whole conversation.** `_relay_remote` passed the harness's
+   system prompt, full history and tool results to a remote. That is the raw private
+   task, not a worker-authored handover — the exact thing the product says never
+   leaves.
+
+The fix is a deterministic ceiling, not a better prompt:
+
+- **`core/handover.py`** refuses empty, whole-task (exact copy, containment, or a
+  light reword that keeps ≥ 90 % of the words at ≥ 80 % of the length) and
+  over-4,000-char handovers. Attachments are capped at a quarter of the private
+  context and 4,000 chars total; below 200 chars they are noise and are not
+  attached. One bounded corrective turn, then the task stays.
+- **`privacy/crossing.py`** writes an owner-only, append-only `prepared` record with
+  the exact sanitized payload *before* the provider call, then a `result` record.
+  An unwritable ledger blocks the crossing. This is what lets the record alone
+  answer "what left, exactly, and why?" — the audit log deliberately keeps
+  fingerprints, not values.
+- **Private tasks** (`x-outfall-private: true`, `{"outfall": {"private": true}}`,
+  or `privacy.defaultPrivate`) never call the sanitizer, the teacher or a provider,
+  even when the worker fails. A refused crossing returns a normal completion plus a
+  `crossing_skipped`/`fallback` event, not a 500.
+- **Remote tool relay was retired.** A tools request is the harness's conversation;
+  there is no thin handover to send, so it runs on the local worker. An explicit
+  remote tools target is a 400. Local tool calls still reach the harness
+  byte-for-byte.
+
+### The real runs
+
+One delegated run on a 4-core CPU box, phi4-mini Q4_K_M via llama.cpp `b11724`, a
+free OpenRouter model, and a 4,574-character synthetic incident dossier:
+
+| measure | value |
+|---|---|
+| worker's handover | 432 chars |
+| kept fraction | **0.905553 — 90.56 % stayed local** |
+| tokens, thin vs full send | 256 vs 1,292 (**80.2 % fewer**) |
+| cost, thin vs full send | $0.001664 vs $0.0017676 (stand-in pricing) |
+| remote latency / total wall | 85,147 ms / 120.73 s |
+| privacy gate | `pass`, 0 hits |
+| crossing ledger | prepared + result, both `ok: true` |
+
+A worker-only run (`providers: []`) and the same worker inside `bwrap
+--unshare-net` both answered `391` with `crossed: false` and **never created the
+ledger file**. A private run of the same 4,574-char task, with OpenRouter
+configured, left the ledger at 2 records before and 2 after. The full method,
+caveats and exact numbers are in [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md).
+
+### What it cost and taught
+
+- **The suite was not hermetic enough.** Running `outfall init` for the demo wrote a
+  cached runtime; the next suite run read it. `tests/conftest.py` now points
+  `OUTFALL_RUNTIME_DIR` and `OUTFALL_MODELS_DIR` at `tmp_path` for every test.
+- **The cost comparison is honest only with caveats.** The free model has no paid
+  credits, so the dollars are configured arithmetic. The 4,092-token answer
+  dominates both columns; the input not sent is the 1,036-token difference. Do not
+  quote the 5.9 % cost delta as the product's value — quote the kept fraction and
+  the exact payload in the ledger.
+- **"Worker-authored" is not a permission model.** A worker can author a leak. The
+  ceiling has to be deterministic and it has to sit under the prompt, the same way
+  `privacy/generalise.py` sits under the worker's request to generalise.
+- **A tool turn has no author to trust.** The harness wrote the conversation, not
+  the worker. There is no thin handover to send, so the only safe route is local.
+  Retiring the remote relay removed a whole class of "the gate covers it" claims
+  that were never true.
+
+The suite is **816 passing**; `ruff` and `mypy --strict` are clean. The three
+commits are `251eab8` (boundary), `5dfb8c1` (docs/capabilities) and `f5810fd`
+(test isolation), on `architecture` above `one-runner-llamacpp`.

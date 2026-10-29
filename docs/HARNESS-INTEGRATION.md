@@ -4,8 +4,8 @@ outfall has **no agent loop and no tool executor**. It is a router: a local
 worker answers what it can, and anything genuinely hard is delegated to a
 frontier model through a deterministic privacy gate. The agent loop — tool
 calling, retries, sessions — belongs to a harness you choose. The router will
-**relay** a harness's tool definitions and tool calls to and from a model; it
-never acts on one.
+**relay** a harness's tool definitions and tool calls to and from the **local
+worker**; it never acts on one, and a tool turn never calls a remote.
 
 This document is the contract such a harness codes against. It is
 **harness-agnostic**: nothing here mentions any specific product.
@@ -190,7 +190,7 @@ with no remote tool relay there are no remote-authored arguments to restore.
 | `router` | Local worker first; escalate when it cannot answer. **Default.** With tools present, runs the local worker only — a tool turn carries the harness conversation, not a worker-authored handover, so there is nothing to send. |
 | `local` | Force the worker. No delegation, so nothing leaves the machine. |
 | `<worker model id>` | Same as `local`, matched against the loaded model. |
-| `<provider>` or `<provider/model>` | Force one remote. **Still privacy-gated.** |
+| `<provider>` or `<provider/model>` | Force one remote for a **prose** turn. Still privacy-gated. On a tools turn it is a 400: remote tool relay is retired. |
 
 `GET /v1/models` lists every routable id. Each id it advertises round-trips
 through the router — a catalog entry you cannot call is worse than none.
@@ -290,8 +290,9 @@ runtime like it) drops whatever does not fit, so the prompt arrives with its too
 definitions half-rendered and the model answers from a damaged context. The
 router refuses that turn instead: `400`, `error.message` naming both the context
 and the estimate, and `outfall.contextTokens` / `neededTokens` in the event log.
-Nothing was sent, so there is nothing to retry — narrow the tool set, raise
-`local.nCtx`, or route the turn to a remote.
+Nothing was sent, so there is nothing to retry — narrow the tool set or raise
+`local.nCtx`. A remote is not an option for a tool turn: the harness conversation
+is the private task, and the turn never leaves the machine.
 
 An output request larger than the room left is *capped* rather than refused
 (a worker's context can be much smaller than a harness's `max_completion_tokens`

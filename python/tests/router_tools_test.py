@@ -1,4 +1,4 @@
-"""Router privacy gate, and the guarantee that the router has no tool surface.
+"""Router privacy gate, and the guarantee that the router has no tool executor.
 
 Port of `test/router-tools.test.ts`. The tool-loop tests that used to live here
 are gone: the router no longer parses tool calls out of model text, and there is
