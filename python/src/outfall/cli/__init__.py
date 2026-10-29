@@ -23,6 +23,7 @@ Commands:
   crossings           Read the crossing ledger (--limit, --task, --payload, --json)
   config [--json]     Show the merged config (secrets redacted) and validate
   usage [--path P]    Usage analytics from the request log (per-provider + trend)
+  connect pi          Add the router to pi's models.json (url, key, compat)
   serve [--port N]    Run the OpenAI/Anthropic gateway + dashboard
   kill [--force]      Stop running serve instances (SIGTERM, then SIGKILL)
   validate            Print config validation issues (exit code 1 when found)
@@ -106,6 +107,10 @@ async def _run(cmd: str, args: list[str], config: str | None) -> None:
         from . import serve
 
         await serve.main(args, config)
+    elif cmd == "connect":
+        from . import connect
+
+        await connect.main(args, config)
     elif cmd == "train":
         from . import train as train_cmd
 
@@ -143,9 +148,16 @@ def main(argv: list[str] | None = None) -> None:
     cmd_args = rest[1:]
 
     # `chat` and `train` carry their own usage text, so their `--help` is passed
-    # through rather than replaced by the global one. Everything else is a thin
-    # wrapper over the gateway and has nothing to add.
+    # through rather than replaced by the global one. `connect` has its own usage
+    # text too, but it takes a positional harness, so the flag is answered here.
     if has_help and cmd not in ("chat", "train"):
+        if cmd == "connect":
+            from .connect import USAGE as CONNECT_USAGE
+
+            print(CONNECT_USAGE)
+            return
+        print(HELP)
+        return
         print(HELP)
         return
     try:

@@ -23,6 +23,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     host = "127.0.0.1"
     auth_token: str | None = None
     read_only = False
+    connect_pi = False
     llm_keys: list[str] = []
     i = 0
     while i < len(args):
@@ -57,6 +58,9 @@ async def main(args: list[str], config_path: str | None = None) -> None:
             i += 1
         elif a == "--read-only":
             read_only = True
+            i += 1
+        elif a == "--connect-pi":
+            connect_pi = True
             i += 1
         elif a == "--config" and i + 1 < len(args):
             config_path = args[i + 1]
@@ -109,6 +113,32 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         print("[outfall] api key:   (from --api-key) — paste it in the dashboard, do not put it in the URL")
     if api_keys:
         print("[outfall] llm key:   (from --llm-key) — scoped to /v1/* (chat + models) only")
+    if connect_pi:
+        from .connect import (
+            PiConfigError,
+            merge_models,
+            pi_models_path,
+            provider_block,
+            read_models,
+            write_models,
+        )
+
+        # A wildcard bind is reachable at 127.0.0.1 from this machine, which is
+        # where pi runs; advertising 0.0.0.0 would be a URL no client can dial.
+        bind = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+        n_ctx = router.config.local.n_ctx
+        try:
+            block = provider_block(
+                base_url=f"http://{bind}:{actual}/v1",
+                api_key=auth_token,
+                context_window=n_ctx,
+                max_tokens=max(256, min(2048, n_ctx // 4)),
+            )
+            path = pi_models_path()
+            write_models(path, merge_models(read_models(path), block))
+            print(f"[outfall] pi:        {path} (provider outfall → {block['baseUrl']})")
+        except PiConfigError as err:
+            print(f"[outfall] pi config not written: {err}", file=sys.stderr)
     worker = router.local.model_id if router.local else "none — configure at /dashboard → CONFIG → LOCAL WORKER"
     remotes = ", ".join(router.remotes.list()) or "none"
     print(f"[outfall] workers:   {worker} | remotes: {remotes}")

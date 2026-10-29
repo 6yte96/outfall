@@ -382,6 +382,7 @@ outfall audit --limit 20 --outcome blocked    # tail the privacy audit log
 outfall config --json                         # merged config, secrets redacted, validated
 outfall usage                                 # usage analytics: per-provider spend + 14-day trend
 outfall serve --port 8787 --api-key sk-local  # gateway + dashboard
+outfall connect pi --url http://127.0.0.1:8787 # add the router to pi's models.json
 outfall kill                                 # stop serve instances (TERM → KILL) from anywhere
 ```
 

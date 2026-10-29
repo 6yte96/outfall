@@ -1,0 +1,171 @@
+"""`outfall connect pi` — the provider block pi needs, merged into its file.
+
+pi is a harness, not a dependency: these tests pin the block's shape (the
+compat switches that keep pi's request inside the router's honoured surface)
+and the merge/write behaviour (other providers survive, the file stays
+owner-only, a broken file is never clobbered).
+"""
+
+from __future__ import annotations
+
+import json
+import stat
+
+import pytest
+
+from outfall.cli import connect
+
+
+def _mode(path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_base_url_gets_v1_once() -> None:
+    assert connect.normalise_base_url("http://127.0.0.1:8890") == "http://127.0.0.1:8890/v1"
+    assert connect.normalise_base_url("http://127.0.0.1:8890/") == "http://127.0.0.1:8890/v1"
+    assert connect.normalise_base_url("http://127.0.0.1:8890/v1") == "http://127.0.0.1:8890/v1"
+    assert connect.normalise_base_url("http://127.0.0.1:8890/v1/") == "http://127.0.0.1:8890/v1"
+
+
+def test_the_provider_block_turns_off_the_fields_the_router_rejects() -> None:
+    block = connect.provider_block(
+        base_url="http://127.0.0.1:8890",
+        api_key="k",
+        context_window=4096,
+        max_tokens=1024,
+    )
+    assert block["api"] == "openai-completions"
+    assert block["baseUrl"] == "http://127.0.0.1:8890/v1"
+    assert block["authHeader"] is True
+    # Each of these is a 400 at the router when pi sends it (HARNESS §3).
+    assert block["compat"] == {
+        "supportsStore": False,
+        "supportsDeveloperRole": False,
+        "supportsReasoningEffort": False,
+        "supportsUsageInStreaming": False,
+        "maxTokensField": "max_tokens",
+        "supportsFinishReason": True,
+    }
+    model = block["models"][0]
+    assert model["id"] == "router"
+    assert model["contextWindow"] == 4096
+    assert model["maxTokens"] == 1024
+    assert model["input"] == ["text"]
+
+
+def test_the_key_can_be_an_environment_reference() -> None:
+    block = connect.provider_block(
+        base_url="http://h:1",
+        api_key_env="OUTFALL_API_KEY",
+        context_window=4096,
+        max_tokens=1024,
+    )
+    assert block["apiKey"] == "$OUTFALL_API_KEY"
+
+
+def test_a_block_needs_a_key_and_a_model() -> None:
+    with pytest.raises(connect.PiConfigError):
+        connect.provider_block(base_url="http://h:1", context_window=4096, max_tokens=1024)
+    with pytest.raises(connect.PiConfigError):
+        connect.provider_block(
+            base_url="http://h:1", api_key="k", models=(), context_window=4096, max_tokens=1024
+        )
+
+
+def test_merging_keeps_every_other_provider_and_top_level_key() -> None:
+    existing = {
+        "$schema": "https://pi.dev/schemas/models.schema.json",
+        "settings": {"theme": "dark"},
+        "providers": {
+            "openai": {"baseUrl": "https://api.openai.com/v1"},
+            "outfall": {"baseUrl": "http://stale/v1", "models": []},
+        },
+    }
+    block = connect.provider_block(
+        base_url="http://127.0.0.1:8890", api_key="k", context_window=4096, max_tokens=1024
+    )
+    merged = connect.merge_models(existing, block)
+    assert merged["settings"] == {"theme": "dark"}
+    assert merged["providers"]["openai"] == {"baseUrl": "https://api.openai.com/v1"}
+    assert merged["providers"]["outfall"]["baseUrl"] == "http://127.0.0.1:8890/v1"
+    # The input document is not mutated.
+    assert existing["providers"]["outfall"]["baseUrl"] == "http://stale/v1"
+
+
+def test_a_providers_value_that_is_not_an_object_is_refused() -> None:
+    with pytest.raises(connect.PiConfigError):
+        connect.merge_models({"providers": []}, {"baseUrl": "http://h/v1"})
+
+
+def test_a_broken_file_is_refused_not_overwritten(tmp_path) -> None:
+    path = tmp_path / "models.json"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(connect.PiConfigError):
+        connect.read_models(path)
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_write_is_owner_only_and_leaves_a_backup(tmp_path) -> None:
+    path = tmp_path / "models.json"
+    path.write_text('{"providers": {}}', encoding="utf-8")
+    path.chmod(0o644)
+
+    backup = connect.write_models(path, {"providers": {"outfall": {}}})
+
+    assert backup is not None and backup.exists()
+    assert _mode(path) == 0o600
+    assert _mode(backup) == 0o600
+    assert json.loads(path.read_text(encoding="utf-8"))["providers"] == {"outfall": {}}
+    assert json.loads(backup.read_text(encoding="utf-8")) == {"providers": {}}
+
+
+def test_the_agent_dir_honours_pis_env_override(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv(connect.PI_AGENT_DIR_ENV, str(tmp_path))
+    assert connect.pi_models_path() == tmp_path / "models.json"
+
+
+async def test_connect_pi_writes_a_callable_provider(tmp_path, capsys) -> None:
+    path = tmp_path / "models.json"
+    await connect.main(
+        [
+            "pi",
+            "--url",
+            "http://127.0.0.1:8890",
+            "--api-key",
+            "secret-key",
+            "--model",
+            "router",
+            "--model",
+            "local",
+            "--pi-config",
+            str(path),
+            "--context",
+            "4096",
+        ]
+    )
+    document = json.loads(path.read_text(encoding="utf-8"))
+    provider = document["providers"]["outfall"]
+    assert provider["apiKey"] == "secret-key"
+    assert [m["id"] for m in provider["models"]] == ["router", "local"]
+    assert provider["models"][0]["maxTokens"] == 1024
+    assert _mode(path) == 0o600
+    out = capsys.readouterr().out
+    assert "provider:   outfall" in out
+    assert "next:       pi --provider outfall --model router" in out
+
+
+async def test_connect_pi_print_writes_nothing(tmp_path, capsys) -> None:
+    path = tmp_path / "models.json"
+    await connect.main(
+        ["pi", "--api-key", "k", "--pi-config", str(path), "--print"]
+    )
+    assert not path.exists()
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["providers"]["outfall"]["baseUrl"] == "http://127.0.0.1:8787/v1"
+
+
+async def test_an_unknown_harness_is_a_usage_error(capsys) -> None:
+    with pytest.raises(SystemExit) as err:
+        await connect.main(["claude-code", "--api-key", "k"])
+    assert err.value.code == 2
+    assert "supported: pi" in capsys.readouterr().err

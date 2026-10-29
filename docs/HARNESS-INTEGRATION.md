@@ -417,3 +417,55 @@ tools instead of using them; that gap is the fine-tune's job, and it is measurab
 (`python/tools/rewrite_dataset/`).
 
 If you fork this, that file is the specification.
+
+## 11. Worked example: pi
+
+pi (https://pi.dev) is a terminal coding agent that reads providers from
+`$PI_CODING_AGENT_DIR/models.json` (default `~/.pi/agent/models.json`). Outfall
+is a **provider entry** there — no adapter, no fork:
+
+```bash
+outfall serve --port 8890 --api-key sk-local --connect-pi
+```
+
+`--connect-pi` writes the block with the key and port the gateway just started
+on, so nothing is copied by hand. Against a gateway that is already running:
+
+```bash
+outfall connect pi --url http://127.0.0.1:8890 --api-key sk-local
+# keep the key out of the file instead:
+outfall connect pi --url http://127.0.0.1:8890 --api-key-env OUTFALL_API_KEY
+```
+
+Then:
+
+```bash
+pi --provider outfall --model router
+```
+
+`outfall connect pi` merges into the existing document (every other provider
+survives), backs it up, and writes it owner-only (`0600`). `--print` shows the
+result without writing; `--pi-config PATH` targets another install; `--model
+local` adds the worker-only id.
+
+What the generated block encodes, and why each part matters:
+
+| Field | Why |
+|---|---|
+| `baseUrl` ending in `/v1` | pi appends `/chat/completions` to it; without `/v1` the request 404s. |
+| `authHeader: true` | sends the key as `Authorization: Bearer`, which the gateway accepts (alongside `x-api-key`). |
+| `compat.*` | pi's defaults send `store`, `developer` roles, `reasoning_effort` and `stream_options`. The router **rejects** unknown parameters rather than dropping them (§3), so the block turns each one off at the source. |
+| `contextWindow: local.nCtx` | the honest window; pi compacts against it instead of assuming 128 K. |
+| `maxTokens: nCtx / 4` | leaves room for pi's prompt inside the same window. |
+
+Measured against pi 1.4.0, the request body is exactly `model`, `messages`,
+`stream`, `max_tokens` and `tools` — all honoured. That makes the turn an
+**agentic turn**: it runs on the local worker only, nothing leaves the machine,
+and no delegation happens. A prose turn (`pi --no-tools`) takes the worker-first
+path and can delegate the worker-authored brief like any other client.
+
+The two things that decide whether it works are §10's: pi's stock prompt plus
+its four tools (`read`, `bash`, `edit`, `write`) is ~2.5 K tokens, which a
+4096-token worker can hold; and the worker must emit a **structured** call. An
+untrained worker writes `bash {"command": "echo hello"}` as prose, pi shows it as
+text, and nothing runs — the wire was correct, the model was not.
