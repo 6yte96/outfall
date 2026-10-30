@@ -167,6 +167,15 @@ def _chunk_text(text: str, size: int = 32) -> list[str]:
     return chunks if chunks else [text]
 
 
+def _answer_text(res: DelegationResult) -> str:
+    """What the client would actually see from a remote result.
+
+    `details` is the full answer and `summary` the short one; the router sends
+    `details or summary`. A remote that produced neither produced nothing.
+    """
+    return res.details or res.summary
+
+
 def _estimate_prompt_tokens(
     messages: list[ChatMessage], tools: list[dict[str, Any]] | None
 ) -> int:
@@ -1709,6 +1718,19 @@ class Outfall:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             if tap is not None:
                 tap.flush()
+
+            # A reasoning model can spend the entire output budget on reasoning
+            # and return no content at all. `success` here only means the HTTP
+            # call worked, so an empty answer would otherwise be recorded as a
+            # win and handed to the client as an empty turn. It is a failed
+            # attempt: the chain moves on, and the crossing record says why.
+            if res.success and not _answer_text(res).strip():
+                res = res.model_copy(
+                    update={
+                        "success": False,
+                        "error": "empty answer: the remote returned no content",
+                    }
+                )
 
             result_record = await self._record_result(
                 record,

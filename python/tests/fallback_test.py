@@ -73,6 +73,37 @@ class FlakyRemote(IRemoteProvider):
         )
 
 
+class EmptyRemote(IRemoteProvider):
+    """Answers 200 with tokens spent and nothing to show for them.
+
+    Reasoning models do this when the output budget runs out mid-thought: the
+    HTTP call succeeds, the content is empty. `success` is true, but there is no
+    answer.
+    """
+
+    type = "openai-compat"
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.calls = 0
+
+    async def call(
+        self,
+        model: str,
+        messages: list[dict],
+        options: ProviderCallOptions | None = None,
+    ) -> ProviderCallResult:
+        self.calls += 1
+        return ProviderCallResult(
+            content="",
+            model=model,
+            tokens_in=100,
+            tokens_out=4096,
+            cost=0.0,
+            latency_ms=1,
+        )
+
+
 def _cfg_path(tmp_path) -> str:
     return str(tmp_path / "config.json")
 
@@ -101,6 +132,59 @@ async def test_fails_over_to_target_fallback_on_error(tmp_path) -> None:
     assert backup.calls == 1
     assert "ok from backup" in res.text
     assert any(e.type == "fallback" for e in res.events)
+    await router.stop()
+
+
+async def test_an_empty_remote_answer_fails_over_instead_of_winning(tmp_path) -> None:
+    """A reasoning model can burn the output budget and return no content.
+
+    The HTTP call succeeded, so without this guard the empty string is recorded
+    as a delegation and the client gets an empty turn — which is exactly what a
+    reasoning model on a hard prompt produced in a live run.
+    """
+    empty = EmptyRemote("reasoner")
+    backup = FlakyRemote("backup", 0)
+    router = await Outfall.init(
+        _cfg_path(tmp_path),
+        RouterDeps(local=_worker("sketch an exactly-once ledger with crash recovery"), remotes=[empty, backup]),
+    )
+    router.config.delegation = {
+        "targets": [
+            {
+                "taskPattern": "design",
+                "provider": "reasoner",
+                "model": "r",
+                "fallback": [{"provider": "backup", "model": "b"}],
+            }
+        ],
+        "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+    }
+
+    res = await router.chat("design a distributed ledger")
+    assert empty.calls == 1
+    assert backup.calls == 1
+    assert "ok from backup" in res.text
+    assert any(e.type == "fallback" for e in res.events)
+    await router.stop()
+
+
+async def test_only_empty_answers_stays_local_and_says_so(tmp_path) -> None:
+    empty = EmptyRemote("reasoner")
+    router = await Outfall.init(
+        _cfg_path(tmp_path),
+        RouterDeps(local=_worker("sketch an exactly-once ledger with crash recovery"), remotes=[empty]),
+    )
+    router.config.delegation = {
+        "targets": [{"taskPattern": "design", "provider": "reasoner", "model": "r"}],
+        "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+    }
+
+    res = await router.chat("design a distributed ledger")
+    assert empty.calls == 1
+    assert "stayed on this" in res.text
+    assert "empty answer" in res.text
+    # A dead end is a fallback, not a 500: the gateway still answers 200.
+    assert not any(e.type == "error" for e in res.events)
     await router.stop()
 
 
