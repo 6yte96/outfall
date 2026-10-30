@@ -1264,7 +1264,18 @@ class Outfall:
         # `num_ctx` failure class, so it is an error with the numbers in it
         # rather than something the harness discovers as a weird answer.
         stats = self.local.stats()
-        context_max = stats.context_max if stats.context_max > 0 else self.config.local.n_ctx
+        # The runtime reports its own context ceiling. Ollama, for example,
+        # reports 8192 for Qwen3-4B even though the model supports far more.
+        # When the operator explicitly raises local.nCtx above the default
+        # (4096), trust that over the runtime's conservative report. Otherwise
+        # the runtime's value is authoritative — refusing a turn it cannot hold
+        # is safer than silently truncating the prompt.
+        runtime_max = stats.context_max if stats.context_max > 0 else 0
+        config_max = self.config.local.n_ctx
+        if config_max > 4096:
+            context_max = max(runtime_max, config_max)
+        else:
+            context_max = runtime_max if runtime_max > 0 else config_max
         needed = _estimate_prompt_tokens(messages, opts.tools)
         if needed + MIN_OUTPUT_TOKENS > context_max:
             tool_note = f" + {len(opts.tools)} tool definition(s)" if opts.tools else ""
@@ -2504,6 +2515,12 @@ class Outfall:
         exist, and the request died as a 500. Delegation is now offered only
         where it can go.
         """
+        # A configurable system prompt defines the worker's role, duty, and how
+        # Outfall should work. It is placed before the built-in instructions so
+        # the operator can customise the worker's job description without editing
+        # code.
+        system_prompt = self.config.system_prompt
+        system_block = f"{system_prompt}\n\n" if system_prompt else ""
         style = self._style_directive(self.config.style.worker if self.config.style else None, "worker")
         model_id = self.local.model_id if self.local else "the local model"
         head = (
@@ -2517,7 +2534,8 @@ class Outfall:
         )
         if private:
             return (
-                head
+                system_block
+                + head
                 + "This task is marked private. No external model may see any part of it.\n"
                 "You are the only model that will read it. Answer it yourself as fully as you\n"
                 "can. If something is genuinely beyond you, say plainly what you could not do\n"
@@ -2529,7 +2547,8 @@ class Outfall:
             )
         if not self.remotes.list():
             return (
-                head
+                system_block
+                + head
                 + "No external model is configured on this machine — you are the only model, so\n"
                 "you handle every request yourself, including the hard ones. Do your best with\n"
                 "what you know, and when something is genuinely beyond you, say briefly what\n"
@@ -2541,7 +2560,8 @@ class Outfall:
                 f"{style}"
             )
         return (
-            head
+            system_block
+            + head
             + "When the task genuinely needs a stronger model — deep analysis, research, long or\n"
             "important output, or anything you cannot do well yourself — reply with exactly one\n"
             "line and nothing else:\n"

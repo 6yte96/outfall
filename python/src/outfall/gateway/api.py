@@ -86,6 +86,7 @@ def sanitized_config(router: Any) -> dict[str, Any]:
         "gate": _gate_block(router),
         "teacher": _dump(router.config.teacher),
         "knowledge": _dump(router.config.knowledge),
+        "systemPrompt": router.config.system_prompt,
     }
 
 
@@ -125,6 +126,7 @@ def status_snapshot(router: Any) -> dict[str, Any]:
         # when a throttled one is usable again.
         "providerHealth": router.remotes.health_summary(),
         "ask": router.ask_stats(),
+        "systemPrompt": router.config.system_prompt,
     }
 
 
@@ -481,6 +483,12 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
                 "timeoutSec": df["timeoutSec"],
             }
         patch["delegation"] = d_out
+
+    if "systemPrompt" in b:
+        sp = b["systemPrompt"]
+        if sp is not None and not isinstance(sp, str):
+            return False, "systemPrompt must be a string or null"
+        patch["systemPrompt"] = sp
 
     return True, patch
 

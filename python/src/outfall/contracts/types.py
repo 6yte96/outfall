@@ -361,6 +361,11 @@ class RouterConfig(BaseModel):
     request_log: RequestLogConfig | None = Field(default=None, alias="requestLog")
     teacher: TeacherConfig | None = None
     knowledge: KnowledgeConfig | None = None
+    # Optional system prompt prepended to the worker prompt, defining the
+    # worker's role, duty, and how Outfall should work. When set, it is placed
+    # before the built-in instructions so the operator can customise the
+    # worker's job description without editing code.
+    system_prompt: str | None = Field(default=None, alias="systemPrompt")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 

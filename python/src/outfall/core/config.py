@@ -208,6 +208,14 @@ class ConfigManager:
         self._replace(knowledge=value)
 
     @property
+    def system_prompt(self) -> str | None:
+        return self._cfg.system_prompt
+
+    @system_prompt.setter
+    def system_prompt(self, value: object) -> None:
+        self._replace(systemPrompt=value)
+
+    @property
     def has_remote_providers(self) -> bool:
         return any(p.enabled for p in self._cfg.providers)
 
