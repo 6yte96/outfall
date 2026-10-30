@@ -445,8 +445,8 @@ pi --provider outfall --model router
 
 `outfall connect pi` merges into the existing document (every other provider
 survives), backs it up, and writes it owner-only (`0600`). `--print` shows the
-result without writing; `--pi-config PATH` targets another install; `--model
-local` adds the worker-only id.
+result without writing; `--pi-config PATH` targets another install; the block
+exposes `router` and `local` by default (`--model` narrows or extends it).
 
 What the generated block encodes, and why each part matters:
 
@@ -455,8 +455,8 @@ What the generated block encodes, and why each part matters:
 | `baseUrl` ending in `/v1` | pi appends `/chat/completions` to it; without `/v1` the request 404s. |
 | `authHeader: true` | sends the key as `Authorization: Bearer`, which the gateway accepts (alongside `x-api-key`). |
 | `compat.*` | pi's defaults send `store`, `developer` roles, `reasoning_effort` and `stream_options`. The router **rejects** unknown parameters rather than dropping them (§3), so the block turns each one off at the source. |
-| `contextWindow: local.nCtx` | the honest window; pi compacts against it instead of assuming 128 K. |
-| `maxTokens: nCtx / 4` | leaves room for pi's prompt inside the same window. |
+| `contextWindow: local.nCtx + 4096` | pi clamps `max_tokens` to `contextWindow − prompt − safety`; an exactly-honest window makes pi ask for **1** token on a long task, and the router would carry that cap to the remote. The extra room is pi's budgeting headroom only — the router still refuses a turn that does not fit `local.nCtx`. |
+| `maxTokens: min(4096, max(1024, nCtx))` | the remote answer budget. A small cap truncates a specialist answer mid-sentence; the worker turn is still capped by the router to the room its own context has left. |
 
 Measured against pi 1.4.0, the request body is exactly `model`, `messages`,
 `stream`, `max_tokens` and `tools` — all honoured. That makes the turn an

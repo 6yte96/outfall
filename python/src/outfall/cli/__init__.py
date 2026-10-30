@@ -25,6 +25,7 @@ Commands:
   usage [--path P]    Usage analytics from the request log (per-provider + trend)
   connect pi          Add the router to pi's models.json (url, key, compat)
   serve [--port N]    Run the OpenAI/Anthropic gateway + dashboard
+                      (--launch starts the worker, --connect-pi writes pi's provider)
   kill [--force]      Stop running serve instances (SIGTERM, then SIGKILL)
   validate            Print config validation issues (exit code 1 when found)
   train [stages]      Fine-tune the worker (plan/data/fit/eval/gguf/register)

@@ -24,6 +24,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     auth_token: str | None = None
     read_only = False
     connect_pi = False
+    launch = False
     llm_keys: list[str] = []
     i = 0
     while i < len(args):
@@ -62,6 +63,9 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         elif a == "--connect-pi":
             connect_pi = True
             i += 1
+        elif a == "--launch":
+            launch = True
+            i += 1
         elif a == "--config" and i + 1 < len(args):
             config_path = args[i + 1]
             i += 2
@@ -80,7 +84,10 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     # models, and cannot touch config, provider keys, runners, or quit.
     api_keys = [ApiKey(token=k, scopes=frozenset({SCOPE_LLM})) for k in llm_keys]
 
-    router = await Outfall.init(config_path)
+    # `--launch` starts the worker after the gateway is listening, so a dead
+    # `local.baseUrl` is not a startup warning: the manager picks a free port and
+    # rewrites it in memory (never on disk — an ephemeral port must not persist).
+    router = await Outfall.init(config_path, auto_load_local=not launch)
     gateway = LlmGateway(
         router,
         port=port,
@@ -102,6 +109,25 @@ async def main(args: list[str], config_path: str | None = None) -> None:
             print(f"[outfall] failed to start the gateway: {msg}", file=sys.stderr)
         await router.stop()
         return
+
+    if launch:
+        local = router.config.local
+        print(
+            f"[outfall] launching {local.model_path} on llama.cpp (ctx {local.n_ctx})…",
+            file=sys.stderr,
+        )
+        launched = await gateway.runners.launch(
+            local.model_path,
+            "llama.cpp",
+            n_ctx=local.n_ctx,
+            n_gpu_layers=None if local.n_gpu_layers < 0 else local.n_gpu_layers,
+        )
+        if not launched.get("ok"):
+            print(f"[outfall] worker launch failed: {launched.get('error')}", file=sys.stderr)
+            await gateway.close()
+            await router.stop()
+            return
+        print(f"[outfall] worker launched: {launched.get('endpoint')}", file=sys.stderr)
 
     print(f"[outfall] gateway listening on {gateway.url}")
     print(f"[outfall] openai:    POST {gateway.url}/v1/chat/completions")
@@ -131,8 +157,9 @@ async def main(args: list[str], config_path: str | None = None) -> None:
             block = provider_block(
                 base_url=f"http://{bind}:{actual}/v1",
                 api_key=auth_token,
+                models=("router", "local"),
                 context_window=n_ctx,
-                max_tokens=max(256, min(2048, n_ctx // 4)),
+                max_tokens=min(4096, max(1024, n_ctx)),
             )
             path = pi_models_path()
             write_models(path, merge_models(read_models(path), block))

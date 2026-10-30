@@ -48,9 +48,32 @@ def test_the_provider_block_turns_off_the_fields_the_router_rejects() -> None:
     }
     model = block["models"][0]
     assert model["id"] == "router"
-    assert model["contextWindow"] == 4096
+    # pi clamps max_tokens to contextWindow - prompt - safety, so the window
+    # carries headroom; the router still enforces the worker's real nCtx.
+    assert model["contextWindow"] == 4096 + connect.PI_CONTEXT_HEADROOM
     assert model["maxTokens"] == 1024
     assert model["input"] == ["text"]
+
+
+def test_the_window_leaves_room_for_pis_safety_reserve_and_the_answer() -> None:
+    """pi reserves 4096 for safety, then clamps the output request to the rest.
+
+    A window of exactly `nCtx` made pi ask for **1** output token on a task near
+    the worker's limit, and the router carries that cap to the remote — so the
+    specialist answered in one token. The headroom must therefore cover pi's
+    reserve plus the output budget we advertise, or the clamp eats the answer.
+    """
+    pi_safety = 4096  # CONTEXT_SAFETY_TOKENS in pi-ai/api/simple-options.js
+    block = connect.provider_block(
+        base_url="http://127.0.0.1:8890",
+        api_key="k",
+        context_window=4096,
+        max_tokens=4096,
+    )
+    model = block["models"][0]
+    # Worst case: the prompt fills the worker's whole window.
+    available = model["contextWindow"] - 4096 - pi_safety
+    assert available >= model["maxTokens"]
 
 
 def test_the_key_can_be_an_environment_reference() -> None:
@@ -147,7 +170,7 @@ async def test_connect_pi_writes_a_callable_provider(tmp_path, capsys) -> None:
     provider = document["providers"]["outfall"]
     assert provider["apiKey"] == "secret-key"
     assert [m["id"] for m in provider["models"]] == ["router", "local"]
-    assert provider["models"][0]["maxTokens"] == 1024
+    assert provider["models"][0]["maxTokens"] == 4096
     assert _mode(path) == 0o600
     out = capsys.readouterr().out
     assert "provider:   outfall" in out

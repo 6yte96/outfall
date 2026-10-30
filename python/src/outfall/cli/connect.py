@@ -34,6 +34,17 @@ PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR"
 PI_DEFAULT_AGENT_DIR = "~/.pi/agent"
 DEFAULT_GATEWAY_URL = "http://127.0.0.1:8787"
 
+#: pi clamps `max_tokens` to `contextWindow - estimated prompt - CONTEXT_SAFETY`
+#: (`clampMaxTokensToContext` in pi-ai, `CONTEXT_SAFETY_TOKENS = 4096`). An
+#: exactly-honest window therefore makes pi ask for **1** output token on a task
+#: near the worker's limit — and the router carries that cap to the remote, so
+#: the specialist answers in one token. The headroom covers pi's safety reserve
+#: *and* the output budget we ask it for (4096 + 4096), so a full-length answer
+#: survives the clamp. It is pi's budgeting room only: the router still refuses
+#: a turn that does not fit `local.nCtx` with a 400 that names both numbers,
+#: rather than letting the runtime truncate the prompt.
+PI_CONTEXT_HEADROOM = 8192
+
 #: pi reads these compat switches per provider. Each one is a field the router
 #: refuses, so the block turns it off at the source instead of letting pi learn
 #: the 400 one field at a time.
@@ -56,8 +67,11 @@ other provider in the file. Options:
   --api-key KEY        Literal key to store in the file
   --api-key-env VAR    Store "$VAR" instead, so the key stays in the environment
   --model ID           Model id to expose (repeatable; default: router)
-  --context N          Context window pi should assume (default: local.nCtx)
-  --max-tokens N       Output cap pi should ask for (default: nCtx / 4)
+  --context N          Worker context window (default: local.nCtx). pi is told
+                       N + 8192, because pi reserves 4096 for safety and then
+                       clamps the output request to what it thinks is left.
+  --max-tokens N       Output cap pi should ask for
+                       (default: min(4096, max(1024, nCtx)))
   --pi-config PATH     models.json path (default $PI_CODING_AGENT_DIR/models.json)
   --print              Print the merged document; write nothing
   --no-backup          Skip the timestamped backup of an existing models.json
@@ -104,6 +118,10 @@ def provider_block(
     ids = list(dict.fromkeys(m.strip() for m in models if m.strip()))
     if not ids:
         raise PiConfigError("at least one model id is required")
+    labels = {
+        "router": "Outfall router (worker-first)",
+        "local": "Outfall local (worker only)",
+    }
     return {
         "name": "Outfall",
         "baseUrl": normalise_base_url(base_url),
@@ -114,10 +132,10 @@ def provider_block(
         "models": [
             {
                 "id": model,
-                "name": "Outfall router (worker-first)" if model == "router" else f"Outfall {model}",
+                "name": labels.get(model, f"Outfall {model}"),
                 "reasoning": False,
                 "input": ["text"],
-                "contextWindow": context_window,
+                "contextWindow": context_window + PI_CONTEXT_HEADROOM,
                 "maxTokens": max_tokens,
                 # The router's cost is the worker's (local) or the provider's
                 # (reported by /api/status); pi only needs a number it can
@@ -289,16 +307,17 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     if n_ctx <= 0:
         _fail(f"context window must be positive, got {n_ctx}")
     if max_tokens is None:
-        # The worker answers inside the same window the prompt uses; a quarter
-        # leaves room for the system prompt pi sends and still bounds a turn.
-        max_tokens = max(256, min(2048, n_ctx // 4))
+        # The worker turn is capped by the router to the room its own context
+        # has left; this is the *remote* answer budget, and a small cap here
+        # truncates a specialist answer mid-sentence (pi asks for exactly this).
+        max_tokens = min(4096, max(1024, n_ctx))
 
     path = models_path or pi_models_path()
     block = provider_block(
         base_url=url,
         api_key=api_key,
         api_key_env=api_key_env,
-        models=models or ["router"],
+        models=models or ["router", "local"],
         context_window=n_ctx,
         max_tokens=max_tokens,
     )
@@ -317,7 +336,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         f"base url:   {block['baseUrl']}",
         f"key:        {key_line}",
         f"models:     {', '.join(m['id'] for m in block['models'])}"
-        f" (ctx {n_ctx}, max out {max_tokens})",
+        f" (worker ctx {n_ctx}, pi window {n_ctx + PI_CONTEXT_HEADROOM}, max out {max_tokens})",
     ]
     if backup_path is not None:
         lines.append(f"backup:     {backup_path}")
