@@ -1258,6 +1258,15 @@ class Outfall:
             track(create_event("error", {"error": msg}))
             return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
 
+        # Strip harness-injected system prompts and replace with Outfall's worker
+        # system prompt. The worker must identify as Outfall's local worker, not
+        # as pi or any other harness.
+        worker_messages = [m for m in messages if m.get("role") != "system"]
+        worker_messages.insert(
+            0,
+            {"role": "system", "content": self._worker_prompt(None, private=False)},
+        )
+
         # Refuse to be truncated. A runtime that cannot hold the prompt drops
         # part of it silently, and the model then answers from a damaged context
         # — tools half-rendered, history with a hole in it. That is the
@@ -1276,7 +1285,7 @@ class Outfall:
             context_max = max(runtime_max, config_max)
         else:
             context_max = runtime_max if runtime_max > 0 else config_max
-        needed = _estimate_prompt_tokens(messages, opts.tools)
+        needed = _estimate_prompt_tokens(worker_messages, opts.tools)
         if needed + MIN_OUTPUT_TOKENS > context_max:
             tool_note = f" + {len(opts.tools)} tool definition(s)" if opts.tools else ""
             msg = (
@@ -1301,7 +1310,7 @@ class Outfall:
         max_tokens = min(opts.max_tokens or MAX_WORKER_TOKENS, max(1, context_max - needed))
         try:
             gen = await self.local.generate(
-                messages,
+                worker_messages,
                 GenerateOptions(
                     max_tokens=max_tokens,
                     temperature=opts.temperature if opts.temperature is not None else 0.1,

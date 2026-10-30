@@ -298,7 +298,8 @@ async def test_tool_history_makes_the_turn_agentic(tmp_path) -> None:
     )
     assert res.text == "ok"
     hist = local.prompt_history[0]
-    assert hist[0] == {"role": "system", "content": "you are the harness's agent"}
+    assert hist[0]["role"] == "system"
+    assert "local worker inside Outfall" in hist[0]["content"]
     assert hist[1]["tool_calls"] == [call]
     assert hist[2] == {"role": "tool", "tool_call_id": "call_1", "content": "a.py"}
 

@@ -241,7 +241,9 @@ async def test_tools_reach_the_worker_and_calls_come_back(tmp_path) -> None:
         assert local.last_options is not None
         assert local.last_options.tools == TOOLS
         # …and the router did not become an executor: the call is relayed.
-        assert local.prompt_history[-1][0]["role"] == "user"
+        # The harness's system prompt is replaced with Outfall's worker prompt.
+        assert local.prompt_history[-1][0]["role"] == "system"
+        assert "local worker inside Outfall" in local.prompt_history[-1][0]["content"]
     finally:
         await gw.close()
         await router.stop()
