@@ -228,8 +228,8 @@ _LOCAL_HOST_RE = _local_host_pattern()
 # through `privacy.denyList`.
 _IDENTITY_SKIP = {
     "admin", "administrator", "alone", "api", "app", "build", "client", "code",
-    "codespace", "common", "core", "data", "dev", "docker", "docs", "file",
-    "guest", "home", "host", "local", "main", "master", "node", "public",
+    "codespace", "common", "content", "core", "data", "dev", "docker", "docs",
+    "file", "guest", "home", "host", "local", "main", "master", "node", "public",
     "outfall", "python", "pytest", "redacted", "root", "runner", "server",
     "shared", "site", "source", "src", "system", "test", "tests", "tools",
     "ubuntu", "user", "users", "utils", "web", "worker", "workspace",
