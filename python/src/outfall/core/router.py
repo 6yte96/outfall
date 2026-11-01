@@ -733,12 +733,16 @@ class Outfall:
         """Route one CLI/one-shot message, then record the decision (shadow)."""
         opts = opts or ChatOptions()
         started = time.monotonic()
+        calls_before = self.cost_tracker.count()
         result = await self._chat(message, opts)
+        calls = self.cost_tracker.since(calls_before)
         self._note_decision(
             [{"role": "user", "content": message}],
             ChatMessagesOptions(),
             result,
             int((time.monotonic() - started) * 1000),
+            tokens_in=sum(c.tokens_in for c in calls),
+            tokens_out=sum(c.tokens_out for c in calls),
         )
         return result
 
@@ -817,8 +821,17 @@ class Outfall:
         """
         opts = opts or ChatMessagesOptions()
         started = time.monotonic()
+        calls_before = self.cost_tracker.count()
         result = await self._chat_messages(messages, opts)
-        self._note_decision(messages, opts, result, int((time.monotonic() - started) * 1000))
+        calls = self.cost_tracker.since(calls_before)
+        self._note_decision(
+            messages,
+            opts,
+            result,
+            int((time.monotonic() - started) * 1000),
+            tokens_in=sum(c.tokens_in for c in calls),
+            tokens_out=sum(c.tokens_out for c in calls),
+        )
         return result
 
     def _note_decision(
@@ -827,6 +840,9 @@ class Outfall:
         opts: ChatMessagesOptions,
         result: ChatResult,
         elapsed_ms: int,
+        *,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
     ) -> None:
         """Assemble and append one record. Best-effort; never raises."""
         try:
@@ -864,6 +880,8 @@ class Outfall:
                 reason=reason,
                 outcome_kind=outcome,
                 latency_ms=elapsed_ms,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
                 status=status,
                 crossed=bool(result.crossed),
                 crossing=result.crossing,

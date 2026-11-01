@@ -78,6 +78,14 @@ class CostTracker:
     def record(self, call: CallRecord) -> None:
         self._calls.append(call)
 
+    def count(self) -> int:
+        """Number of calls recorded so far — a cursor for per-turn slicing."""
+        return len(self._calls)
+
+    def since(self, index: int) -> list[CallRecord]:
+        """Calls recorded after `index`, for per-turn attribution."""
+        return self._calls[index:]
+
     def summary(self) -> CostSummary:
         worker = [c for c in self._calls if c.tier == "worker"]
         remote = [c for c in self._calls if c.tier == "remote"]
