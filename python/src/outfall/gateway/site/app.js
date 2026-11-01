@@ -578,9 +578,12 @@ function renderKpis() {
 }
 
 function shortModel(id) {
-  id = String(id || "");
-  if (id.length <= 26) return id;
-  return id.slice(0, 17) + "…" + id.slice(-6);
+  // Drop the file extension and the quantisation suffix first: the identifier is
+  // what a person reads, and "-Q4_K_M.gguf" is noise in a headline.
+  let s = String(id || "").replace(/\.gguf$/i, "").replace(/-Q\d[\w]*$/i, "");
+  if (!s) return "";
+  if (s.length <= 24) return s;
+  return s.slice(0, 21) + "…";
 }
 
 function wstate(w) {
