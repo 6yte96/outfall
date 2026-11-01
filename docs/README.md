@@ -10,6 +10,7 @@ for tools to find them: [`../README.md`](../README.md) (the front door),
 
 | doc | what it answers |
 |---|---|
+| [`ARCHITECTURE-LENS.md`](ARCHITECTURE-LENS.md) | **the angle behind every architectural decision** — own your intelligence, data and model; the worker knows it is a worker and consciously borrows capability; read before changing routing, escalation, prompts, the wire format or the training path |
 | [`STATUS.md`](STATUS.md) | **where the product is now** — what works, what is verified, the number that decides the fine-tune, what happens next |
 | [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md) | **the permission boundary, measured** — real delegated, worker-only and private runs: what crossed, what stayed, and the caveats behind the numbers |
 | [`ROADMAP.md`](ROADMAP.md) | **where it is going** — the one-runner and one-package decisions, and the phases in order |

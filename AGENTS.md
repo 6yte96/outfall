@@ -291,6 +291,11 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
 
 ## Docs worth reading
 
+- [`docs/ARCHITECTURE-LENS.md`](docs/ARCHITECTURE-LENS.md) — **read before any
+  architectural change.** The ownership thesis (own your intelligence, data and
+  model), the worker's self-awareness and conscious escalation, the frontier
+  ceiling and the privacy boundary, the decision rules, and the decomposition of
+  the agentic rewrite into small independent problems.
 - `docs/FAILURES.md` — **read this before touching the Kaggle train/publish path.** The
   ledger of every trap that path has already paid for: the verbatim symptom, what it cost,
   the cause, and the probe or helper that now stands in front of it — plus the method

@@ -1,0 +1,162 @@
+# Architecture lens — ownership, awareness, ceiling
+
+**Status:** living document. Read this **before** any change that touches routing,
+escalation, prompts, the wire format, the ledger, the harness surface, or the
+training data path. It records the angle behind the product; the mechanism docs
+(`WORKER-MODES.md`, `ASK-SPEC.md`, `HARNESS-INTEGRATION.md`) record the mechanism.
+
+The *how* is deliberately not final. The *why* is.
+
+---
+
+## 0. The thesis
+
+**Own your intelligence, your data, and your model.**
+
+The worker is a **reflection of the user**. It starts generic and becomes *theirs*
+through use. The frontier model is **borrowed capability** — never the owner of the
+user's context, and never the thing that accumulates the user's edge.
+
+Everything else in this repository is downstream of that sentence.
+
+---
+
+## 1. Four commitments, in priority order
+
+| # | Commitment | What it means in practice |
+|---|---|---|
+| **C1 Ownership** | The user's model, data, and lessons stay with them. The worker model is **swappable** — a local GGUF, an enterprise-hosted model, or something else — without changing the product's shape. |
+| **C2 Awareness** | The worker **knows it is a worker**, knows its job, and **consciously** decides when to borrow capability. That decision is driven by *complexity and reasoning*, not only by failure. |
+| **C3 Ceiling** | When the user does spend frontier capacity, they get the **best result the frontier can give** — the architecture must not cap the answer. |
+| **C4 Boundary** | The frontier receives **only what is neither sensitive nor personal**. Everything else stays local, always. |
+
+When two commitments collide, C1 wins, then C4, then C3, then C2. A product that
+leaks to be smart has failed; a product that is private and useless has also failed,
+so C3 and C2 are not decoration — they are the reasons anyone runs this.
+
+---
+
+## 2. The data flywheel (the actual moat)
+
+```
+ use → decisions → lessons (curated) → worker gets better → fewer escalations
+   ↑                                                              │
+   └──────────── escalated only when it genuinely helps ───────────┘
+```
+
+The flywheel only turns if three things are true:
+
+1. **Every escalation decision is recorded as a candidate lesson** — what the worker
+   thought it could not do, what it asked, what came back, whether it worked.
+2. **The lessons store is curated, not a transcript dump.** "Important, not
+   everything": the worker's failures, the winning approaches, user corrections,
+   and durable preferences. A transcript is not a lesson.
+3. **The frontier never receives the material that becomes the worker's edge.** If
+   the sensitive detail crosses, the user's advantage leaves with it.
+
+Corollary: the escalation path is also the **data collection path**. An escalation
+mechanism that does not emit training signal is, for this product, half-built.
+
+---
+
+## 3. What the commitments forbid
+
+| Shortcut | Why it is forbidden |
+|---|---|
+| Pinning the product to one harness, SDK, or protocol | C1/C3: the frontier and the client must both be interchangeable; a harness lock-in caps the ceiling later |
+| A schema that cannot carry provenance/confidence later | C1: the training signal and the audit story both need it, retrofitting it is a breaking change |
+| Making the worker model non-replaceable (template baked in, prompt bound to one family) | C1: enterprises swap models |
+| "Send the transcript, the gate will clean it" | C4: the gate is a floor, not permission |
+| Escalating only on error | C2: complexity and reasoning are the real trigger; failure-only makes the worker a retry machine |
+| Capping frontier output to keep the pipeline simple | C3: if the user paid for frontier capability, they get the whole answer |
+| Treating the worker as stateless | C1: it is supposed to become a reflection of the user |
+| Deciding the *how* permanently while the architecture is still being rewritten | §5: small problems, cracked one at a time |
+
+---
+
+## 4. Decision rules (use these in review)
+
+**R1 — Ownership test.** Does this change keep the model, data, and lessons portable
+and user-owned? If it creates a dependency that cannot be swapped, it needs an
+explicit, recorded exception.
+
+**R2 — Awareness test.** Does this change give the worker *more* ability to know
+its own limits and say so — or does it hide the decision inside the router? Prefer
+mechanisms that make the decision **visible and attributable**.
+
+**R3 — Ceiling test.** Does this change reduce what the frontier can produce for a
+given task (tokens, context, attachments, tools)? If yes, name what is gained.
+
+**R4 — Boundary test.** Does this change send anything to the frontier that is
+sensitive or personal? The gate must remain deterministic, on the path, and
+recorded before the call.
+
+**R5 — Signal test.** Does the change emit something the future fine-tune can use
+(a decision, a lesson, an outcome)? If not, say why that is acceptable.
+
+**R6 — Bottleneck test.** Will this decision still be right when the worker is
+fine-tuned, when there are subagents, when Outfall is multi-user with API keys, and
+when the worker model is an enterprise-hosted one? If not, do not bake it in.
+
+---
+
+## 5. How we work on this
+
+Small problems, cracked one at a time. A change is acceptable when it:
+
+- closes **one** question,
+- leaves the next question open rather than pre-empting it,
+- is measured where a number is claimable (see `DEMO-2026-10-28.md` for the standard).
+
+Nothing here is a hard rule; this is a researched product and the architecture is
+being rewritten to give the user more control. When a commitment is traded away, the
+trade is **written down here**, with the reason.
+
+---
+
+## 6. Decomposition (independent problems, in dependency order)
+
+| # | Problem | Why it is separable | State |
+|---|---|---|---|
+| **P1** | Worker identity: the worker knows it is a worker, its job, and its boundary | prompt-level today; learned later | **partially shipped** (`systemPrompt`, delegation-aware prompt) |
+| **P2** | Awareness of complexity: the worker can *consciously* judge "this is beyond me" before failing | needs a signal, not a loop | **not started** |
+| **P3** | Escalation policy: help vs delegate vs answer, chosen from that judgement | depends on P2 | **not started** |
+| **P4** | Decision record: every escalation/answer decision is logged with provenance and confidence | depends on P2/P3; feeds the flywheel | **not started** |
+| **P5** | Lessons store: curated, per-user, feeds fine-tune; not everything | depends on P4 | **not started** |
+| **P6** | Frontier ceiling inside a loop: best frontier output without leaking the machine | depends on P3; the invariant decision | **not started** |
+| **P7** | Worker portability: swap the model (local / enterprise / remote) with no product change | independent | **partially shipped** (`provider` + `modelPath`) |
+| **P8** | Product surface: Outfall exposes an API key (self-hosted now, possibly hosted later, multi-tenant) | independent, but constrains P5's storage model | **exists as a gateway token** |
+
+P2 is the next one that changes behaviour. P4 is the next one that compounds.
+
+---
+
+## 7. Open questions (deliberately unresolved)
+
+1. **Is awareness declared or inferred?** Does the worker emit a structured
+   self-assessment (a line or a tool call), or does the router estimate complexity
+   from the request and the worker's history? Declared is attributable and trainable;
+   inferred is model-agnostic and cannot be faked. Probably both, layered.
+2. **What is the authorship rule once the frontier can be asked *for capability*?**
+   Today: "the worker authors every byte that leaves." That is a mechanism serving
+   C1 and C4. If C3 needs the frontier to see more, the rule becomes "policy decides,
+   the ledger records who authored it." That is a product decision, not a refactor.
+3. **What makes a lesson?** Which signals become training rows: escalations, user
+   corrections, accepted outputs, repeated asks? Curated by whom?
+4. **Multi-tenant or self-hosted?** The API key may be one install's key or a
+   per-user key on a shared service; that decides where P5's store lives.
+5. **How is the worker's self-model kept honest?** A worker that over-claims is
+   expensive; one that under-claims is useless. Which metric tunes it?
+
+---
+
+## 8. Relationship to the existing docs
+
+- `WORKER-MODES.md` — the two modes. This lens says **when** each mode should fire
+  (complexity/reasoning, not only failure).
+- `ASK-SPEC.md` — Mode 1's envelope. This lens says Mode 1 is not a fallback; it is
+  the mechanism by which a worker borrows instruction *consciously*.
+- `FINE-TUNE-RULES.md` — what a training row may be. This lens says P4/P5 produce
+  the candidates.
+- `STATUS.md` — the current measured state. This lens does not override a number;
+  it says which numbers are worth taking next.
