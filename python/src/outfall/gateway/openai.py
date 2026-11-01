@@ -425,6 +425,21 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                 ),
             )
         )
+
+        # The producer is a detached task, so a reader that goes away used to
+        # leave the worker generating for nobody — and the turn, when it finally
+        # finished, was recorded as if it had been delivered. Watch the socket and
+        # cancel instead. The watcher ends whenever the task does, so a normal
+        # finish costs nothing and no cleanup path has to remember it.
+        async def _watch_disconnect() -> None:
+            while not task.done():
+                if await request.is_disconnected():
+                    task.cancel()
+                    return
+                await asyncio.sleep(0.25)
+
+        _watcher = asyncio.create_task(_watch_disconnect())
+
         while not task.done():
             getter = asyncio.create_task(queue.get())
             done, pending = await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)

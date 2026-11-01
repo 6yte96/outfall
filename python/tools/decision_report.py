@@ -113,7 +113,9 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
     # private, never had the option to escalate; counting it would understate the
     # escalation rate.
     considered = sum(
-        n for outcome, n in by_outcome.items() if outcome not in ("refused", "stayed")
+        n
+        for outcome, n in by_outcome.items()
+        if outcome not in ("refused", "stayed", "cancelled")
     )
     escalated = by_mode.get("delegate", 0)
 
@@ -175,7 +177,7 @@ def format_text(rep: dict[str, Any]) -> str:
     add(f"turns            {rep['total']}")
     add(
         "modes            "
-        + "  ".join(f"{m} {rep['byMode'].get(m, 0)}" for m in MODES)
+        + "  ".join(f"{m} {n}" for m, n in sorted(rep["byMode"].items()))
         + f"   escalating {rep['escalated']}/{rep['considered']} ({rep['escalationRate'] * 100:.1f}%)"
     )
     if rep["byOutcome"]:
@@ -201,7 +203,7 @@ def format_text(rep: dict[str, Any]) -> str:
         )
     add("")
     add("mode       turns  p50 ms  p95 ms")
-    for mode in MODES:
+    for mode in sorted(rep["latency"]):
         lat = rep["latency"].get(mode) or {}
         add(
             f"  {mode:<8} {lat.get('count', 0):5d}  {lat.get('p50') if lat.get('p50') is not None else '-':>6}"

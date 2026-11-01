@@ -29,9 +29,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-DecisionMode = Literal["answer", "help", "delegate"]
+DecisionMode = Literal["answer", "help", "delegate", "unknown"]
 TurnKind = Literal["prose", "tool"]
-OutcomeKind = Literal["answered", "helped", "delegated", "stayed", "refused", "failed"]
+OutcomeKind = Literal["answered", "helped", "delegated", "stayed", "refused", "failed", "cancelled"]
 PayloadTier = Literal["brief", "material", "conversation"]
 LessonState = Literal["none", "quarantined", "approved", "rejected"]
 

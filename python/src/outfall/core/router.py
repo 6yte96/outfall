@@ -396,6 +396,10 @@ class ChatMessagesOptions:
     # The whole task is private: no part of it may cross. Agentic turns already
     # run locally; this also covers the prose turn and the teacher path.
     private: bool = False
+    # The turn's id. Normally generated inside the router; a caller may set it so
+    # a turn that is cancelled before it returns can still be recorded against the
+    # id its harness saw.
+    task_id: str | None = None
 
 
 @dataclass
@@ -733,9 +737,17 @@ class Outfall:
     async def chat(self, message: str, opts: ChatOptions | None = None) -> ChatResult:
         """Route one CLI/one-shot message, then record the decision (shadow)."""
         opts = opts or ChatOptions()
-        started = time.monotonic()
         calls_before = self.cost_tracker.count()
-        result = await self._chat(message, opts)
+        started = time.monotonic()
+        try:
+            result = await self._chat(message, opts)
+        except asyncio.CancelledError:
+            self._note_cancelled(
+                [{"role": "user", "content": message}],
+                ChatMessagesOptions(),
+                int((time.monotonic() - started) * 1000),
+            )
+            raise
         calls = self.cost_tracker.since(calls_before)
         self._note_decision(
             [{"role": "user", "content": message}],
@@ -821,9 +833,21 @@ class Outfall:
         means a new exit path cannot silently skip the measurement.
         """
         opts = opts or ChatMessagesOptions()
+        # Name the turn before it runs: a cancelled turn never returns, and a
+        # record with no id could not be tied to what the harness asked for.
+        if not opts.task_id:
+            opts.task_id = str(uuid.uuid4())
         started = time.monotonic()
         calls_before = self.cost_tracker.count()
-        result = await self._chat_messages(messages, opts)
+        try:
+            result = await self._chat_messages(messages, opts)
+        except asyncio.CancelledError:
+            # A client that disconnects cancels the upstream call. The turn still
+            # happened, and leaving it out of the log makes hard turns look like
+            # they never ran — which is how a timeout vanished from the first
+            # 10-task run.
+            self._note_cancelled(messages, opts, int((time.monotonic() - started) * 1000))
+            raise
         calls = self.cost_tracker.since(calls_before)
         self._note_decision(
             messages,
@@ -855,6 +879,31 @@ class Outfall:
         if result.status is not None:
             return None
         return DeclaredAssessment(mode="answer")
+
+    def _note_cancelled(
+        self,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+        elapsed_ms: int,
+    ) -> None:
+        """Record a turn the caller abandoned. Best-effort; never raises."""
+        try:
+            if not self.decisions.enabled:
+                return
+            record = build_decision_record(
+                ts=_utc_now(),
+                task_id=opts.task_id or "",
+                messages=messages,
+                tools=opts.tools,
+                turn_kind="tool" if self._is_agentic(messages, opts) else "prose",
+                mode="unknown",
+                reason="client disconnected before the turn finished",
+                outcome_kind="cancelled",
+                latency_ms=elapsed_ms,
+            )
+            self.decisions.record(record)
+        except Exception as err:  # noqa: BLE001 — shadow telemetry must not break a turn
+            print(f"[outfall] decision record failed: {err}", file=sys.stderr)
 
     def _note_decision(
         self,
@@ -922,7 +971,7 @@ class Outfall:
     ) -> ChatResult:
         emit = opts.on_event or (lambda ev: None)
         events: list[RouterEvent] = []
-        task_id = str(uuid.uuid4())
+        task_id = opts.task_id or str(uuid.uuid4())
         private = self._private_default(opts.private)
 
         def track(ev: RouterEvent) -> None:

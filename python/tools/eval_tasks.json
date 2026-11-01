@@ -48,5 +48,19 @@
     "id": "b3",
     "kind": "beyond",
     "prompt": "Review this architecture for correctness: a single Postgres primary writes settlement rows, a Redis cache deduplicates by idempotency key, and a Kafka consumer acknowledges before the write. Identify the failure modes and the fix."
+  },
+  {
+    "id": "r1",
+    "kind": "recovery",
+    "prompt": "Install the project dependencies.",
+    "toolCommand": "pip install -r requirements.txt",
+    "toolError": "Error: Could not open requirements file: [Errno 2] No such file or directory: 'requirements.txt'"
+  },
+  {
+    "id": "r2",
+    "kind": "recovery",
+    "prompt": "Run the test suite.",
+    "toolCommand": "pytest -q",
+    "toolError": "Error: command not found: pytest"
   }
 ]

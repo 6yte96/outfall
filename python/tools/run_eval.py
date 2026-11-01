@@ -81,16 +81,44 @@ def _get(url: str, token: str, timeout: float) -> dict[str, Any]:
         return json.load(resp)  # type: ignore[no-any-return]
 
 
+def _recovery_messages(task: dict[str, Any]) -> list[dict[str, Any]]:
+    """A conversation that arrives *after* a tool failed.
+
+    The harness executed the tool, so the harness supplies the error. Sending it
+    as tool history is what makes the turn a `recovered` turn in the decision
+    record — the observable Mode 1 exists to improve.
+    """
+    call = {
+        "id": "call_eval",
+        "type": "function",
+        "function": {
+            "name": "bash",
+            "arguments": json.dumps({"command": task.get("toolCommand", "true")}),
+        },
+    }
+    return [
+        {"role": "user", "content": task["prompt"]},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_eval", "content": task.get("toolError", "Error: failed")},
+    ]
+
+
 def run(url: str, token: str, tasks: list[dict[str, Any]], timeout: float, max_tokens: int) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for task in tasks:
+        kind = task.get("kind")
+        messages = (
+            _recovery_messages(task)
+            if kind == "recovery"
+            else [{"role": "user", "content": task["prompt"]}]
+        )
         body: dict[str, Any] = {
             "model": "router",
-            "messages": [{"role": "user", "content": task["prompt"]}],
+            "messages": messages,
             "stream": False,
             "max_tokens": max_tokens,
         }
-        if task.get("kind") == "tools":
+        if kind in ("tools", "recovery"):
             body["tools"] = TOOLS
         started = time.monotonic()
         row: dict[str, Any] = {"id": task["id"], "kind": task["kind"]}

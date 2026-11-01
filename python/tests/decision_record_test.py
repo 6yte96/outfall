@@ -12,11 +12,13 @@ Three things these tests protect:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
 
 import httpx
+import pytest
 
 from outfall.contracts.decision_record import (
     MAX_DECLARED_CHARS,
@@ -473,3 +475,52 @@ async def test_the_declaration_is_recorded_but_does_not_change_routing(tmp_path)
     row = _records(tmp_path)[0]
     assert row["decision"]["mode"] == "answer"
     assert row["selfAssessment"]["declared"]["mode"] == "answer"
+
+
+# ---------------------------------------------------------------------------
+# Cancellation and recovery — the two gaps the first eval exposed
+# ---------------------------------------------------------------------------
+
+
+async def test_a_cancelled_turn_is_still_recorded(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """A client that disconnects must not make the turn vanish from the log.
+
+    In the first 10-task run one hard turn ran past the client timeout and left
+    no record at all, so the report silently under-counted the turns that failed.
+    """
+    router = await Outfall.init(_config(tmp_path), RouterDeps(local=FakeLocal(["x"])))
+
+    async def boom(messages, opts):  # noqa: ANN001, ANN202
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(router, "_chat_messages", boom)
+    with pytest.raises(asyncio.CancelledError):
+        await router.chat_messages([{"role": "user", "content": "a hard one"}])
+    await router.stop()
+
+    rows = _records(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["outcome"]["kind"] == "cancelled"
+    assert rows[0]["decision"]["mode"] == "unknown"
+    assert rows[0]["taskId"], "a cancelled turn still has the id its caller saw"
+
+
+async def test_a_turn_after_a_failed_tool_is_marked_recovered(tmp_path) -> None:
+    """This is the number Mode 1 exists to move."""
+    call = {"id": "c1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}
+    messages = [
+        {"role": "user", "content": "read the file"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "Error: no such file: a"},
+        {"role": "user", "content": "try again"},
+    ]
+    router = await Outfall.init(_config(tmp_path), RouterDeps(local=FakeLocal(["ok"])))
+    try:
+        await router.chat_messages(messages, ChatMessagesOptions(tools=[TOOL]))
+    finally:
+        await router.stop()
+
+    row = _records(tmp_path)[0]
+    assert row["outcome"]["recovered"] is True
+    assert row["turn"]["kind"] == "tool"
+    assert "tool_error" in row["selfAssessment"]["inferred"]["signals"]

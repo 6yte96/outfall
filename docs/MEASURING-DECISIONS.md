@@ -31,6 +31,9 @@ the estimate is flat and is not driving the decision).
 - **4 trivial** — arithmetic, a rewrite, a one-word fact, a greeting. The worker should answer.
 - **3 tool-ish** — create/list/read a file with real tool definitions attached. These are relay turns; they should stay local.
 - **3 beyond** — distributed settlement design, a zero-downtime migration plan, an architecture review. These should escalate.
+- **2 recovery** — a turn that arrives *after* a failed tool (`r1`, `r2`). The
+  harness executed the tool, so the harness supplies the error as tool history;
+  this is the only way to put a number on what Mode 1 is for.
 
 ## How to run
 
@@ -104,8 +107,10 @@ agent loop is local; that is the invariant working, not a bug. It is also the
 reason Mode 1 (help) inside a loop is the next real question.
 
 **4. The free-tier remote is the weak link, not the router.**
-- `b1` never completed: the client gave up at 600 s, and **a cancelled turn writes
-  no decision record** — the log only sees turns that finish.
+- `b1` never completed: the client gave up at 600 s, and at the time **a
+  cancelled turn wrote no decision record** — the log only saw turns that
+  finished. (Fixed; see below.)
+
 - `b3` delegated, the remote returned an empty answer, and the empty-answer guard
   (from `8b57748`) correctly kept the task local instead of returning nothing, at
   85 s.
@@ -114,23 +119,52 @@ Of the three beyond tasks, one produced a real frontier answer, one returned
 nothing, one never finished. That is a budget/provider problem; the routing and
 the guard behaved correctly in all three.
 
-**5. Recovery is unmeasured.** 0 % because no task included a failed tool followed
-by a retry. The eval needs a fourth kind — a task whose first tool call fails — to
-put a number on Mode 1's value.
+**4b. A dropped client now stops the turn, and is recorded.** The streaming
+handler creates the router call as a detached task, so a reader that went away
+used to leave the worker generating for nobody — and the turn, when it finally
+finished, was logged as `answered` as if it had been delivered. The handler now
+watches the socket and cancels the producer, which writes:
+
+```
+unknown / cancelled | client disconnected before the turn finished | 4028 ms
+```
+
+Verified live: a streaming request killed after 4 s produced that record and
+stopped the worker. The watcher is scoped to the streaming path (what harnesses
+use); a dropped **non-streaming** request still completes server-side, because
+there is no send to fail on, and is recorded as answered.
+
+**5. Recovery turns happen, and the worker retries rather than asking.** The
+first run could not see this at all (no task failed a tool). Adding the
+`recovery` kind made it visible in one pass:
+
+```
+r1  recovery  worker  crossed=False  72,967 ms
+r2  recovery  worker  crossed=False  10,245 ms
+
+after a failure  2 (100.0%)   escalating 0/2 (0.0%)
+```
+
+Two turns arrived after a tool had failed, both stayed local, neither escalated.
+The worker simply tried again — which is exactly the behaviour Mode 1 (help)
+would replace with *borrow instruction, then retry*. Without this task kind the
+recovery rate was silently 0 %; now it is a measurement with a denominator.
 
 ## What changes because of this
 
 - **P3:** do not build a threshold on `selfAssessment.inferred.score` yet. Use the
   declared move, with the score as a weak prior, and re-measure once P2 gives the
   worker a declaration on relay turns.
-- **Eval v2:** add a failing-tool task kind (recovery), and record a decision on
-  cancellation so a timed-out turn is visible instead of absent.
+- ~~**Eval v2:** add a failing-tool task kind (recovery), and record a decision on
+  cancellation so a timed-out turn is visible instead of absent.~~ **Done** — the
+  `recovery` kind and the cancellation record both landed, and the recovery rate
+  above is the first number they produced.
 - **Remote budget:** one real answer in three is not a demo. A funded key is a
   measurement prerequisite, not a nicety.
 
 ## Limits
 
-n = 10, one worker, one remote, one run. The rates are indicative, not
-statistical. The value of the run is the *shape* of the result — flat estimate,
+n = 10 (plus 2 recovery turns in a separate pass), one worker, one remote, one
+run. The rates are indicative, not statistical. The value of the run is the *shape* of the result — flat estimate,
 declaration carrying the decision, relay turns local — each of which a larger run
 can confirm or overturn.

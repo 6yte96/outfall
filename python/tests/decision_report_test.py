@@ -142,3 +142,16 @@ def test_a_discriminating_estimate_is_reported() -> None:
     rep = summarise(records)
     assert rep["estimateSeparation"] == 1.0
     assert rep["estimateDiscriminates"] is True
+
+
+def test_a_cancelled_turn_does_not_count_as_an_escalation_chance() -> None:
+    """A turn the caller abandoned never chose a mode; it must not dilute the rate."""
+    records = [
+        _rec("answer"),
+        _rec("delegate", outcome="delegated"),
+        _rec("unknown", outcome="cancelled"),
+    ]
+    rep = summarise(records)
+    assert rep["considered"] == 2
+    assert rep["escalationRate"] == 0.5
+    assert rep["byOutcome"]["cancelled"] == 1
