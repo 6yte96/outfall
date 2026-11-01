@@ -131,26 +131,75 @@ P2 is the next one that changes behaviour. P4 is the next one that compounds.
 
 ---
 
-## 7. Open questions (deliberately unresolved)
+## 7. Decisions (2026-11-01)
 
-1. **Is awareness declared or inferred?** Does the worker emit a structured
-   self-assessment (a line or a tool call), or does the router estimate complexity
-   from the request and the worker's history? Declared is attributable and trainable;
-   inferred is model-agnostic and cannot be faked. Probably both, layered.
-2. **What is the authorship rule once the frontier can be asked *for capability*?**
-   Today: "the worker authors every byte that leaves." That is a mechanism serving
-   C1 and C4. If C3 needs the frontier to see more, the rule becomes "policy decides,
-   the ledger records who authored it." That is a product decision, not a refactor.
-3. **What makes a lesson?** Which signals become training rows: escalations, user
-   corrections, accepted outputs, repeated asks? Curated by whom?
-4. **Multi-tenant or self-hosted?** The API key may be one install's key or a
-   per-user key on a shared service; that decides where P5's store lives.
-5. **How is the worker's self-model kept honest?** A worker that over-claims is
-   expensive; one that under-claims is useless. Which metric tunes it?
+Recorded choices. Each is reversible by the named lever, which is why it is safe to
+make it now.
+
+### D1 — Awareness is **both**, layered: inferred is always computed, declared may override
+
+- The router **always** computes a complexity/confidence estimate. It is
+  model-agnostic, works with an untrained worker, and cannot be faked by a model that
+  has not learned to self-assess.
+- The worker **may** declare a structured self-assessment. A declaration is recorded
+  as an *opinion with provenance*, never as a command.
+- Policy reads both; the record stores both. Once there is data, the weighting can
+  move toward whichever predicts outcomes, with no schema change.
+- **Reversible by:** policy weights. **Keeps open:** shipping before the fine-tune,
+  and making the worker's self-model the dominant signal later.
+
+### D2 — Outbound payload is **three-tier**, default `brief`
+
+| Tier | Content | Default |
+|---|---|---|
+| `brief` | the worker's description of the problem (today's behaviour) | **on** |
+| `material` | the actual document / diff / log the task needs, after the gate clears it | **off**, enabled by policy |
+| `conversation` | the harness transcript | **never** |
+
+The ceiling (C3) is reachable through `material`; the guarantee (C4) is unchanged
+because the default is `brief` and `conversation` is not a tier that can be enabled.
+Every crossing records its tier, so "brief only" remains a policy setting rather than
+a migration.
+
+- **Reversible by:** a policy switch per task/tenant. **Keeps open:** enterprise
+  brief-only mandates, and frontier-quality work that needs the material.
+
+### D3 — Identity is **tenant-shaped from day one**, single-tenant by default
+
+Decision records, lessons and crossings carry a `tenant` field that defaults to
+`local`. API keys already carry scopes; a tenant binding can be added to the key
+later without touching the wire format.
+
+- **Reversible by:** nothing to reverse — a single tenant is the degenerate case.
+  **Keeps open:** the hosted, per-user API key without a storage migration.
+
+### D4 — Lessons are **auto-captured, rule-filtered, review-promoted**
+
+- Capture is automatic and cheap (P4).
+- A deterministic filter decides candidacy: outcome-linked, deduplicated, free of
+  sensitive content, above a signal floor. Everything else is dropped, not stored.
+- Promotion into a training set is an explicit, reviewable step. Rows sit in
+  `quarantined` until promoted, so a bad row is never destructive.
+- **Reversible by:** the promotion gate (hosted/self-hosted can differ).
+  **Keeps open:** enterprise review requirements, and full automation for users who
+  do not want to review.
 
 ---
 
-## 8. Relationship to the existing docs
+## 8. Open questions (deliberately unresolved)
+
+1. **What exactly makes a lesson?** D4 fixes the *pipeline*; the *predicate* is still
+   open — which signals become rows (escalations, user corrections, accepted outputs,
+   repeated asks) and at what signal floor.
+2. **How is the worker's self-model kept honest?** A worker that over-claims is
+   expensive; one that under-claims is useless. Which metric tunes D1's weighting —
+   escalation precision, recovered-turn rate, or frontier spend per completed task?
+3. **Does `material` require per-file consent, or a per-task policy?** The tier exists
+   (D2); who says yes, and whether the answer is remembered, is open.
+
+---
+
+## 9. Relationship to the existing docs
 
 - `WORKER-MODES.md` — the two modes. This lens says **when** each mode should fire
   (complexity/reasoning, not only failure).
