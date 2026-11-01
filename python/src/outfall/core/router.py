@@ -2481,6 +2481,11 @@ class Outfall:
         # escalate rather than loop, carrying whatever brief it produced.
         return None
 
+    def _ask_max_tokens(self) -> int:
+        teacher = self.config.teacher
+        cap = teacher.max_output_tokens if teacher is not None else 800
+        return max(200, min(int(cap), 4096))
+
     async def _ask_help(
         self,
         goal: str,
@@ -2617,7 +2622,8 @@ class Outfall:
                     ),
                 },
             ]
-            estimate = _estimate_prompt_tokens(ask_messages, None) + 800
+            ask_cap = self._ask_max_tokens()
+            estimate = _estimate_prompt_tokens(ask_messages, None) + ask_cap
             reservation = self.quota.reserve(target.provider, estimate)
             if reservation is None:
                 qstate = self.quota.state(target.provider)
@@ -2649,7 +2655,7 @@ class Outfall:
                 task_chars=len(goal),
                 crossed_chars=len(env),
                 payload=ask_messages,
-                max_output_tokens=800,
+                max_output_tokens=ask_cap,
                 pricing=pricing_for(self.config, target.provider),
             )
             try:
@@ -2682,7 +2688,7 @@ class Outfall:
                         target.provider,
                         target.model,
                         ask_messages,
-                        ProviderCallOptions(max_tokens=800, temperature=0.3),
+                        ProviderCallOptions(max_tokens=ask_cap, temperature=0.3),
                     )
             except asyncio.CancelledError:
                 await self._record_ask_failure(ask_record, track, "cancelled")

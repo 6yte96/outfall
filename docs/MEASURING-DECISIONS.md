@@ -211,3 +211,34 @@ Also fixed while closing the ledger loop: a failed ask now writes a **result** r
 
 The policy is one pure function with a table test per rule, so the next evidence
 changes a rule, not a code path.
+
+---
+
+## v4 — the same run through pi, end to end
+
+Driven by pi (a real harness, not curl) against the Colab gateway, `local` and
+`router` both configured:
+
+| turn | kind | decision | evidence |
+|---|---|---|---|
+| 1 | prose, `local` | answer | `42` |
+| 2 | prose, `router` | delegate | ledger `prepared`+`result`, 246 / 3,025 chars, 91.9 % kept local |
+| 3 | tool | answer | first tool call, relayed |
+| 4 | tool | **help** | recovery-help, 100 s |
+| 5 | tool | **help** | recovery-help, 52 s |
+| 6 | tool | **cancelled** | client hit its own timeout; recorded, not lost |
+
+Two things this proved that curl could not:
+
+1. **Mode 1 fires inside a harness-owned loop.** pi ran `bash`, the command
+   failed, and the next relay turn borrowed an instruction — twice — while the
+   work stayed local (`crossed: false` on every tool turn).
+2. **The cancellation record works for a real client.** pi gave up at its own
+   timeout and the turn appeared as `unknown / cancelled`, with the id it held,
+   instead of vanishing.
+
+**One fix came out of it.** The teacher's output budget was a hardcoded 800
+tokens. A verbose free model spent all of it and returned an empty string, which
+the ledger showed as `result ok=false, tokensOut=800`. `teacher.maxOutputTokens`
+is now configurable (default 800, 1600 in the demo), and the demo's teacher chain
+has a second target so an empty answer fails over instead of ending the ask.

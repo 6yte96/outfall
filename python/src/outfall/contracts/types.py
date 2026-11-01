@@ -347,6 +347,10 @@ class DecisionLogConfig(BaseModel):
 class TeacherConfig(BaseModel):
     targets: list[DelegationTarget] = Field(default_factory=list)
     max_asks_per_task: int = Field(default=2, alias="maxAsksPerTask")
+    #: Output budget for one instruction. Too small and a verbose or reasoning
+    #: model spends it all and returns nothing — measured on a free model that
+    #: burned 800 tokens and answered with an empty string.
+    max_output_tokens: int = Field(default=800, alias="maxOutputTokens")
     #: When to borrow instruction automatically rather than only on request.
     #: `off` is the default: auto-ask is an outbound call, so it is opt-in.
     #: `on-tool-error` asks once when a relay turn arrives after a failed tool.
