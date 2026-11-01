@@ -28,6 +28,7 @@ for tools to find them: [`../README.md`](../README.md) (the front door),
 | [`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md) | the rules a worker fine-tune and its dataset must obey — what a row may be, what a run may claim, and which rules are machine-checked |
 | [`ASK-SPEC.md`](ASK-SPEC.md) | the ask/envelope protocol (Mode 1) |
 | [`NEXT-SESSION.md`](NEXT-SESSION.md) | **start here to carry the work forward** — where the work is, what to do in order, and what needs a human |
+| [`MEASURING-DECISIONS.md`](MEASURING-DECISIONS.md) | **the decision log turned into numbers** — escalation and recovery rates, whether the complexity estimate separates hard from easy, and what the first 10-task run actually showed |
 | [`COLAB-MEASURE.md`](COLAB-MEASURE.md) | taking the Phase 2 two-arm grammar measurement on a free Colab T4 — and why the dev box cannot take it at all |
 | [`MODEL-RUNNERS.md`](MODEL-RUNNERS.md) | the dashboard runner layer — llama.cpp, unsloth, codespaces — and the nCtx window |
 | [`PYTHON-MIGRATION.md`](PYTHON-MIGRATION.md) | the TS→Python migration map and milestone status |

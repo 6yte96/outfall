@@ -1,0 +1,52 @@
+[
+  {
+    "id": "t1",
+    "kind": "trivial",
+    "prompt": "What is 12 + 30? Reply with just the number."
+  },
+  {
+    "id": "t2",
+    "kind": "trivial",
+    "prompt": "Rewrite this in one shorter sentence: the deployment finished after the tests passed and the team shipped it."
+  },
+  {
+    "id": "t3",
+    "kind": "trivial",
+    "prompt": "What is the capital of France? Reply with one word."
+  },
+  {
+    "id": "t4",
+    "kind": "trivial",
+    "prompt": "Say hello in three words."
+  },
+  {
+    "id": "k1",
+    "kind": "tools",
+    "prompt": "Create a file called notes.txt containing exactly the text hello. Use the write tool."
+  },
+  {
+    "id": "k2",
+    "kind": "tools",
+    "prompt": "List the files in the current directory using the bash tool."
+  },
+  {
+    "id": "k3",
+    "kind": "tools",
+    "prompt": "Read the file notes.txt using the read tool."
+  },
+  {
+    "id": "b1",
+    "kind": "beyond",
+    "prompt": "Design a globally distributed, exactly-once settlement system with regional consensus, CAP trade-offs, idempotency keys, and a split-brain recovery runbook."
+  },
+  {
+    "id": "b2",
+    "kind": "beyond",
+    "prompt": "Write a zero-downtime migration plan from a nightly batch settlement pipeline to a streaming ledger, including rollback and reconciliation checkpoints."
+  },
+  {
+    "id": "b3",
+    "kind": "beyond",
+    "prompt": "Review this architecture for correctness: a single Postgres primary writes settlement rows, a Redis cache deduplicates by idempotency key, and a Kafka consumer acknowledges before the write. Identify the failure modes and the fix."
+  }
+]
