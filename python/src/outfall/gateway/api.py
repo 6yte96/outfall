@@ -86,6 +86,7 @@ def sanitized_config(router: Any) -> dict[str, Any]:
         "gate": _gate_block(router),
         "teacher": _dump(router.config.teacher),
         "knowledge": _dump(router.config.knowledge),
+        "decisionLog": _dump(router.config.decision_log),
         "systemPrompt": router.config.system_prompt,
     }
 
@@ -490,6 +491,21 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             return False, "systemPrompt must be a string or null"
         patch["systemPrompt"] = sp
 
+    if "decisionLog" in b:
+        dl = b["decisionLog"]
+        if not isinstance(dl, dict):
+            return False, "decisionLog must be an object"
+        dl_out: dict[str, Any] = {}
+        if "enabled" in dl:
+            if not isinstance(dl["enabled"], bool):
+                return False, "decisionLog.enabled must be a boolean"
+            dl_out["enabled"] = dl["enabled"]
+        if "path" in dl:
+            if dl["path"] is not None and not isinstance(dl["path"], str):
+                return False, "decisionLog.path must be a string or null"
+            dl_out["path"] = dl["path"]
+        patch["decisionLog"] = dl_out
+
     return True, patch
 
 
@@ -665,6 +681,31 @@ async def handle_api_audit(gw: Any, request: Request) -> Any:
     path = privacy.audit_log_path if privacy else None
     entries = await read_audit_log(path, limit, outcome, q)
     return JSONResponse({"entries": entries, "total": len(entries)})
+
+
+async def handle_api_decisions(gw: Any, request: Request) -> Any:
+    """Shadow decision records: what the router chose, and why.
+
+    Observation only — nothing in the record is read back to route a turn. The
+    endpoint exists so the policy work (which signals predict an escalation) and
+    the lesson candidates can be inspected without opening the JSONL.
+    """
+    params = request.query_params
+    try:
+        limit = min(int(params.get("limit", "100")), 1000)
+    except ValueError:
+        limit = 100
+    log = getattr(gw.router, "decisions", None)
+    records = log.read(limit) if log is not None else []
+    summary = log.summary() if log is not None else {}
+    return JSONResponse(
+        {
+            "records": records,
+            "summary": summary,
+            "path": getattr(log, "path", None),
+            "enabled": bool(getattr(log, "enabled", False)),
+        }
+    )
 
 
 async def handle_api_crossings(gw: Any, request: Request) -> Any:

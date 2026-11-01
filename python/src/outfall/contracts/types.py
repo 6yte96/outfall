@@ -325,6 +325,20 @@ class RequestLogConfig(BaseModel):
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
 
+class DecisionLogConfig(BaseModel):
+    """Shadow decision records (`contracts/decision_record.py`, lens D1–D4).
+
+    On by default: it is local-only, owner-only, and carries no task text. It is
+    the measurement the escalation policy and the lesson store are built on, so
+    an install that never records also never learns.
+    """
+
+    path: str | None = None
+    enabled: bool = True
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
 # ---------------------------------------------------------------------------
 # Teacher chain + knowledge (ASK/AID — competency aid)
 # ---------------------------------------------------------------------------
@@ -359,6 +373,7 @@ class RouterConfig(BaseModel):
     legacy_delegation: bool | None = Field(default=None, alias="legacyDelegation")
     style: ResponseStyleConfig | None = None
     request_log: RequestLogConfig | None = Field(default=None, alias="requestLog")
+    decision_log: DecisionLogConfig | None = Field(default=None, alias="decisionLog")
     teacher: TeacherConfig | None = None
     knowledge: KnowledgeConfig | None = None
     # Optional system prompt prepended to the worker prompt, defining the
@@ -415,6 +430,7 @@ __all__ = [
     "DEFAULT_WORKER_PORT",
     "Artifact",
     "ContextItem",
+    "DecisionLogConfig",
     "Delegation",
     "DelegationConfig",
     "DelegationDefaults",

@@ -19,6 +19,10 @@ const state = {
   crossings: [],
   crossingsSummary: null,
   crossingsAt: 0,
+  decisions: [],
+  decisionsSummary: null,
+  decisionsPath: null,
+  decisionsAt: 0,
   evFilter: "all",
   evPaused: false,
   auditOutcome: "",
@@ -164,7 +168,7 @@ $("token-input").addEventListener("keydown", (e) => {
 
 /* ------------------------------------------------------------- tabs */
 
-const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "crossings", "config"];
+const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "crossings", "decisions", "config"];
 
 function switchTab(tab, silent) {
   if (!PANELS.includes(tab)) tab = "overview";
@@ -188,6 +192,7 @@ function switchTab(tab, silent) {
     loadAudit();
   }
   if (tab === "crossings") loadCrossings();
+  if (tab === "decisions") loadDecisions();
   if (tab === "config") loadConfig();
   if (tab === "providers") loadProviders();
   if (tab === "chat") renderChatModels();
@@ -1706,6 +1711,59 @@ $("audit-q").addEventListener("input", () => {
     loadAudit();
   }, 300);
 });
+
+/* ------------------------------------------------------------ decisions */
+
+async function loadDecisions() {
+  try {
+    const out = await api("/api/decisions?limit=200");
+    if (!out) return;
+    state.decisions = out.records || [];
+    state.decisionsSummary = out.summary || null;
+    state.decisionsPath = out.path || null;
+    state.decisionsAt = Date.now();
+    renderDecisions();
+  } catch (err) {
+    toastOnce("decisions", "decisions: " + String(err.message || err));
+  }
+}
+
+function renderDecisions() {
+  const rows = $("decisions-rows");
+  const records = state.decisions;
+  const s = state.decisionsSummary || {};
+  rows.innerHTML = "";
+  $("decisions-count").textContent =
+    records.length + " records" + (state.decisionsAt ? " · updated " + fmtAgo(state.decisionsAt) : "");
+  const modes = s.byMode || {};
+  $("decisions-summary").textContent =
+    (modes.answer || 0) + " answer · " + (modes.help || 0) + " help · " + (modes.delegate || 0) +
+    " delegate · avg complexity " + (typeof s.avgComplexity === "number" ? s.avgComplexity.toFixed(2) : "—") +
+    " · " + (s.lessonCandidates || 0) + " lesson candidates";
+  $("decisions-empty").classList.toggle("hidden", records.length > 0);
+  for (const r of records) {
+    const inferred = (r.selfAssessment || {}).inferred || {};
+    const declared = (r.selfAssessment || {}).declared;
+    const d = r.decision || {};
+    const o = r.outcome || {};
+    const x = r.crossing || {};
+    const lesson = r.lesson || {};
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(r.ts))}</td>
+      <td>${esc((r.turn || {}).kind || "?")}${(r.turn || {}).tools ? " · " + (r.turn || {}).tools + " tools" : ""}</td>
+      <td style="white-space:nowrap">${typeof inferred.score === "number" ? inferred.score.toFixed(2) : "—"}${declared ? " · declared" : ""}</td>
+      <td class="model-id">${esc((inferred.signals || []).join(", ") || "—")}</td>
+      <td><span class="badge">${esc(d.mode || "?")}</span></td>
+      <td>${esc(d.reason || "—")}</td>
+      <td>${esc(o.kind || "—")}${o.recovered ? " · after failure" : ""}${o.latencyMs != null ? " · " + o.latencyMs + " ms" : ""}</td>
+      <td style="white-space:nowrap">${x.tier ? esc(x.tier) + " · " + (x.chars || 0) + " chars · " + pct(x.keptFraction) : "—"}</td>
+      <td>${lesson.candidate ? '<span class="badge">' + esc(lesson.state || "candidate") + "</span>" : "—"}</td>`;
+    rows.appendChild(tr);
+  }
+}
+
+$("decisions-refresh").addEventListener("click", loadDecisions);
 
 /* ------------------------------------------------------------- crossings */
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 from outfall.contracts import (
+    DecisionLogConfig,
     DelegationConfig,
     DelegationTarget,
     KnowledgeConfig,
@@ -190,6 +191,14 @@ class ConfigManager:
     @request_log.setter
     def request_log(self, value: object) -> None:
         self._replace(requestLog=value)
+
+    @property
+    def decision_log(self) -> DecisionLogConfig | None:
+        return self._cfg.decision_log
+
+    @decision_log.setter
+    def decision_log(self, value: object) -> None:
+        self._replace(decisionLog=value)
 
     @property
     def teacher(self) -> TeacherConfig | None:

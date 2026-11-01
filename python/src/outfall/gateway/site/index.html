@@ -83,6 +83,7 @@
     <button data-tab="events" class="tab">Events</button>
     <button data-tab="audit" class="tab">Audit</button>
     <button data-tab="crossings" class="tab">Crossings</button>
+    <button data-tab="decisions" class="tab">Decisions</button>
     <button data-tab="config" class="tab">Config</button>
   </nav>
 
@@ -446,6 +447,44 @@
       </div>
       <div class="empty hidden" id="crossings-empty">Nothing has crossed. A worker-authored handover will appear here before it is sent.</div>
       <pre class="console hidden" id="crossings-detail"></pre>
+    </section>
+  </section>
+
+  <section class="panel-view" id="tab-decisions">
+    <div class="page-head">
+      <div>
+        <h1>Decisions</h1>
+        <p class="page-sub">What the router chose on each turn — answer locally, borrow instruction, or delegate — and the signals it saw. Shadow records: written after routing, never read back to route.</p>
+      </div>
+      <div class="row gap wrap">
+        <span class="micro-label" id="decisions-summary">—</span>
+        <button class="btn ghost sm" id="decisions-refresh">refresh</button>
+      </div>
+    </div>
+    <section class="block">
+      <div class="block-head">
+        <h2>Decision log</h2>
+        <span class="micro-label" id="decisions-count">—</span>
+      </div>
+      <div class="table-wrap">
+        <table id="decisions-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Turn</th>
+              <th>Complexity</th>
+              <th>Signals</th>
+              <th>Decision</th>
+              <th>Why</th>
+              <th>Outcome</th>
+              <th>Crossed</th>
+              <th>Lesson</th>
+            </tr>
+          </thead>
+          <tbody id="decisions-rows"></tbody>
+        </table>
+      </div>
+      <div class="empty hidden" id="decisions-empty">No decisions recorded yet. A turn will appear here as soon as one is routed.</div>
     </section>
   </section>
 

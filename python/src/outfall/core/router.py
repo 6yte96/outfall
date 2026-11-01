@@ -28,6 +28,11 @@ from outfall.contracts import (
     RouterEvent,
     StyleMode,
 )
+from outfall.contracts.decision_record import (
+    DecisionMode,
+    OutcomeKind,
+    build_decision_record,
+)
 from outfall.contracts.tool_calls import serialize_tool_calls
 from outfall.core.brief import attach_material, brief_nudge, inspect_brief
 from outfall.core.config import ConfigManager
@@ -40,6 +45,7 @@ from outfall.core.decision import (
     parse_ask,
     strip_control_tokens,
 )
+from outfall.core.decisions import DecisionLog
 from outfall.core.handover import (
     MAX_HANDOVER_CHARS,
     attachment_budget,
@@ -474,6 +480,17 @@ class Outfall:
         if rl_cfg and rl_cfg.enabled:
             rl_path = rl_cfg.path if rl_cfg.path is not None else f"{config.source_path}.requests.jsonl"
         self.request_log = deps.request_log or RequestLog(rl_path)
+        # Shadow decision records (lens P4). Written, never read back to route:
+        # they are the measurement for the escalation policy and the seed of the
+        # lesson store, so a failure to write one must not disturb a turn.
+        dl_cfg = config.decision_log
+        dl_path: str | None = None
+        if dl_cfg is None or dl_cfg.enabled:
+            dl_path = (
+                (dl_cfg.path if dl_cfg and dl_cfg.path is not None else None)
+                or f"{config.source_path}.decisions.jsonl"
+            )
+        self.decisions = DecisionLog(dl_path)
         # The ledger that answers "what left?" is independent of the gate's
         # redaction switch: turning redaction off must not turn the record off.
         self.crossings = CrossingLedger(self._crossing_path(config))
@@ -713,7 +730,19 @@ class Outfall:
     # ------------------------------------------------------------------
 
     async def chat(self, message: str, opts: ChatOptions | None = None) -> ChatResult:
+        """Route one CLI/one-shot message, then record the decision (shadow)."""
         opts = opts or ChatOptions()
+        started = time.monotonic()
+        result = await self._chat(message, opts)
+        self._note_decision(
+            [{"role": "user", "content": message}],
+            ChatMessagesOptions(),
+            result,
+            int((time.monotonic() - started) * 1000),
+        )
+        return result
+
+    async def _chat(self, message: str, opts: ChatOptions) -> ChatResult:
         emit = opts.on_event or (lambda ev: None)
         events: list[RouterEvent] = []
         task_id = str(uuid.uuid4())
@@ -779,7 +808,76 @@ class Outfall:
         messages: list[ChatMessage],
         opts: ChatMessagesOptions | None = None,
     ) -> ChatResult:
+        """Route one turn, then write its shadow decision record.
+
+        The record is observation only (`docs/ARCHITECTURE-LENS.md` P4): it is
+        written after routing and read back by nothing, so it cannot change what
+        the router does. Keeping it in a wrapper rather than at each `return`
+        means a new exit path cannot silently skip the measurement.
+        """
         opts = opts or ChatMessagesOptions()
+        started = time.monotonic()
+        result = await self._chat_messages(messages, opts)
+        self._note_decision(messages, opts, result, int((time.monotonic() - started) * 1000))
+        return result
+
+    def _note_decision(
+        self,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+        result: ChatResult,
+        elapsed_ms: int,
+    ) -> None:
+        """Assemble and append one record. Best-effort; never raises."""
+        try:
+            if not self.decisions.enabled:
+                return
+            tool_turn = self._is_agentic(messages, opts)
+            status = result.status
+            if result.private:
+                mode: DecisionMode = "answer"
+                outcome: OutcomeKind = "stayed"
+                reason = "private task stayed local"
+            elif result.crossed:
+                mode = "delegate"
+                outcome = "delegated"
+                reason = "worker delegated the work"
+            elif status is not None and status >= 400:
+                mode = "answer"
+                outcome = "refused"
+                reason = "turn refused before the runtime"
+            elif status is not None:
+                mode = "answer"
+                outcome = "failed"
+                reason = "turn failed"
+            else:
+                mode = "answer"
+                outcome = "answered"
+                reason = "tool turn relayed" if tool_turn else "worker answered"
+            record = build_decision_record(
+                ts=_utc_now(),
+                task_id=result.task_id or "",
+                messages=messages,
+                tools=opts.tools,
+                turn_kind="tool" if tool_turn else "prose",
+                mode=mode,
+                reason=reason,
+                outcome_kind=outcome,
+                latency_ms=elapsed_ms,
+                status=status,
+                crossed=bool(result.crossed),
+                crossing=result.crossing,
+                tenant="local",
+            )
+            self.decisions.record(record)
+        except Exception as err:  # noqa: BLE001 — shadow telemetry must not break a turn
+            print(f"[outfall] decision record failed: {err}", file=sys.stderr)
+
+    async def _chat_messages(
+        self,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+    ) -> ChatResult:
         emit = opts.on_event or (lambda ev: None)
         events: list[RouterEvent] = []
         task_id = str(uuid.uuid4())

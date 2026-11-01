@@ -19,6 +19,7 @@ if TYPE_CHECKING:  # keeps the names visible to mypy and to editors
     from outfall.contracts.types import (
         Artifact,
         ContextItem,
+        DecisionLogConfig,
         Delegation,
         DelegationConfig,
         DelegationDefaults,
@@ -62,6 +63,7 @@ __all__ = [
     "ProviderConfig",
     "ProviderPricing",
     "ProviderQuota",
+    "DecisionLogConfig",
     "RequestLogConfig",
     "ResponseFormat",
     "ResponseStyleConfig",

@@ -25,6 +25,7 @@ from .api import (
     handle_api_audit,
     handle_api_config,
     handle_api_crossings,
+    handle_api_decisions,
     handle_api_events,
     handle_api_status,
     handle_dashboard,
@@ -619,6 +620,10 @@ class LlmGateway:
         @app.get("/api/audit")
         async def api_audit(request: Request) -> Any:
             return await handle_api_audit(self, request)
+
+        @app.get("/api/decisions")
+        async def api_decisions(request: Request) -> Any:
+            return await handle_api_decisions(self, request)
 
         @app.get("/api/crossings")
         async def api_crossings(request: Request) -> Any:
