@@ -33,6 +33,7 @@ from outfall.contracts.decision_record import (
     DeclaredAssessment,
     OutcomeKind,
     build_decision_record,
+    tool_results_look_failed,
 )
 from outfall.contracts.tool_calls import serialize_tool_calls
 from outfall.core.brief import attach_material, brief_nudge, inspect_brief
@@ -371,6 +372,9 @@ class ChatResult:
     # True only when a prepared crossing record was written and the provider
     # was called. `crossing` is the public summary from that record.
     crossed: bool = False
+    # True when this turn borrowed instruction (Mode 1) and applied it locally.
+    # A relay turn can never be both helped and crossed: help keeps the work in.
+    helped: bool = False
     crossing: dict[str, Any] | None = None
 
 
@@ -512,6 +516,8 @@ class Outfall:
             KnowledgeStore(kcfg.dir, kcfg.top_k, kcfg.max_notes, kcfg.staleness_days) if kcfg else None
         )
         self._ask_cache: dict[str, str] = {}
+        # How many times each task has borrowed instruction (teacher.maxAsksPerTask).
+        self._ask_counts: dict[str, int] = {}
         self._ask_stats: dict[str, int] = {"knowledgeHits": 0, "remoteAsks": 0, "cacheHits": 0, "rejected": 0}
 
         # Testing seam: swap the whole worker system prompt at runtime.
@@ -925,6 +931,10 @@ class Outfall:
                 mode: DecisionMode = "answer"
                 outcome: OutcomeKind = "stayed"
                 reason = "private task stayed local"
+            elif result.helped:
+                mode = "help"
+                outcome = "helped"
+                reason = "recovery-help"
             elif result.crossed:
                 mode = "delegate"
                 outcome = "delegated"
@@ -1427,6 +1437,79 @@ class Outfall:
             )
         return await self._relay_local(messages, opts, track, events)
 
+    def _relay_goal(self, messages: list[ChatMessage]) -> str:
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                text = m.get("content")
+                if isinstance(text, str):
+                    return text
+                if isinstance(text, list):
+                    return " ".join(
+                        str(p.get("text", "")) for p in text if isinstance(p, dict)
+                    )
+        return ""
+
+    def _tool_error_class(self, messages: list[ChatMessage]) -> str:
+        for m in reversed(messages):
+            if m.get("role") == "tool":
+                text = m.get("content")
+                line = text.splitlines()[0] if isinstance(text, str) and text else ""
+                if line:
+                    return line[:120]
+        return ""
+
+    async def _relay_guide(
+        self,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+        track: Callable[[RouterEvent], None],
+    ) -> str | None:
+        """Borrow instruction for a relay turn that follows a failed tool.
+
+        Returns the guide to append for the worker, or None. Bounded by
+        `teacher.maxAsksPerTask`, off by default, and gated like any other
+        outbound call (the envelope is all that leaves).
+        """
+        teacher = self.config.teacher
+        if teacher is None or teacher.auto_ask != "on-tool-error":
+            return None
+        if not tool_results_look_failed(messages):
+            return None
+
+        goal = self._relay_goal(messages)
+        chain = self._build_teacher_chain(goal)
+        if not chain:
+            return None
+
+        key = opts.task_id or "turn"
+        used = self._ask_counts.get(key, 0)
+        if used >= max(1, teacher.max_asks_per_task):
+            return None
+        self._ask_counts[key] = used + 1
+
+        tools = [
+            str((t.get("function") or {}).get("name") or "")
+            for t in (opts.tools or [])
+            if isinstance(t, dict)
+        ]
+        out = await self._ask_help(
+            goal,
+            [t for t in tools if t],
+            track,
+            attempt=used + 1,
+            error_class=self._tool_error_class(messages),
+        )
+        if out is None:
+            return None
+        instruction = str(out.get("instruction") or "").strip()
+        if not instruction:
+            return None
+        return (
+            "A teacher returned this instruction for the failed step. Apply it with "
+            "your tools, then continue the task. Do not repeat the failing call "
+            "unchanged.\n\n" + instruction
+        )
+
     async def _relay_local(
         self,
         messages: list[ChatMessage],
@@ -1474,6 +1557,17 @@ class Outfall:
             context_max = max(runtime_max, config_max)
         else:
             context_max = runtime_max if runtime_max > 0 else config_max
+        # Mode 1 on a relay turn. The harness owns the loop, so the worker cannot
+        # emit ASK here — but a failed tool result is the same wall, observed
+        # rather than declared. Borrow instruction, keep the work: the guide is
+        # appended for the worker only, and nothing about the conversation
+        # crosses.
+        helped = False
+        guide = await self._relay_guide(messages, opts, track)
+        if guide:
+            worker_messages.append({"role": "system", "content": guide})
+            helped = True
+
         needed = _estimate_prompt_tokens(worker_messages, opts.tools)
         if needed + MIN_OUTPUT_TOKENS > context_max:
             tool_note = f" + {len(opts.tools)} tool definition(s)" if opts.tools else ""
@@ -1549,6 +1643,7 @@ class Outfall:
             events=events,
             cost_tracker=self.cost_tracker,
             finish_reason=gen.finish_reason,
+            helped=helped,
         )
 
     # ------------------------------------------------------------------
@@ -2168,6 +2263,23 @@ class Outfall:
                 error=_error_detail(err),
             )
 
+    async def _record_ask_failure(
+        self,
+        record: CrossingRecord,
+        track: Callable[[RouterEvent], None],
+        error: str,
+        *,
+        tokens_in: int | None = None,
+        tokens_out: int | None = None,
+    ) -> None:
+        """Close out a prepared ask that produced no usable instruction."""
+        try:
+            await self._record_result(
+                record, track, ok=False, error=error, tokens_in=tokens_in, tokens_out=tokens_out
+            )
+        except Exception as err:  # noqa: BLE001 — a failed result write must not mask the ask failure
+            print(f"[outfall] ask result record failed: {err}", file=sys.stderr)
+
     async def _record_result(
         self,
         record: CrossingRecord,
@@ -2375,6 +2487,9 @@ class Outfall:
         tools: list[str],
         track: Callable[[RouterEvent], None],
         force: bool = False,
+        *,
+        attempt: int | None = None,
+        error_class: str = "",
     ) -> dict | None:
         """Ask the teacher chain for instructions; never for work.
 
@@ -2416,7 +2531,14 @@ class Outfall:
             return None
 
         # 3. canonical envelope + privacy gate
-        env = canonical_envelope({"goal": goal, "tools": tools, "attempt": None, "errorClass": None})
+        env = canonical_envelope(
+            {
+                "goal": goal,
+                "tools": tools,
+                "attempt": attempt,
+                "errorClass": error_class or None,
+            }
+        )
         task_id = str(uuid.uuid4())
         # Same reversible placeholders as the delegation path: the teacher only
         # sees the generalised envelope, and its instruction is rehydrated
@@ -2514,6 +2636,35 @@ class Outfall:
                 )
                 continue
             self._ask_stats["remoteAsks"] += 1
+            # An ask is an outbound call, so it gets the same promise as a
+            # delegation: a prepared record with the exact payload before the
+            # provider is called, and no record means no call.
+            ask_record = CrossingRecord.prepared(
+                task_id=task_id,
+                kind="ask",
+                attempt=attempt or 1,
+                provider=target.provider,
+                model=target.model,
+                reason=goal,
+                task_chars=len(goal),
+                crossed_chars=len(env),
+                payload=ask_messages,
+                max_output_tokens=800,
+                pricing=pricing_for(self.config, target.provider),
+            )
+            try:
+                await self.crossings.write(ask_record)
+            except CrossingLogError as err:
+                self.quota.release(reservation)
+                self._ask_stats["rejected"] += 1
+                track(
+                    create_event(
+                        "ask_rejected",
+                        {"goal": goal, "reason": f"ledger unwritable: {err}"},
+                    )
+                )
+                return None
+            track(create_event("crossing_recorded", {**ask_record.to_dict(include_payload=False)}))
             track(
                 create_event(
                     "ask_sent",
@@ -2534,17 +2685,39 @@ class Outfall:
                         ProviderCallOptions(max_tokens=800, temperature=0.3),
                     )
             except asyncio.CancelledError:
+                await self._record_ask_failure(ask_record, track, "cancelled")
                 self.quota.release(reservation)
                 raise
-            except Exception:
+            except Exception as err:
+                # A prepared record with no result is a ledger that cannot answer
+                # "what happened to this call" — the same reason delegation records
+                # its failures instead of only its wins.
+                await self._record_ask_failure(ask_record, track, str(err) or type(err).__name__)
                 self.quota.release(reservation)
                 prev = target
                 continue
             if not res.content.strip():
+                await self._record_ask_failure(
+                    ask_record,
+                    track,
+                    "empty answer: the teacher returned no content",
+                    tokens_in=res.tokens_in,
+                    tokens_out=res.tokens_out,
+                )
                 self.quota.release(reservation)
                 prev = target
                 continue
             aid = vault.rehydrate(res.content.strip())
+
+            await self._record_result(
+                ask_record,
+                track,
+                ok=True,
+                latency_ms=res.latency_ms,
+                tokens_in=res.tokens_in,
+                tokens_out=res.tokens_out,
+                cost=res.cost,
+            )
 
             self.cost_tracker.record(
                 CallRecord(

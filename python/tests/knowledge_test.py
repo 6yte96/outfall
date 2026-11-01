@@ -61,3 +61,18 @@ def test_exact_signature_beats_a_fuzzy_match(tmp_path: Path) -> None:
     got = store.recall("deploy the staging service", ["bash"])
     assert got[0]["signature"] == exact_sig
     assert got[0]["instruction"] == "staging instructions"
+
+
+def test_a_note_for_one_task_is_not_served_for_another(tmp_path: Path) -> None:
+    """The measured bug: a lesson about running tests was served for "install the
+    project dependencies" because both sentences share the word "the"."""
+    store = KnowledgeStore(str(tmp_path / "knowledge"))
+    store.write("run the test suite", ["bash"], "pytest -q")
+    assert store.recall("install the project dependencies", ["bash"]) == []
+
+
+def test_a_paraphrase_of_the_same_task_still_matches(tmp_path: Path) -> None:
+    store = KnowledgeStore(str(tmp_path / "knowledge"))
+    store.write("deploy the staging service", ["bash"], "kubectl apply -k staging")
+    got = store.recall("deploy staging service", ["bash"])
+    assert got and got[0]["instruction"] == "kubectl apply -k staging"

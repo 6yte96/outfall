@@ -27,6 +27,25 @@ def _norm_tokens(text: str) -> set[str]:
     return set(_WORD_RE.findall(text.lower()))
 
 
+#: Words that carry no intent. They stay in the signature (changing it would
+#: orphan every note already on disk) but are dropped from *similarity*, where a
+#: shared "the" was enough to serve one task's lesson for another.
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "at", "by", "for", "from", "in", "is", "it", "my", "of",
+        "on", "or", "the", "this", "that", "to", "with",
+    }
+)
+
+#: How much two goals must share before a note is served for one of them. The
+#: exact signature is checked first, so this only governs paraphrase matching.
+MIN_RECALL_SCORE = 0.5
+
+
+def _content_tokens(text: str) -> set[str]:
+    return _norm_tokens(text) - _STOPWORDS
+
+
 def signature_for(goal: str, tools: list[str]) -> str:
     """Normalized intent + tool-set hash → stable note key."""
     intent = "_".join(sorted(_norm_tokens(goal)))
@@ -129,19 +148,22 @@ class KnowledgeStore:
                 self._touch(exact["signature"])
             return [exact]
 
-        want = _norm_tokens(goal)
+        want = _content_tokens(goal)
+        if not want:
+            # Nothing but stopwords: no paraphrase to match on.
+            return []
         want_tools = set(tools)
         scored: list[tuple[float, dict]] = []
         for note in self._list_notes():
             if self._is_stale(note, self._staleness_days):
                 continue
             note_tools = set(note.get("tools") or [])
-            score = _jaccard(want, _norm_tokens(note.get("goal", "")))
+            score = _jaccard(want, _content_tokens(note.get("goal", "")))
             if want_tools and note_tools:
                 score = score * 0.7 + _jaccard(want_tools, note_tools) * 0.3
             elif want_tools or note_tools:
                 score *= 0.5
-            if score > 0:
+            if score >= MIN_RECALL_SCORE:
                 scored.append((score, note))
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [note for _, note in scored[: self._top_k]]

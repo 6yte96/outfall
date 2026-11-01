@@ -168,3 +168,46 @@ n = 10 (plus 2 recovery turns in a separate pass), one worker, one remote, one
 run. The rates are indicative, not statistical. The value of the run is the *shape* of the result — flat estimate,
 declaration carrying the decision, relay turns local — each of which a larger run
 can confirm or overturn.
+
+---
+
+## v3 — Mode 1 on a relay turn, and one bug it exposed
+
+With the policy in place (`core/escalation.py`) and `teacher.autoAsk:
+"on-tool-error"`, the same `r1` task was re-run.
+
+| | before (blind retry) | after (Mode 1) |
+|---|---|---|
+| mode | answer | **help** |
+| recovered | true | true |
+| latency | 72,967 ms | 92,740 ms |
+| ledger | — | **prepared + result, `kind: ask`**, 573 tokens out |
+
+The turn still stayed local (`crossed: false`): the teacher returned an
+*instruction*, the worker applied it with its own tools. That is the Mode 1
+bargain, and it now has a record and a number.
+
+**The bug the run exposed.** The first "help" on `r1` produced no teacher call
+and no ledger row — it was served from the knowledge directory. The note had been
+learned for *"run the test suite"* and was served for *"install the project
+dependencies"* because knowledge recall used a Jaccard score with **no threshold**,
+so the shared word "the" was enough.
+
+Fixed in `core/knowledge.py`: stopwords are dropped for similarity (they stay in
+the signature, so existing notes are not orphaned) and a paraphrase must score at
+least `0.5`. A note for one task is no longer served for another, and
+`test_a_note_for_one_task_is_not_served_for_another` pins the exact case.
+
+Also fixed while closing the ledger loop: a failed ask now writes a **result** row
+(`ok: false`, with the error) instead of leaving a prepared record dangling.
+
+### Where the policy stands
+
+| Signal | Role | Evidence |
+|---|---|---|
+| `declared: delegate` | **decides** | escalation followed it; 0/4 trivial |
+| `recovered` (failed tool) | **decides** (help) | 2/2 recovery turns, now 1/1 helped |
+| `score` | **recorded prior only** | flat 0.00 across the first run |
+
+The policy is one pure function with a table test per rule, so the next evidence
+changes a rule, not a code path.

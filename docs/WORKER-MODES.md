@@ -158,7 +158,7 @@ Better hardware buys a better brief, not a safer one.
 | Deterministic floor (generalise → redact → block) | both | shipped |
 | `ASK`/`AID` teacher chain, knowledge directory | 1 | shipped, user-triggered only |
 | **Worker authors the payload** | 2 | **shipped — §5** |
-| Worker auto-asks when stuck | 1 | not started (needs a turn boundary) |
+| Worker auto-asks when stuck | 1 | shipped — prose (an `ASK` line) and relay (a failed tool result, `teacher.autoAsk`) |
 | Subagent process per delegation | 2 | not started (M12) |
 | Light fine-tune of the worker | both | spec + dataset + Kaggle runs; **no scored adapter yet** |
 

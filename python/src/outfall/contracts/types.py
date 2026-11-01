@@ -347,6 +347,10 @@ class DecisionLogConfig(BaseModel):
 class TeacherConfig(BaseModel):
     targets: list[DelegationTarget] = Field(default_factory=list)
     max_asks_per_task: int = Field(default=2, alias="maxAsksPerTask")
+    #: When to borrow instruction automatically rather than only on request.
+    #: `off` is the default: auto-ask is an outbound call, so it is opt-in.
+    #: `on-tool-error` asks once when a relay turn arrives after a failed tool.
+    auto_ask: Literal["off", "on-tool-error"] = Field(default="off", alias="autoAsk")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
