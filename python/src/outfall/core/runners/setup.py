@@ -215,7 +215,23 @@ class SetupManager:
     # ------------------------------------------------------------------
 
     def first_run(self) -> bool:
-        return not os.path.isfile(self.marker_path)
+        """Whether the first-run wizard should open.
+
+        A missing marker is necessary but not sufficient: a worker that is
+        already loaded means the install works, and showing an install wizard on
+        top of a running worker is noise (it hid a working dashboard on a fresh
+        Colab session, where the marker never survives).
+        """
+        if os.path.isfile(self.marker_path):
+            return False
+        local = getattr(getattr(self.manager, "router", None), "local", None)
+        if local is not None:
+            try:
+                if local.stats().status in ("ready", "loaded"):
+                    return False
+            except Exception:  # noqa: BLE001 — a stats hiccup must not gate setup
+                return True
+        return True
 
     def chosen(self) -> dict | None:
         try:

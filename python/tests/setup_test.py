@@ -256,3 +256,33 @@ def test_setup_install_blocked_on_read_only(tmp_path) -> None:  # noqa: ANN001
         assert client.post("/api/setup/install", json={"provider": "llama.cpp"}, headers=h).status_code == 403
         assert client.post("/api/setup/complete", json={"skipped": True}, headers=h).status_code == 403
     asyncio.run(gw.router.stop())
+
+
+def test_a_running_worker_is_not_a_first_run(tmp_path) -> None:  # noqa: ANN001
+    """A working install must not be covered by the install wizard.
+
+    The marker does not survive an ephemeral runtime (a fresh Colab session), so
+    a missing marker alone used to hide a perfectly working dashboard behind the
+    setup modal.
+    """
+
+    class _Stats:
+        status = "ready"
+
+    class _Local:
+        def stats(self):  # noqa: ANN201
+            return _Stats()
+
+    class _Router:
+        local = _Local()
+
+    class _Manager(_StubManager):
+        router = _Router()
+
+    sm = SetupManager(_Manager(tmp_path), setup_dir=str(tmp_path / "setup"))
+    assert sm.first_run() is False
+
+
+def test_a_fresh_install_with_no_worker_is_still_first_run(tmp_path) -> None:  # noqa: ANN001
+    sm = SetupManager(_StubManager(tmp_path), setup_dir=str(tmp_path / "setup"))
+    assert sm.first_run() is True
