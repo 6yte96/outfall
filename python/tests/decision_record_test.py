@@ -395,3 +395,81 @@ async def test_the_decisions_endpoint_serves_records_and_a_summary(tmp_path) -> 
     finally:
         await gw.close()
         await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# The declared move — the worker's own statement, recorded not obeyed
+# ---------------------------------------------------------------------------
+
+
+async def test_a_delegation_records_the_workers_own_declaration(tmp_path) -> None:
+    remote = AnsweringRemote()
+    router = await Outfall.init(
+        _config(tmp_path), RouterDeps(local=_worker("sketch an exactly-once ledger"), remotes=[remote])
+    )
+    router.config.delegation = {
+        "targets": [{"taskPattern": ".*", "provider": "remote", "model": "m"}],
+        "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+    }
+    try:
+        await router.chat("design a distributed settlement system")
+    finally:
+        await router.stop()
+
+    declared = _records(tmp_path)[0]["selfAssessment"]["declared"]
+    assert declared["mode"] == "delegate"
+    assert declared["why"], "a delegation carries the brief that crossed"
+    assert len(declared["why"]) <= MAX_DECLARED_CHARS
+
+
+async def test_a_local_answer_records_an_answer_declaration(tmp_path) -> None:
+    router = await Outfall.init(_config(tmp_path), RouterDeps(local=FakeLocal(["42"])))
+    try:
+        await router.chat("what is 12+30")
+    finally:
+        await router.stop()
+    assert _records(tmp_path)[0]["selfAssessment"]["declared"]["mode"] == "answer"
+
+
+async def test_a_tool_turn_has_no_declared_move(tmp_path) -> None:
+    """The harness owns a relay turn, so there is no worker move to record."""
+    from outfall.providers.local.base import GenerateResult
+
+    call = {"id": "c1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}
+    local = FakeLocal([GenerateResult(text="", tool_calls=[call])])
+    router = await Outfall.init(_config(tmp_path), RouterDeps(local=local))
+    try:
+        await router.chat_messages([{"role": "user", "content": "list"}], ChatMessagesOptions(tools=[TOOL]))
+    finally:
+        await router.stop()
+    assert _records(tmp_path)[0]["selfAssessment"]["declared"] is None
+
+
+async def test_a_private_turn_has_no_declared_move(tmp_path) -> None:
+    router = await Outfall.init(_config(tmp_path), RouterDeps(local=FakeLocal(["secret"])))
+    try:
+        await router.chat("private", ChatOptions(private=True))
+    finally:
+        await router.stop()
+    assert _records(tmp_path)[0]["selfAssessment"]["declared"] is None
+
+
+async def test_the_declaration_is_recorded_but_does_not_change_routing(tmp_path) -> None:
+    """D1: a declaration is an opinion, not a command."""
+    remote = AnsweringRemote()
+    router = await Outfall.init(
+        _config(tmp_path), RouterDeps(local=FakeLocal(["answered locally"]), remotes=[remote])
+    )
+    router.config.delegation = {
+        "targets": [{"taskPattern": ".*", "provider": "remote", "model": "m"}],
+        "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+    }
+    try:
+        res = await router.chat("simple question")
+        assert res.crossed is False
+        assert remote.calls == 0
+    finally:
+        await router.stop()
+    row = _records(tmp_path)[0]
+    assert row["decision"]["mode"] == "answer"
+    assert row["selfAssessment"]["declared"]["mode"] == "answer"

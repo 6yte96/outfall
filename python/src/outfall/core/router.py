@@ -30,6 +30,7 @@ from outfall.contracts import (
 )
 from outfall.contracts.decision_record import (
     DecisionMode,
+    DeclaredAssessment,
     OutcomeKind,
     build_decision_record,
 )
@@ -834,6 +835,27 @@ class Outfall:
         )
         return result
 
+    @staticmethod
+    def _declared_move(result: ChatResult, tool_turn: bool) -> DeclaredAssessment | None:
+        """The worker's own statement of what it chose, when it made one.
+
+        A prose turn already carries a declaration: the worker either answered or
+        wrote `DELEGATE <brief>`. That is the conscious move this product wants
+        recorded, and it needs no new protocol line. A tool turn has no such move
+        by design (the harness owns the loop), so it stays null rather than
+        inventing a signal — `inferred` still covers it.
+        """
+        if result.private or tool_turn:
+            return None
+        if result.crossed:
+            brief = ""
+            if result.crossing:
+                brief = str(result.crossing.get("reason") or "")
+            return DeclaredAssessment(mode="delegate", why=brief)
+        if result.status is not None:
+            return None
+        return DeclaredAssessment(mode="answer")
+
     def _note_decision(
         self,
         messages: list[ChatMessage],
@@ -870,6 +892,7 @@ class Outfall:
                 mode = "answer"
                 outcome = "answered"
                 reason = "tool turn relayed" if tool_turn else "worker answered"
+            declared = self._declared_move(result, tool_turn)
             record = build_decision_record(
                 ts=_utc_now(),
                 task_id=result.task_id or "",
@@ -879,6 +902,7 @@ class Outfall:
                 mode=mode,
                 reason=reason,
                 outcome_kind=outcome,
+                declared=declared,
                 latency_ms=elapsed_ms,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
