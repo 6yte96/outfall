@@ -86,7 +86,12 @@ def sanitized_config(router: Any) -> dict[str, Any]:
         "gate": _gate_block(router),
         "teacher": _dump(router.config.teacher),
         "knowledge": _dump(router.config.knowledge),
-        "decisionLog": _dump(router.config.decision_log),
+        # Report the log that is actually running: the config field may be unset
+        # while the default (on) is active and the path derived beside the config.
+        "decisionLog": {
+            "enabled": bool(getattr(getattr(router, "decisions", None), "enabled", False)),
+            "path": getattr(getattr(router, "decisions", None), "path", None),
+        },
         "systemPrompt": router.config.system_prompt,
     }
 
