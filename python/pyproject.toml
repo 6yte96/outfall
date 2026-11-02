@@ -83,6 +83,13 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/outfall"]
 
+# The sdist must not carry the training artefacts: `tools/rewrite_dataset/`
+# holds a 70 MB adapter tarball and dataset rows. Nobody installing the router
+# needs them, and a 70 MB source distribution is a download nobody asked for.
+[tool.hatch.build.targets.sdist]
+include = ["src/outfall", "README.md", "pyproject.toml"]
+exclude = ["tools", "tests", "dist"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
