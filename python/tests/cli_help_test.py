@@ -42,8 +42,13 @@ def test_extract_global_reports_help_instead_of_dropping_it() -> None:
     assert help_requested is False
 
 
-def test_bare_help_and_help_subcommand_print_usage() -> None:
-    assert "outfall <command>" in _run([])
+def test_help_prints_usage_and_bare_outfall_starts_the_product() -> None:
+    """Bare `outfall` is the product now, not the help screen.
+
+    `docs/USER-JOURNEY.md` §1: no subcommand must find a worker and serve. The
+    help text is still one flag away — which is the only form that can be tested
+    without a worker on the machine.
+    """
     assert "outfall <command>" in _run(["help"])
     assert "outfall <command>" in _run(["--help"])
 

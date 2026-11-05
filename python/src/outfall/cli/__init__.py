@@ -24,6 +24,8 @@ Commands:
   config [--json]     Show the merged config (secrets redacted) and validate
   usage [--path P]    Usage analytics from the request log (per-provider + trend)
   connect pi          Add the router to pi's models.json (url, key, compat)
+  (no command)        Find a worker, start the gateway, print how to use it
+  up                  Same as running `outfall` with no command
   serve [--port N]    Run the OpenAI/Anthropic gateway + dashboard
                       (--launch starts the worker, --connect-pi writes pi's provider)
   kill [--force]      Stop running serve instances (SIGTERM, then SIGKILL)
@@ -76,7 +78,11 @@ def _extract_global(args: list[str]) -> tuple[str | None, list[str], bool]:
 
 
 async def _run(cmd: str, args: list[str], config: str | None) -> None:
-    if cmd == "init":
+    if cmd == "up":
+        from . import up
+
+        await up.main(args, config)
+    elif cmd == "init":
         from . import init
 
         await init.main(args, config)
@@ -141,8 +147,21 @@ def main(argv: list[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
     config, rest, has_help = _extract_global(args)
 
-    if not rest or rest[0] == "help":
+    if rest and rest[0] == "help":
         print(HELP)
+        return
+
+    if not rest:
+        # No subcommand is the product: find a worker, start, explain. `--help`
+        # still asks for help rather than starting a server.
+        if has_help:
+            print(HELP)
+            return
+        try:
+            asyncio.run(_run("up", [], config))
+        except ConfigError as err:
+            print(f"outfall: {err}", file=sys.stderr)
+            sys.exit(2)
         return
 
     cmd = rest[0]

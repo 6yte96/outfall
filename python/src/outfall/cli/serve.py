@@ -132,7 +132,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     print(f"[outfall] gateway listening on {gateway.url}")
     print(f"[outfall] openai:    POST {gateway.url}/v1/chat/completions")
     print(f"[outfall] anthropic: POST {gateway.url}/v1/messages")
-    print(f"[outfall] dashboard: {gateway.url}/dashboard")
+    print(f"[outfall] dashboard: {gateway.url}/dashboard?token={auth_token}")
     if generated_key:
         print(f"[outfall] api key:   {auth_token}  (generated — pass --api-key to set your own)", file=sys.stderr)
     else:
@@ -171,6 +171,8 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     print(f"[outfall] workers:   {worker} | remotes: {remotes}")
     print(f"[outfall] config:    {'read-only' if read_only else 'editable (danger changes need confirmation)'}")
     print("[outfall] ctrl+c to stop · or stop it from anywhere with: outfall kill")
+    print("[outfall] use it:    outfall connect pi   # then: pi --provider outfall --model router \"…\"")
+    print("[outfall] stop it:   ctrl+c, or `outfall kill` from anywhere")
     print(f"started on port {actual}")
 
     stopping = False
