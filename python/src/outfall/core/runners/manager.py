@@ -603,12 +603,26 @@ class RunnerManager:
         if not isinstance(model, str) or not model.strip():
             return {"ok": False, "error": "model is required"}
         hw = await probe_async()
-        # A remote llama.cpp / vLLM / TGI box is a completion host, so this
-        # wires one. It used to wire "openai" — a chat endpoint that templates —
-        # which meant this path could never relay a tool call.
+        # Which host is this? An Ollama endpoint speaks the OpenAI chat shape and
+        # returns *native* tool calls, which is the arrangement that works. Any
+        # other OpenAI-compatible box (llama.cpp, vLLM, TGI) is driven as a bare
+        # completion engine, because we cannot know its tool-call shape. Wiring
+        # every endpoint as "completions" is what made pointing the dashboard at
+        # Ollama produce prose instead of calls.
+        provider = "completions"
+        root = base_url.strip().rstrip("/")
+        if root.endswith("/v1"):
+            root = root[: -len("/v1")]
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                if (await client.get(f"{root}/api/tags")).status_code == 200:
+                    provider = "openai"
+        except Exception:
+            pass
+
         patch = {
             "local": {
-                "provider": "completions",
+                "provider": provider,
                 "modelPath": model.strip(),
                 "nCtx": n_ctx or default_n_ctx(hw),
                 "nGpuLayers": 0,

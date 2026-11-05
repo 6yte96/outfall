@@ -65,6 +65,8 @@ from .runners_api import (
     handle_setup_complete,
     handle_setup_install,
     handle_worker_connect,
+    handle_worker_host,
+    handle_worker_pull,
 )
 from .util import anthropic_error, cors_headers_for, is_local_origin, oai_error, origin_hostname
 
@@ -542,6 +544,14 @@ class LlmGateway:
         @app.post("/api/worker/connect")
         async def api_worker_connect(request: Request) -> Any:
             return await handle_worker_connect(self, request)
+
+        @app.get("/api/worker/host")
+        async def api_worker_host() -> Any:
+            return await handle_worker_host(self)
+
+        @app.post("/api/worker/pull")
+        async def api_worker_pull(request: Request) -> Any:
+            return await handle_worker_pull(self, request)
 
         @app.get("/api/codespace")
         async def api_codespace(request: Request) -> Any:

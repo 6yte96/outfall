@@ -23,6 +23,7 @@ const state = {
   decisionsSummary: null,
   decisionsPath: null,
   decisionsAt: 0,
+  workerHost: null,
   evFilter: "all",
   evPaused: false,
   auditOutcome: "",
@@ -193,6 +194,7 @@ function switchTab(tab, silent) {
   }
   if (tab === "crossings") loadCrossings();
   if (tab === "decisions") loadDecisions();
+  if (tab === "worker") loadWorkerHost();
   if (tab === "config") loadConfig();
   if (tab === "providers") loadProviders();
   if (tab === "chat") renderChatModels();
@@ -1120,10 +1122,66 @@ $("ld-refresh").addEventListener("click", loadLog);
 
 /* ------------------------------------------------------------- worker tab */
 
+async function loadWorkerHost() {
+  try {
+    const out = await api("/api/worker/host");
+    if (!out) return;
+    state.workerHost = out;
+    const sel = $("worker-host-model");
+    const models = out.models || [];
+    sel.innerHTML = models.length
+      ? models.map((m) => `<option value="${esc(m)}"${m === out.current ? " selected" : ""}>${esc(m)}</option>`).join("")
+      : `<option value="">no models installed</option>`;
+    $("worker-host-label").textContent =
+      out.host + " · " + (out.current || "no model") + (out.switchable ? "" : " · fixed host");
+    $("worker-host-use").disabled = !out.switchable || !models.length;
+    $("worker-host-pull").disabled = !out.switchable;
+    $("worker-host-note").textContent = out.switchable
+      ? "Switching reloads the worker; nothing else changes. Pull by name if the list is empty."
+      : "This host is configured by file; switch it from Config or `outfall init`.";
+  } catch (err) {
+    toastOnce("worker-host", "worker host: " + String(err.message || err));
+  }
+}
+
+$("worker-host-use").addEventListener("click", async () => {
+  const host = state.workerHost || {};
+  const model = $("worker-host-model").value;
+  if (!model) return;
+  try {
+    const out = await api("/api/worker/connect", {
+      method: "POST",
+      body: JSON.stringify({ baseUrl: host.baseUrl, model }),
+    });
+    if (out && out.ok === false) throw new Error(out.error || "switch failed");
+    toastOnce("worker-host-use", "worker → " + model);
+    await loadWorkerHost();
+    loadSnapshot(true);
+  } catch (err) {
+    toastOnce("worker-host-use", "switch failed: " + String(err.message || err));
+  }
+});
+
+$("worker-host-pull").addEventListener("click", async () => {
+  const model = ($("worker-host-pull-input").value || "").trim();
+  if (!model) return;
+  try {
+    await api("/api/worker/pull", { method: "POST", body: JSON.stringify({ model }) });
+    toastOnce("worker-host-pull", "pulling " + model + " — this can take a few minutes");
+    $("worker-host-pull-input").value = "";
+  } catch (err) {
+    toastOnce("worker-host-pull", "pull failed: " + String(err.message || err));
+  }
+});
+
 function renderWorker() {
   const s = state.snap;
   if (!s) return;
   const w = s.worker || {};
+
+  const host = state.workerHost || {};
+  const loadBlock = $("worker-load-block");
+  if (loadBlock) loadBlock.classList.toggle("hidden", host.host === "ollama");
 
   const sel = $("worker-model");
   const models = s.models || [];

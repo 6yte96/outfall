@@ -274,6 +274,35 @@
       </div>
     </div>
     <div class="split">
+      <section class="block grow" id="worker-host-block">
+        <div class="block-head">
+          <h2>Host &amp; model</h2>
+          <span class="micro-label" id="worker-host-label">—</span>
+        </div>
+        <div class="worker-body">
+          <div class="field-row">
+            <label class="field grow">
+              <span class="micro-label">Model</span>
+              <select id="worker-host-model"></select>
+            </label>
+            <div class="field">
+              <span class="micro-label">&nbsp;</span>
+              <button class="btn" id="worker-host-use">use this model</button>
+            </div>
+            <label class="field grow">
+              <span class="micro-label">Pull a model by name</span>
+              <input id="worker-host-pull-input" placeholder="qwen3:4b" autocomplete="off">
+            </label>
+            <div class="field">
+              <span class="micro-label">&nbsp;</span>
+              <button class="btn ghost" id="worker-host-pull">pull</button>
+            </div>
+          </div>
+          <p class="note" id="worker-host-note">Switching reloads the worker; nothing else changes.</p>
+        </div>
+      </section>
+    </div>
+    <div class="split" id="worker-load-block">
       <section class="block grow">
         <div class="block-head">
           <h2>Load</h2>

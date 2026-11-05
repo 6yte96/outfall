@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from typing import Any
 
+import httpx
 from fastapi import Request, UploadFile
 from fastapi.responses import JSONResponse
 
@@ -134,6 +136,83 @@ async def handle_models_register(gw: Any, request: Request) -> Any:
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
 
+async def handle_worker_host(gw: Any) -> Any:
+    """Which host the worker is on, and which models it could switch to.
+
+    The Worker tab was llama.cpp-shaped: it listed GGUF files and launched a
+    server. On the default host (Ollama) that list is empty and there is nothing
+    to click, which is the onboarding gap `docs/USER-JOURNEY.md` §3 names.
+    """
+    local = gw.router.config.local
+    provider = local.provider
+    host = "ollama" if provider == "openai" else "llama.cpp"
+    models: list[str] = []
+    if provider == "openai" and local.base_url:
+        root = local.base_url.rstrip("/")
+        if root.endswith("/v1"):
+            root = root[: -len("/v1")]
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                res = await client.get(f"{root}/api/tags")
+                res.raise_for_status()
+                models = [
+                    str(m.get("name")) for m in (res.json().get("models") or []) if m.get("name")
+                ]
+        except Exception:
+            models = []
+    else:
+        models = [str(m.get("id")) for m in _rm(gw).llamacpp.list_models() if m.get("id")]
+    return JSONResponse(
+        {
+            "host": host,
+            "provider": provider,
+            "current": local.model_path,
+            "models": models,
+            "baseUrl": local.base_url,
+            "switchable": host == "ollama",
+        }
+    )
+
+
+async def handle_worker_pull(gw: Any, request: Request) -> Any:
+    """Ask the host to pull a model, in the background.
+
+    A pull is minutes of downloading, so this returns accepted and the dashboard
+    polls `/api/worker/host` until the model appears. Only the Ollama host can
+    pull by name; llama.cpp GGUFs are downloaded through the models endpoints.
+    """
+    ro = _read_only(gw)
+    if ro:
+        return ro
+    body = await _body_json(request)
+    if body is None:
+        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
+    model = body.get("model")
+    if not isinstance(model, str) or not model.strip():
+        return JSONResponse(oai_error(400, "model is required"), status_code=400)
+    local = gw.router.config.local
+    if local.provider != "openai" or not local.base_url:
+        return JSONResponse(
+            oai_error(400, "this worker host cannot pull models by name"), status_code=400
+        )
+    root = local.base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[: -len("/v1")]
+
+    async def _pull() -> None:
+        try:
+            async with httpx.AsyncClient(timeout=None) as client, client.stream(
+                "POST", f"{root}/api/pull", json={"model": model.strip(), "stream": True}
+            ) as res:
+                async for _line in res.aiter_lines():
+                    pass
+        except Exception as err:  # noqa: BLE001 — reported through the log, not a request
+            print(f"[outfall] pull {model} failed: {err}", file=sys.stderr)
+
+    asyncio.create_task(_pull())
+    return JSONResponse({"ok": True, "started": model.strip()})
+
+
 async def handle_worker_connect(gw: Any, request: Request) -> Any:
     ro = _read_only(gw)
     if ro:
@@ -153,6 +232,12 @@ async def handle_worker_connect(gw: Any, request: Request) -> Any:
         api_key if isinstance(api_key, str) else None,
         int(n_ctx) if isinstance(n_ctx, int) else None,
     )
+    if out.get("ok"):
+        # Picking a worker is a decision, not a temporary launch: persist it, or
+        # the next restart silently reverts to whatever the file last said. The
+        # generic launch paths still leave the file alone on purpose — this is
+        # the one place a user *chose* the model.
+        await gw.router.config.save()
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
 

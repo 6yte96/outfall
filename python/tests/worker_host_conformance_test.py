@@ -59,6 +59,11 @@ _DYNAMIC_SITES = {
     # `_sync_config` writes `_PROVIDER_MAP[runner]`
     # → test_the_setup_wizard_can_only_choose_the_worker_host
     ("core/runners/setup.py", "literal"),
+    # `connect_endpoint` probes `{root}/api/tags` and wires `openai` for Ollama,
+    # `completions` otherwise. Both are sanctioned; the probe is what decides,
+    # because wiring an Ollama endpoint as a completion host is what made the
+    # dashboard produce prose instead of tool calls (lens D5).
+    ("core/runners/manager.py", "literal"),
 }
 
 
@@ -148,11 +153,13 @@ def test_every_worker_config_a_launch_path_writes_is_a_completion_host() -> None
             if provider not in SANCTIONED_HOSTS:
                 offenders.append(f"{rel}:{lineno} writes local.provider={provider!r}")
 
-    # 4 literal sites today: _launch_llamacpp, codespace_up, connect_endpoint,
-    # and the config defaults. Plus one dynamic site in the setup wizard.
-    assert checked >= 4, (
+    # 3 literal sites today: _launch_llamacpp, codespace_up and the config
+    # defaults. `connect_endpoint` became a dynamic site when it started choosing
+    # Ollama vs llama.cpp by probing the endpoint (lens D5), so it is registered
+    # in _DYNAMIC_SITES instead of counted here.
+    assert checked >= 3, (
         f"expected to find the known literal worker-config sites (launch, "
-        f"connect_endpoint, codespace_up, config defaults) but checked {checked} — "
+        f"codespace_up, config defaults) but checked {checked} — "
         f"has the scan drifted from the code shape?"
     )
     assert not offenders, (
