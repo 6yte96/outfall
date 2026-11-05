@@ -688,6 +688,45 @@ async def handle_api_audit(gw: Any, request: Request) -> Any:
     return JSONResponse({"entries": entries, "total": len(entries)})
 
 
+def handle_api_connect(gw: Any) -> Any:
+    """The commands a person needs to point a harness at this gateway.
+
+    `docs/USER-JOURNEY.md` §4: connecting a harness is a command, not a
+    tutorial. The dashboard knows the real port and key, so it should print the
+    exact line instead of asking the user to assemble one.
+    """
+    base = str(getattr(gw, "url", "") or "")
+    for wildcard in ("0.0.0.0", "[::]", "::"):
+        base = base.replace(wildcard, "127.0.0.1")
+    token = str(getattr(gw, "auth_token", "") or "")
+    return JSONResponse(
+        {
+            "baseUrl": f"{base}/v1",
+            "apiKey": token,
+            "harnesses": [
+                {
+                    "id": "pi",
+                    "name": "pi",
+                    "setup": f"outfall connect pi --url {base} --api-key {token}",
+                    "run": 'pi --provider outfall --model router "…"',
+                },
+                {
+                    "id": "openai",
+                    "name": "any OpenAI-compatible client",
+                    "setup": f"base_url {base}/v1 · api_key {token} · model router",
+                    "run": None,
+                },
+                {
+                    "id": "anthropic",
+                    "name": "any Anthropic-compatible client",
+                    "setup": f"base_url {base} · api_key {token} · model router",
+                    "run": None,
+                },
+            ],
+        }
+    )
+
+
 async def handle_api_decisions(gw: Any, request: Request) -> Any:
     """Shadow decision records: what the router chose, and why.
 

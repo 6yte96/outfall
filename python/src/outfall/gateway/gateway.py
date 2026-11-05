@@ -24,6 +24,7 @@ from .anthropic import handle_anthropic_messages
 from .api import (
     handle_api_audit,
     handle_api_config,
+    handle_api_connect,
     handle_api_crossings,
     handle_api_decisions,
     handle_api_events,
@@ -630,6 +631,10 @@ class LlmGateway:
         @app.get("/api/audit")
         async def api_audit(request: Request) -> Any:
             return await handle_api_audit(self, request)
+
+        @app.get("/api/connect")
+        async def api_connect() -> Any:
+            return handle_api_connect(self)
 
         @app.get("/api/decisions")
         async def api_decisions(request: Request) -> Any:

@@ -67,3 +67,37 @@ async def test_a_completions_host_reports_its_gguf_models_and_is_not_switchable(
     assert body["host"] == "llama.cpp"
     assert body["models"] == ["w.gguf"]
     assert body["switchable"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_connect_endpoint_prints_this_gateways_port_and_key(tmp_path) -> None:  # noqa: ANN001
+    """`docs/USER-JOURNEY.md` §4: connecting a harness is a command.
+
+    The dashboard knows the real port and key; asking a person to assemble the
+    line themselves is the onboarding gap this closes.
+    """
+    from outfall.core.router import Outfall, RouterDeps
+    from outfall.gateway.gateway import LlmGateway
+
+    from .helpers import FakeLocal
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"privacy": {"enabled": True}}))
+    router = await Outfall.init(str(cfg), RouterDeps(local=FakeLocal(["ok"])))
+    gw = LlmGateway(router, port=0, auth_token="test-token")
+    await gw.start()
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            res = await client.get(
+                f"{gw.url}/api/connect", headers={"Authorization": "Bearer test-token"}
+            )
+        body = res.json()
+        assert body["apiKey"] == "test-token"
+        assert body["baseUrl"].endswith("/v1")
+        pi = next(h for h in body["harnesses"] if h["id"] == "pi")
+        assert "outfall connect pi" in pi["setup"]
+        assert gw.url in pi["setup"]
+        assert "--model router" in pi["run"]
+    finally:
+        await gw.close()
+        await router.stop()

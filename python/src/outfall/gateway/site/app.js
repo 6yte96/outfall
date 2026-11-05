@@ -24,6 +24,8 @@ const state = {
   decisionsPath: null,
   decisionsAt: 0,
   workerHost: null,
+  connect: null,
+  routingEditing: false,
   evFilter: "all",
   evPaused: false,
   auditOutcome: "",
@@ -198,7 +200,10 @@ function switchTab(tab, silent) {
   if (tab === "config") loadConfig();
   if (tab === "providers") loadProviders();
   if (tab === "chat") renderChatModels();
-  if (tab === "overview") renderAllStatus();
+  if (tab === "overview") {
+    renderAllStatus();
+    loadConnect();
+  }
 }
 
 for (const b of document.querySelectorAll("#tabs .tab")) {
@@ -680,41 +685,112 @@ function renderRemotes() {
 function renderDelegation() {
   const st = state.status;
   const wrap = $("ov-delegation");
-  if (!st) {
-    wrap.innerHTML = "";
-    return;
-  }
-  // The gate's state belongs on the routing picture: "none — all local" with a
-  // bypassed gate is a very different install from one that blocks criticals.
-  // `gate` comes from the backend's computed state (legacyDelegation no longer
-  // bypasses anything), not from re-interpreting the raw legacy flag here.
+  if (!st) { wrap.innerHTML = ""; return; }
+  // The status poll re-renders this block every few seconds. Never clobber a
+  // form someone is mid-way through editing.
+  if (state.routingEditing) return;
+
   const rows = [];
   const p = st.privacy || {};
   const g = st.gate || {};
   const gateActive = g.active != null ? g.active : p.enabled !== false;
-  const gate =
-    !gateActive
-      ? "off"
-      : esc(p.mode || "redact") + (p.blockOnCritical ? " · blocks critical" : "");
+  const gate = !gateActive ? "off" : esc(p.mode || "redact") + (p.blockOnCritical ? " · blocks critical" : "");
   const gateNote = g.legacyIgnored ? " · legacyDelegation ignored" : !gateActive ? " · BYPASSED" : "";
-  const gateTip =
-    g.warnings && g.warnings.length
-      ? ` title="${esc(g.warnings.join(" · "))}"`
-      : "";
-  rows.push(
-    `<div class="kv"><span>privacy gate</span><b${gateActive ? "" : ' class="bad"'}${gateTip}>${gate}${gateNote}</b></div>`
-  );
+  const gateTip = g.warnings && g.warnings.length ? ` title="${esc(g.warnings.join(" · "))}"` : "";
+  rows.push(`<div class="kv"><span>privacy gate</span><b${gateActive ? "" : ' class="bad"'}${gateTip}>${gate}${gateNote}</b></div>`);
+
   const targets = st.delegationTargets || [];
   if (!targets.length) {
     rows.push(`<div class="kv"><span>targets</span><b>none — all local</b></div>`);
   } else {
     for (const t of targets) {
-      rows.push(
-        `<div class="kv"><span>${esc(t.taskPattern || "*")}</span><b>${esc(t.provider)}/${esc(t.model)}${t.fallback && t.fallback.length ? " · fb " + t.fallback.length : ""}</b></div>`
-      );
+      rows.push(`<div class="kv"><span>${esc(t.taskPattern || "*")}</span><b>${esc(t.provider)}/${esc(t.model)}</b></div>`);
     }
   }
+
+  const providers = (st.providers || []).map((x) => x.name);
+  rows.push(
+    providers.length
+      ? `<div class="row gap" style="margin-top:10px"><button class="btn sm" id="routing-edit">edit routing</button></div>`
+      : `<div class="note">Hard work stays local until a provider key is added.</div>`
+  );
   wrap.innerHTML = `<div class="kv-grid">${rows.join("")}</div>`;
+  const edit = $("routing-edit");
+  if (edit) {
+    edit.addEventListener("click", () => {
+      state.routingEditing = true;
+      state.routingDraft = (state.status.delegationTargets || []).map((t) => ({
+        taskPattern: t.taskPattern || ".*",
+        provider: t.provider,
+        model: t.model,
+      }));
+      renderRoutingEditor();
+    });
+  }
+}
+
+function renderRoutingEditor() {
+  const wrap = $("ov-delegation");
+  const st = state.status || {};
+  const providers = (st.providers || []).map((p) => p.name);
+  const draft = state.routingDraft || [];
+  const rows = draft
+    .map(
+      (t, i) => `<div class="rule-row" data-row="${i}">
+        <input class="rule-pattern" value="${esc(t.taskPattern || ".*")}" placeholder=".*">
+        <select class="rule-provider">${providers
+          .map((p) => `<option${p === t.provider ? " selected" : ""}>${esc(p)}</option>`)
+          .join("")}</select>
+        <input class="rule-model" value="${esc(t.model || "")}" placeholder="model">
+      </div>`
+    )
+    .join("");
+  wrap.innerHTML = `<div class="kv-grid">
+    <div class="kv"><span>route</span><b>${draft.length} target(s)</b></div>
+    ${rows || '<div class="note">No targets yet — add one.</div>'}
+    <div class="row gap" style="margin-top:10px">
+      <button class="btn sm ghost" id="routing-add">+ target</button>
+      <button class="btn sm" id="routing-save">save</button>
+      <button class="btn sm ghost" id="routing-cancel">cancel</button>
+    </div>
+    <div class="note">Saving redirects outbound work. Every crossing is still gated and ledgered.</div>
+  </div>`;
+
+  $("routing-add").addEventListener("click", () => {
+    state.routingDraft = [...(state.routingDraft || []), { taskPattern: ".*", provider: providers[0] || "", model: "" }];
+    renderRoutingEditor();
+  });
+  $("routing-cancel").addEventListener("click", () => {
+    state.routingEditing = false;
+    state.routingDraft = null;
+    renderDelegation();
+  });
+  $("routing-save").addEventListener("click", saveRouting);
+}
+
+async function saveRouting() {
+  const rows = [...document.querySelectorAll("#ov-delegation .rule-row")];
+  const targets = rows
+    .map((r) => ({
+      taskPattern: r.querySelector(".rule-pattern").value.trim() || null,
+      provider: r.querySelector(".rule-provider").value,
+      model: r.querySelector(".rule-model").value.trim(),
+    }))
+    .filter((t) => t.provider && t.model);
+  try {
+    await api("/api/config", {
+      method: "POST",
+      headers: { "x-confirm-danger": "true" },
+      body: JSON.stringify({ delegation: { targets } }),
+    });
+    state.routingEditing = false;
+    state.routingDraft = null;
+    toastOnce("routing", targets.length ? "routing saved (" + targets.length + ")" : "routing saved — all local");
+    loadStatus(true);
+    loadSnapshot(true);
+  } catch (err) {
+    toastOnce("routing", "save failed: " + String(err.message || err));
+  }
 }
 
 function renderBudget() {
@@ -1121,6 +1197,34 @@ $("ld-close").addEventListener("click", closeLog);
 $("ld-refresh").addEventListener("click", loadLog);
 
 /* ------------------------------------------------------------- worker tab */
+
+async function loadConnect() {
+  try {
+    const out = await api("/api/connect");
+    if (!out) return;
+    state.connect = out;
+    const rows = (out.harnesses || []).map((h) => {
+      const cmds = [h.setup, h.run].filter(Boolean);
+      return `<div class="connect-row">
+        <div class="connect-name">${esc(h.name)}</div>
+        <div class="connect-cmds">${cmds
+          .map((c) => `<pre class="connect-cmd">${esc(c)}</pre>`)
+          .join("")}</div>
+        <button class="btn sm ghost" data-copy="${esc(cmds.join("\n"))}">copy</button>
+      </div>`;
+    });
+    $("connect-body").innerHTML = rows.join("");
+    for (const b of document.querySelectorAll("#connect-body [data-copy]")) {
+      b.addEventListener("click", () => {
+        const text = b.dataset.copy || "";
+        if (navigator.clipboard) navigator.clipboard.writeText(text);
+        toastOnce("connect-copy", "copied");
+      });
+    }
+  } catch (err) {
+    toastOnce("connect", "connect: " + String(err.message || err));
+  }
+}
 
 async function loadWorkerHost() {
   try {
@@ -2449,6 +2553,10 @@ function init() {
   connectEvents();
   refreshAll("providers");
   loadModelsCatalog();
+  // The overview is already the active tab on boot, so `switchTab` returns
+  // early and never loads this. Without it the harness card stays blank until
+  // the user clicks away and back.
+  loadConnect();
   renderEventsTabBadge();
   renderAuditTabBadge();
   setInterval(() => loadSnapshot(true), 4000);
