@@ -28,9 +28,25 @@ first, and the model you rent only sees the problem, never your setup.
 
 ## Install
 
+`outfall` is a CLI, so install it as one — isolated on your `PATH`, no virtualenv
+to activate:
+
 ```bash
-pip install outfall
+uv tool install outfall      # fastest, recommended
 ```
+
+Either of these installs the same wheel:
+
+```bash
+pipx install outfall         # if you already use pipx
+pip install outfall          # universal fallback
+```
+
+The published artefact is a wheel, so every installer gets identical code. `uv`
+is first because the tool environment is disposable and the dependency resolve is
+seconds; `pip` is there because it is on every machine that has Python.
+
+## 60-second quickstart
 
 ## 60-second quickstart
 
