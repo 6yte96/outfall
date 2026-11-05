@@ -1,4 +1,105 @@
-# outfall (Python)
+# outfall
 
-Python port of the local-first AI router. See `docs/PYTHON-MIGRATION.md` in the root of
-the monorepo for the migration plan and milestone status.
+**A local-first AI router.** A small model on your own machine answers every
+request first. Only work it genuinely cannot do is escalated to a frontier model
+— and only as a brief the worker wrote, after a deterministic gate has stripped
+the machine's context.
+
+> **The invariant:** the worker authors every byte that leaves, and every crossing
+> is recorded *before* it happens. "What left this machine" is an audit trail, not
+> a promise.
+
+## Why
+
+Every company now sends its context — code, tickets, customer data — to someone
+else's model to get work done. Outfall inverts that: the model you own answers
+first, and the model you rent only sees the problem, never your setup.
+
+```text
+                     ┌──────────────── your machine ────────────────┐
+ request ──► worker ─┤ answers locally                              │
+                     │ needs help? ──► ASK  (the teacher teaches)   │
+                     │ beyond it?  ──► DELEGATE (the brief crosses) │
+                     └───────────────────┬──────────────────────────┘
+                                         │  gate: generalise → redact → rescan
+                                         ▼
+                             frontier model (brief only)
+```
+
+## Install
+
+```bash
+pip install outfall
+```
+
+## 60-second quickstart
+
+```bash
+outfall init            # acquire llama-server + a small GGUF, prove it answers
+outfall serve --launch  # gateway + dashboard on http://127.0.0.1:8787
+```
+
+Run both in the same directory: `init` writes `outfall.config.json` beside you and
+`serve` reads it from there.
+
+Then either talk to it directly:
+
+```bash
+outfall chat "summarise this in one sentence: the deploy failed after the tests passed"
+```
+
+…or hand it to a harness you already use (any OpenAI- or Anthropic-compatible
+client works):
+
+```bash
+outfall connect pi                  # writes pi's provider block, owner-only
+pi --provider outfall --model router "design an exactly-once settlement ledger"
+```
+
+`model: router` is the default: the worker tries first and escalates when it must.
+`model: local` forces the worker and never leaves the machine.
+
+## What you get
+
+| | |
+|---|---|
+| **Local worker** | llama.cpp behind one runner; the worker model is swappable |
+| **Two modes** | *help* — the worker borrows instruction and does the work; *delegate* — the worker writes the brief and the frontier does it |
+| **Deterministic gate** | generalise paths/hosts/repos → redact credentials → rescan → block. No model involved, so untrusted text cannot influence what is forwarded |
+| **Crossing ledger** | the exact payload is written *before* the provider call; an unwritable record blocks the call (`outfall crossings`, `GET /api/crossings`) |
+| **Audit log** | every gate outcome, JSONL, `outfall audit` |
+| **Dashboard** | status, events, crossings, decisions, config at `/dashboard` |
+
+## What it deliberately is **not**
+
+- **Not an agent loop.** Tool calling belongs to your harness. Outfall **relays**
+  tool definitions and tool calls to and from the local worker; it never executes
+  one, and a tool turn never calls a remote.
+- **Not a model.** It routes to the worker you already have.
+- **Not a proxy that "cleans" text.** The worker authors the payload; the gate is
+  the floor under that authorship, not the feature.
+
+## Status
+
+`0.2.0` — early, and honest about it. Pure Python, 880 tests, ruff + mypy strict
+clean. Verified end to end with pi: local answers, gated delegation (92 % of a
+3,025-character dossier stayed local, no PII in the crossed payload), worker-borrowed
+instructions on a failed tool, and a crossing ledger written before every call.
+
+The worker fine-tune is roadmap, not shipped: today's quality is whatever local
+model you point it at.
+
+## Documentation
+
+The full docs live in the repository, `docs/`:
+
+- `STATUS.md` — what works, what is measured, what is next
+- `ARCHITECTURE-LENS.md` — the ownership thesis and the decisions behind the design
+- `WORKER-MODES.md` — the two modes and the authorship invariant
+- `HARNESS-INTEGRATION.md` — the contract a harness codes against (`/v1/capabilities`)
+- `MEASURING-DECISIONS.md` — the decision log, measured
+- `DEMO-2026-10-28.md` — the permission boundary on real runs, with numbers
+
+## License
+
+See `LICENSE` in the repository.
