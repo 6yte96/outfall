@@ -373,6 +373,9 @@ async def test_relay_refuses_a_turn_the_worker_context_cannot_hold(tmp_path) -> 
     """
     local = FakeLocal(["should never run"], context_max=1024)
     gw, router, base = await _start(tmp_path, local=local)
+    # The shipped default nCtx is 16384 (Ollama); pin the config below the 4096
+    # cutoff so the runtime's reported ceiling is the authoritative one here.
+    router.config.local.n_ctx = 1024
     try:
         res = await _post(
             base,

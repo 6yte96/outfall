@@ -20,16 +20,31 @@ a config pointing at a worker that was never proved is worse than no config.
 
 from __future__ import annotations
 
+import json
 import sys
-from typing import Any
+from typing import Any, NoReturn
 
-from outfall.contracts.types import DEFAULT_WORKER_BASE_URL
+import httpx
+
+from outfall.contracts.types import DEFAULT_WORKER_BASE_URL, LocalModelConfig
 from outfall.core.runners import llama_release
 
-USAGE = """outfall init — set up a local worker (llama.cpp)
+#: Ollama is the worker host now. It is the only host that is native about tool
+#: calls: it renders the model's own template and returns OpenAI-shaped calls.
+#: llama.cpp is kept for `--llama-cpp`, but its completion host speaks a wire
+#: format no stock model was trained on (see docs/ARCHITECTURE-LENS.md D5).
+OLLAMA_BASE = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
+
+#: Preference order when the machine already has models. Anything tool-capable
+#: and small beats a download.
+_OLLAMA_PREFERENCE = ("qwen3:4b-instruct-2507-q4_K_M", "qwen3:4b", "qwen2.5:3b", "llama3.2:3b")
+
+USAGE = """outfall init — set up a local worker
 
 Usage:
-  outfall init [options]
+  outfall init [options]          # connects to Ollama (the default worker host)
+  outfall init --llama-cpp        # acquire llama-server + a GGUF instead
 
 Options:
   --accelerator <a>   Force cuda | vulkan | metal | cpu instead of probing
@@ -39,6 +54,8 @@ Options:
   --n-ctx <n>         Worker context (default: the model's own window)
   --no-download       Fail rather than fetch anything over the network
   --runtime-only      Acquire and prove llama-server, then stop
+  --llama-cpp         Use the legacy llama.cpp host instead of Ollama
+  --base-url <url>    Ollama base URL (default http://127.0.0.1:11434)
 """
 
 
@@ -51,6 +68,8 @@ def _parse(args: list[str]) -> dict[str, Any]:
         "n_ctx": llama_release.DEFAULT_WORKER_N_CTX,
         "download": True,
         "runtime_only": False,
+        "llama_cpp": False,
+        "base_url": OLLAMA_BASE,
     }
     i = 0
     while i < len(args):
@@ -80,12 +99,18 @@ def _parse(args: list[str]) -> dict[str, Any]:
         elif a == "--runtime-only":
             out["runtime_only"] = True
             i += 1
+        elif a == "--llama-cpp":
+            out["llama_cpp"] = True
+            i += 1
+        elif a == "--base-url" and nxt:
+            out["base_url"] = nxt.rstrip("/")
+            i += 2
         else:
             raise SystemExit(f"outfall init: unknown option {a!r}\n\n{USAGE}")
     return out
 
 
-def _die(message: str, *, tried: list[str] | None = None) -> None:
+def _die(message: str, *, tried: list[str] | None = None) -> NoReturn:
     # Flush first: the progress above goes to stdout, this goes to stderr, and
     # without the flush the failure is printed *before* the steps that led to
     # it whenever stdout is a pipe.
@@ -98,7 +123,7 @@ def _die(message: str, *, tried: list[str] | None = None) -> None:
     sys.exit(1)
 
 
-async def main(args: list[str], config_path: str | None = None) -> None:
+async def _init_llamacpp(args: list[str], config_path: str | None = None) -> None:
     opts = _parse(args)
 
     from outfall.core.router import Outfall
@@ -216,3 +241,141 @@ async def main(args: list[str], config_path: str | None = None) -> None:
 
 
 __all__ = ["USAGE", "main"]
+
+
+# ---------------------------------------------------------------------------
+# Ollama — the default worker host
+# ---------------------------------------------------------------------------
+
+
+def choose_model(available: list[str], requested: str | None) -> str:
+    """Pick the worker model: the one asked for, else the best local default."""
+    if requested:
+        return requested
+    for name in _OLLAMA_PREFERENCE:
+        if name in available:
+            return name
+    for name in available:
+        low = name.lower()
+        if any(tag in low for tag in ("qwen3", "qwen2.5", "llama3")):
+            return name
+    return available[0] if available else DEFAULT_OLLAMA_MODEL
+
+
+async def _tags(base_url: str) -> list[str] | None:
+    """Names of the models Ollama has, or None when it is not answering."""
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            res = await client.get(f"{base_url}/api/tags")
+            res.raise_for_status()
+            data = res.json()
+    except Exception:
+        return None
+    return [str(m.get("name")) for m in (data.get("models") or []) if m.get("name")]
+
+
+async def _pull(base_url: str, model: str) -> bool:
+    """Pull a model, printing progress. False when the pull fails."""
+    print(f"    pulling {model} (this can take a few minutes)…", flush=True)
+    try:
+        async with (
+            httpx.AsyncClient(timeout=None) as client,
+            client.stream("POST", f"{base_url}/api/pull", json={"model": model, "stream": True}) as res,
+        ):
+            res.raise_for_status()
+            async for line in res.aiter_lines():
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if event.get("error"):
+                    print(f"\n    ✗ {event['error']}", file=sys.stderr)
+                    return False
+                status = str(event.get("status") or "")
+                if status:
+                    print(f"\r    {status:<40}", end="", flush=True)
+        print()
+        return True
+    except Exception as err:  # noqa: BLE001 — any transport failure is "did not pull"
+        print(f"\n    ✗ pull failed: {err}", file=sys.stderr)
+        return False
+
+
+async def _proves(base_url: str, model: str) -> str | None:
+    """One real token from the model, or None."""
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            res = await client.post(
+                f"{base_url}/v1/chat/completions",
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+                    "max_tokens": 8,
+                    "stream": False,
+                },
+            )
+            res.raise_for_status()
+            data = res.json()
+    except Exception as err:  # noqa: BLE001
+        print(f"    ✗ the model did not answer: {err}", file=sys.stderr)
+        return None
+    content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    return str(content).strip() or None
+
+
+async def _init_ollama(opts: dict[str, Any], config_path: str | None) -> None:
+    from outfall.core.config import ConfigManager
+
+    base = str(opts["base_url"]).rstrip("/")
+    print("outfall init — worker on Ollama\n", flush=True)
+
+    print("  [1/3] ollama", flush=True)
+    available = await _tags(base)
+    if available is None:
+        sys.stdout.flush()
+        print(f"\n  ✗ nothing is answering on {base}", file=sys.stderr)
+        print("\n  install Ollama, then run `outfall init` again:", file=sys.stderr)
+        print("    curl -fsSL https://ollama.com/install.sh | sh", file=sys.stderr)
+        print("    (macOS/Windows: https://ollama.com/download)", file=sys.stderr)
+        sys.exit(2)
+    print(f"    running · {len(available)} model(s) installed", flush=True)
+
+    model = choose_model(available, opts.get("model"))
+    print(f"\n  [2/3] model  {model}", flush=True)
+    if model not in available:
+        if not await _pull(base, model):
+            _die(f"could not pull {model}", tried=available)
+        print(f"    pulled {model}", flush=True)
+    else:
+        print("    already installed", flush=True)
+
+    print(f"\n  [3/3] prove  {model}", flush=True)
+    answer = await _proves(base, model)
+    if answer is None:
+        _die(f"{model} did not produce a token")
+
+    config = await ConfigManager.load(config_path)
+    config.local = LocalModelConfig(
+        provider="openai",
+        modelPath=model,
+        nCtx=int(opts["n_ctx"]) if opts.get("n_ctx") else 16384,
+        nGpuLayers=-1,
+        baseUrl=f"{base}/v1",
+    )
+    await config.save()
+
+    print(f"\n  ✓ worker ready — {model} via Ollama\n", flush=True)
+    print(f"    config    {config.source_path}")
+    print(f"    answer    {answer[:40]!r}")
+    print("\n  next:  outfall")
+
+
+async def main(args: list[str], config_path: str | None = None) -> None:
+    """`outfall init` — Ollama by default, llama.cpp behind `--llama-cpp`."""
+    opts = _parse(args)
+    if opts["llama_cpp"]:
+        await _init_llamacpp(args, config_path)
+        return
+    await _init_ollama(opts, config_path)

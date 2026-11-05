@@ -35,9 +35,16 @@ from outfall.providers.local.completion_host import CompletionHostProvider
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "outfall"
 
-# The provider literal a launch path is allowed to write. Not a style rule: any
-# other value is a host that templates, and the worker stops calling tools.
-THE_WORKER_HOST = "completions"
+# The worker-host literals a launch path may write — each one a recorded
+# decision, not a default (docs/ARCHITECTURE-LENS.md D5):
+#   openai      = Ollama, which renders the model's own template and returns
+#                 native OpenAI tool calls. The default host.
+#   completions = llama.cpp behind Outfall's wire protocol. Kept for
+#                 `outfall init --llama-cpp`; no stock model speaks that format.
+# Anything else (notably the literal `ollama`, which is not a valid provider)
+# is still a bug.
+SANCTIONED_HOSTS = {"completions", "openai"}
+THE_WORKER_HOST = "openai"
 
 # Keys that mark a dict literal as a worker-config patch, whichever naming the
 # call site uses (the wire alias or the field name).
@@ -138,7 +145,7 @@ def test_every_worker_config_a_launch_path_writes_is_a_completion_host() -> None
                     unpinned.append(f"{rel}:{lineno} chooses local.provider dynamically")
                 continue
             checked += 1
-            if provider != THE_WORKER_HOST:
+            if provider not in SANCTIONED_HOSTS:
                 offenders.append(f"{rel}:{lineno} writes local.provider={provider!r}")
 
     # 4 literal sites today: _launch_llamacpp, codespace_up, connect_endpoint,
@@ -168,7 +175,7 @@ def test_the_setup_wizard_can_only_choose_the_worker_host() -> None:
     """
     from outfall.core.runners.setup import SetupManager
 
-    assert set(SetupManager._PROVIDER_MAP.values()) == {THE_WORKER_HOST}
+    assert set(SetupManager._PROVIDER_MAP.values()) <= SANCTIONED_HOSTS
     assert "ollama" not in SetupManager._PROVIDER_MAP
 
 
@@ -178,7 +185,7 @@ def test_the_scan_would_catch_the_bug_it_exists_for() -> None:
     This is the exact patch `_launch_llamacpp` used to apply.
     """
     bad = ast.parse(
-        'patch = {"local": {"provider": "openai", "modelPath": "m.gguf", '
+        'patch = {"local": {"provider": "node-llama-cpp", "modelPath": "m.gguf", '
         '"nCtx": 4096, "baseUrl": "http://127.0.0.1:8899/v1"}}'
     )
     providers = []
@@ -195,8 +202,8 @@ def test_the_scan_would_catch_the_bug_it_exists_for() -> None:
                     if isinstance(k, ast.Constant) and k.value == "provider":
                         assert isinstance(v, ast.Constant)
                         providers.append(v.value)
-    assert providers == ["openai"], providers
-    assert providers[0] != THE_WORKER_HOST
+    assert providers == ["node-llama-cpp"], providers
+    assert providers[0] not in SANCTIONED_HOSTS
 
 
 # ---------------------------------------------------------------------------
@@ -213,24 +220,22 @@ def _provider_literals() -> tuple[str, ...]:
 #: to use instead — an upgrade must not fail with a pydantic enum dump.
 REFUSED = {"ollama", "node-llama-cpp"}
 
-#: Accepted but *not* a tool-capable worker: a hosted chat model used as the
-#: worker, for Guide-mode-only installs. It templates, so it cannot relay a
-#: call. No launch path may produce it (the scan above enforces that); it is
-#: reachable only by hand-editing the config file.
+#: `openai` used to be an escape hatch for a hosted chat worker that could not
+#: relay tool calls. That is no longer true: with Ollama behind it, `openai` is
+#: the *default* worker host and it returns native tool calls
+#: (docs/ARCHITECTURE-LENS.md D5). The escape hatch is therefore empty, and the
+#: literal is listed in SANCTIONED_HOSTS instead.
 #:
-#: DECIDED (2026-10-22): kept. "One runner" is about the *local* worker host —
-#: the thing llama.cpp replaced Ollama for — and this is not a runner at all:
-#: it is a machine with no local inference borrowing a hosted model for Guide
-#: mode, which is a configuration the product supports and nothing else covers.
-#: Deleting it would remove a working tier to make a slogan tidier. The scan
-#: above is what keeps it honest: no launch path, no wizard and no dashboard
-#: action may produce it, so it cannot be arrived at by accident.
-CHAT_ESCAPE_HATCH = {"openai"}
+#: DECIDED (2026-11-05): reversed. "One runner" was about the local host, and the
+#: measurement that justified it (llama.cpp renders a tools block the worker then
+#: imitates) turned out to describe a wire format no stock model speaks. Ollama
+#: renders the model's own template, which is the arrangement that actually works.
+CHAT_ESCAPE_HATCH: set[str] = set()
 
 
 def test_the_provider_literal_set_has_not_grown_unreviewed() -> None:
     """Adding a worker host must mean classifying it here."""
-    assert set(_provider_literals()) == REFUSED | CHAT_ESCAPE_HATCH | {THE_WORKER_HOST}
+    assert set(_provider_literals()) == REFUSED | CHAT_ESCAPE_HATCH | SANCTIONED_HOSTS
 
 
 @pytest.mark.parametrize("provider", sorted(REFUSED))
@@ -238,7 +243,7 @@ def test_a_templating_host_is_refused_with_a_usable_message(provider: str) -> No
     with pytest.raises(ValueError) as err:
         LocalModelConfig(provider=provider, modelPath="qwen2.5:3b", nCtx=4096)
     text = str(err.value)
-    assert "no longer supported as a worker host" in text
+    assert "is not a worker host" in text
     assert f'"provider": "{THE_WORKER_HOST}"' in text, "the refusal must name the replacement"
     assert "WORKER-CONTRACT.md" in text, "the refusal must point at the measurement"
 
@@ -251,14 +256,14 @@ async def test_the_worker_host_builds_a_completion_engine() -> None:
     makes "what we trained is what we run" a property of the code.
     """
     cfg = LocalModelConfig(
-        provider=THE_WORKER_HOST,
+        provider="completions",
         modelPath="phi4-mini-q4_k_m.gguf",
         nCtx=4096,
         baseUrl="http://127.0.0.1:8899/v1",
     )
     provider = await Outfall._build_local(cfg)
     assert isinstance(provider, CompletionHostProvider)
-    assert provider.type == THE_WORKER_HOST
+    assert provider.type == "completions"
     assert provider.stats().context_max == 4096
     await provider.unload()
 

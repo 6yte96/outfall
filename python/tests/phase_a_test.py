@@ -40,14 +40,15 @@ def _base(local: dict) -> dict:
 
 @pytest.mark.parametrize("provider", ["ollama", "node-llama-cpp"])
 def test_a_templating_worker_host_is_refused(provider):
-    """One runner: llama.cpp behind "completions" (docs/ROADMAP.md §0.1).
+    """The worker host is a decision, not an arbitrary string.
 
-    Both of these apply their own chat template to the tools block, so the
-    worker answers with prose instead of a call (docs/WORKER-CONTRACT.md §3).
-    They are refused at config load rather than discovered at the first tool
-    turn.
+    These two are refused at config load rather than discovered at the first
+    tool turn. Which literal *is* the host changed on 2026-11-05: Ollama behind
+    `openai` is the default because it returns native tool calls, and llama.cpp
+    behind `completions` is kept for `outfall init --llama-cpp`
+    (docs/ARCHITECTURE-LENS.md D5).
     """
-    with pytest.raises(ValueError, match="no longer supported as a worker host"):
+    with pytest.raises(ValueError, match="is not a worker host"):
         LocalModelConfig(provider=provider, modelPath="qwen2.5:3b", nCtx=4096)
 
 
@@ -115,7 +116,7 @@ def test_unparseable_json_falls_through_rather_than_hard_failing(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json")
     manager = asyncio.run(ConfigManager.load(str(bad)))
-    assert manager.local.provider == "completions"
+    assert manager.local.provider == "openai"
 
 
 def test_valid_config_loads(tmp_path):

@@ -255,6 +255,8 @@ def test_init_parses_every_documented_option() -> None:
             "--n-ctx", "8192",
             "--no-download",
             "--runtime-only",
+            "--llama-cpp",
+            "--base-url", "http://127.0.0.1:9999/",
         ]
     )
     assert opts == {
@@ -265,6 +267,8 @@ def test_init_parses_every_documented_option() -> None:
         "n_ctx": 8192,
         "download": False,
         "runtime_only": True,
+        "llama_cpp": True,
+        "base_url": "http://127.0.0.1:9999",
     }
 
 

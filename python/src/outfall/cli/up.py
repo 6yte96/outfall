@@ -76,14 +76,16 @@ async def _configured_worker(config: ConfigManager) -> LocalModelConfig | None:
     if not local.model_path:
         return None
     if local.provider == "openai" and local.base_url:
+        # Reachable is not enough: the named model must be installed, or the
+        # first request fails with "model not found" after the gateway is up.
         try:
             async with httpx.AsyncClient(timeout=3) as client:
                 res = await client.get(local.base_url.rstrip("/") + "/models")
-                if res.status_code < 500:
-                    return local
+                res.raise_for_status()
+                ids = [m.get("id") for m in (res.json().get("data") or [])]
         except Exception:
             return None
-        return None
+        return local if local.model_path in ids else None
     # `completions` (a llama.cpp server) is launched by serve --launch, so a
     # model file that actually exists is enough to proceed. The default config
     # ships a placeholder ("worker") to make a fresh install fail loudly rather

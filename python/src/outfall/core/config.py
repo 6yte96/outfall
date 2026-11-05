@@ -22,7 +22,6 @@ from outfall.contracts import (
     RouterConfig,
     TeacherConfig,
 )
-from outfall.contracts.types import DEFAULT_WORKER_BASE_URL
 
 from .secure_io import write_private
 
@@ -44,19 +43,16 @@ def _readable(err: ValidationError) -> str:
 def _defaults() -> dict:
     return {
         "local": {
-            # One runner: a llama.cpp server, spoken to as a bare completion
-            # engine (docs/ROADMAP.md §0.1). The default points at llama-server's
-            # own default port, which is where `outfall init` starts one, so a
-            # fresh install fails with "host unreachable" rather than looking
-            # configured and answering prose.
-            "provider": "completions",
-            "modelPath": "worker",
-            # 4096, not 8192: above phi4-mini's rope.scaling.original_context_length
-            # llama.cpp swaps in the long-rope factors and tool calls come back as
-            # prose — measured 15/15 at 4096 vs 0/20 at 8192 (docs/MODEL-RUNNERS.md).
-            "nCtx": 4096,
+            # Ollama is the worker host (docs/ARCHITECTURE-LENS.md D5). It is the
+            # only host that is native about tool calls: it renders the model's
+            # own template and returns OpenAI-shaped calls. The model path is
+            # deliberately empty — `outfall init` or `outfall` picks a model that
+            # is actually installed, rather than naming one that may not be.
+            "provider": "openai",
+            "modelPath": "",
+            "nCtx": 16384,
             "nGpuLayers": -1,
-            "baseUrl": DEFAULT_WORKER_BASE_URL,
+            "baseUrl": "http://127.0.0.1:11434/v1",
         },
         "providers": [],
         "delegation": {

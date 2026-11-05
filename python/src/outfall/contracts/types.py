@@ -222,13 +222,15 @@ class LocalModelConfig(BaseModel):
             # The value stays in the Literal above on purpose: an existing config
             # file should fail with this sentence, not with a pydantic enum dump.
             raise ValueError(
-                f'local.provider {self.provider!r} is no longer supported as a worker host. '
-                "The worker runs on llama.cpp as a bare completion engine, because a host "
-                "that applies its own chat template corrupts the tools block and the worker "
-                "stops emitting tool calls (docs/WORKER-CONTRACT.md §3).\n"
-                '  Use: {"provider": "completions", "baseUrl": '
+                f'local.provider {self.provider!r} is not a worker host. '
+                "A host Outfall cannot drive end to end stops the worker relaying tool "
+                "calls, which is the point of the router\n"
+                "(docs/WORKER-CONTRACT.md §3, docs/ARCHITECTURE-LENS.md D5).\n"
+                '  Use Ollama (the default): {"provider": "openai", "baseUrl": '
+                '"http://127.0.0.1:11434/v1", "modelPath": "<model>"}\n'
+                '  Or llama.cpp:            {"provider": "completions", "baseUrl": '
                 f'"{DEFAULT_WORKER_BASE_URL}", "modelPath": "<your-model>.gguf", "nCtx": 4096}}\n'
-                "  Or run `outfall init` to have a llama-server acquired, started and wired up."
+                "  `outfall init` detects Ollama and pulls a model for you."
             )
         elif self.provider == "completions" and not base:
             # A completion host is a URL. Outfall renders the prompt and parses

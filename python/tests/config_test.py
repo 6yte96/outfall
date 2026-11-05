@@ -12,9 +12,9 @@ from outfall.core.config import ConfigManager
 @pytest.mark.asyncio
 async def test_loads_defaults_when_no_config_exists(tmp_path) -> None:
     cfg = await ConfigManager.load(str(tmp_path / "nonexistent.json"))
-    assert cfg.local.provider == "completions"
-    assert cfg.local.model_path == "worker"
-    assert cfg.local.n_ctx == 4096
+    assert cfg.local.provider == "openai"
+    assert cfg.local.model_path == ""
+    assert cfg.local.n_ctx == 16384
     assert cfg.providers == []
     assert cfg.delegation.defaults.max_iterations == 3
     assert cfg.has_remote_providers is False
@@ -40,7 +40,7 @@ async def test_loads_and_merges_partial_config_file(tmp_path) -> None:
     path.write_text(json.dumps({"local": {"modelPath": "llama3.2:1b"}, "delegation": {"defaults": {"maxCost": 0.5}}}))
     cfg = await ConfigManager.load(str(path))
     assert cfg.local.model_path == "llama3.2:1b"
-    assert cfg.local.provider == "completions"
+    assert cfg.local.provider == "openai"
     assert cfg.delegation.defaults.max_cost == 0.5
     assert cfg.delegation.defaults.max_iterations == 3
 

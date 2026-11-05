@@ -184,6 +184,25 @@ later without touching the wire format.
   **Keeps open:** enterprise review requirements, and full automation for users who
   do not want to review.
 
+### D5 — The worker host is Ollama; llama.cpp is the legacy path
+
+**Measured, not argued.** llama.cpp's completion host renders Outfall's own wire
+format (`<|tool_call|>[…]`), which no stock model was trained on. Qwen2.5 produced
+a malformed call and then fabricated a user turn; phi4-mini answered prose. Ollama
+renders the model's own template and returns native OpenAI tool calls — the
+arrangement that actually relays.
+
+- Default `local.provider` is `openai` (Ollama); `outfall init` connects to a
+  running Ollama and pulls a model; `outfall` detects it and writes the config.
+- llama.cpp stays reachable through `outfall init --llama-cpp`, which is where a
+  worker trained on the protocol will plug in.
+- **Accepted cost:** Ollama is a system dependency. "pip install and go" becomes
+  "pip install, run Ollama, `outfall`" — and the status line says which host you
+  got rather than pretending they are equivalent.
+- **Reversible by:** moving the default back once a protocol-trained worker
+  exists. The scan in `worker_host_conformance_test` keeps both literals classified
+  and rejects anything else.
+
 ---
 
 ## 8. Open questions (deliberately unresolved)
