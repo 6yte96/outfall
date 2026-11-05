@@ -1,6 +1,6 @@
 # The user journey — one command, no hand-edited config
 
-**Status:** design of record, 2026-11-05. This is the contract for anyone who is
+**Status:** design of record, 2026-11-05. §7 is shipped except publishing. This is the contract for anyone who is
 not us. If a step here needs a flag, a JSON edit, or knowledge of the codebase,
 it is a bug.
 
@@ -128,3 +128,22 @@ If any of those needs a flag, the journey failed.
 | status reports `tools: yes/no` with the reason | the limitation becomes a labelled state |
 | `outfall connect <harness>` for pi and one more | harness setup is a command |
 | every flag keeps a working default | flags are overrides, not requirements |
+
+---
+
+## 8. Status (2026-11-05)
+
+| Contract | State |
+|---|---|
+| bare `outfall` finds a worker, serves, prints one block | **shipped** |
+| capability detection (configured host → Ollama → guidance) | **shipped** |
+| `outfall init` sets up Ollama, pulls, proves, writes config | **shipped** |
+| dashboard: switch worker model, pull by name | **shipped** |
+| dashboard: provider keys | already existed |
+| dashboard: edit routing without the file | **shipped** |
+| connect a harness, with this gateway's port and key | **shipped** (`GET /api/connect` + copy) |
+| `pip install outfall` on a clean machine | **blocked** — wheel built, needs a PyPI token |
+| demo recorded on this path | pending (founder) |
+
+The acceptance tests in §6 are the release gate: run them on a clean container
+before publishing, not after.
