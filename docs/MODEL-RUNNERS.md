@@ -115,6 +115,51 @@ same worker stack, just 2 compute-hours away.
   bootstrap script itself (idempotency, context read-back, exit marker) is
   under test, and a stray external URL fails fast instead of downloading GBs.
 
+## Colab worker host
+
+The codespace pattern on a Google Colab GPU, in one pasted cell:
+[`kaggle/colab_worker.py`](../kaggle/colab_worker.py). The same shape —
+pinned build `b11724`, the default `modelUrl`, context 4096, the `/props`
+read-back, a smoke generation — with the transport and the accelerator gate
+done differently because Colab's runtime is different:
+
+- **A cloudflared quick tunnel instead of `gh cs ports forward`.** Colab has
+  no inbound network at all (`relay_worker.py`'s docstring records the Kaggle
+  comparison), so the tunnel is public and `llama-server --api-key` closes it:
+  the cell prints the token as the `apiKey` in its WORKER CONNECT block, and
+  the completions host already sends the bearer header (`completion_host_test`
+  pins it). A token is what stands between the endpoint and everyone else on
+  the internet for that session.
+- **The accelerator gate runs by hand.** A CUDA build that cannot see its
+  device starts, answers `/health` and generates — on the CPU, at the measured
+  2.7 tok/s, with no error anywhere. The cell fetches the companion
+  `cudart-llama-…`, runs `--list-devices`, and refuses to print a URL unless a
+  CUDA device is named (llama_release's probe, run where no product code
+  could). `OUTFALL_FORCE_CPU=1` accepts the slow path explicitly. The
+  cell's asset chooser is tested against the same real-b11724 fixture the
+  product's resolver is (`colab_worker_test.py`).
+- **Handoff prints both dialects.** The dashboard's WORKER CONNECT box reads
+  `model`; a config file merge reads `modelPath` — `connect_endpoint` 400s a
+  missing `model`, so the cell prints each in its own shape rather than one
+  block that works in neither.
+- **The exec channel is the fragile part, not the VM.** Measured 2026-11-09:
+  a cell whose work takes tens of minutes (downloads + model load) can lose the
+  kernel connection ("Connection was lost") while its processes keep running
+  on the VM — the local `colab exec` looks stalled with no output. Recover
+  server-side state through the file API instead: `colab ls`/`colab download`
+  need no kernel and `ps -eo args` shows the live server and tunnel; restart
+  cloudflared detached (`nohup setsid … > cloudflared.log &`) so the cell
+  returns instantly, then read the URL out of the log. Keep long cells to
+  detached launches; treat the exec return value as a convenience, never the
+  record.
+
+Differences from the *adapter A/B* path in [`kaggle/relay_worker.py`](../kaggle/relay_worker.py):
+that relay serves `transformers` and forwards messages through the model's chat
+template — useful for comparing adapters against held-out tags, useless for
+protocol measurement (no tool grammar, no `render_worker_prompt()` bytes), and
+now bearer-gated the same way. The Colab cell is the arrangement the
+worker-contract numbers describe; `relay_worker.py` is the one they don't.
+
 ## Dashboard
 
 `/dashboard` now serves the bundled command center (`gateway/site/` — plain

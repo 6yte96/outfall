@@ -4,44 +4,19 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from pathlib import Path
 
 from outfall.core.config import ConfigManager
-
-
-def _log_path_for(config: ConfigManager) -> str:
-    rl = config.request_log
-    if rl is not None and rl.enabled and rl.path:
-        return str(rl.path)
-    return f"{config.source_path}.requests.jsonl"
+from outfall.core.request_log import log_path_for, read_entries
 
 
 def _load_entries(path: str) -> list[dict]:
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError:
-        return []
-    entries: list[dict] = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        try:
-            e = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        entries.append(
-            {
-                "ts": e.get("ts", ""),
-                "kind": e.get("kind", ""),
-                "provider": e.get("provider"),
-                "model": e.get("model"),
-                "tokensIn": e.get("tokensIn", e.get("tokens_in", 0)),
-                "tokensOut": e.get("tokensOut", e.get("tokens_out", 0)),
-                "cost": e.get("cost", 0),
-                "ok": e.get("ok", True),
-            }
-        )
-    return entries
+    # Shared with the dashboard's Usage tab: one parser, one tolerance for
+    # torn lines, one wire shape.
+    return read_entries(path)
+
+
+def _log_path_for(config: ConfigManager) -> str:
+    return log_path_for(config.source_path, config.request_log)
 
 
 def _day_key(ts: str) -> str:

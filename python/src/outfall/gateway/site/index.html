@@ -81,6 +81,7 @@
     <button data-tab="providers" class="tab">Keys</button>
     <span class="tab-gap" aria-hidden="true"></span>
     <button data-tab="events" class="tab">Events</button>
+    <button data-tab="usage" class="tab">Usage</button>
     <button data-tab="audit" class="tab">Audit</button>
     <button data-tab="crossings" class="tab">Crossings</button>
     <button data-tab="decisions" class="tab">Decisions</button>
@@ -445,6 +446,62 @@
         </table>
       </div>
       <div class="empty hidden" id="audit-empty">No outbound calls have been scanned yet. Chat something that delegates.</div>
+    </section>
+  </section>
+
+  <section class="panel-view" id="tab-usage">
+    <div class="page-head">
+      <div>
+        <h1>Usage</h1>
+        <p class="page-sub">What the router actually served: calls, tokens and cost by tier and provider — the same numbers <code>outfall usage</code> prints, read from the same request log.</p>
+      </div>
+      <div class="row gap wrap">
+        <span class="micro-label" id="usage-summary">—</span>
+        <button class="btn ghost sm" id="usage-refresh">refresh</button>
+      </div>
+    </div>
+    <div class="kpis" id="usage-kpis"></div>
+    <section class="block">
+      <div class="block-head">
+        <h2>Remote providers</h2>
+        <span class="micro-label" id="usage-count">—</span>
+      </div>
+      <div class="table-wrap">
+        <table id="usage-table">
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Calls</th>
+              <th>Failed</th>
+              <th>Tokens in</th>
+              <th>Tokens out</th>
+              <th>Cost</th>
+            </tr>
+          </thead>
+          <tbody id="usage-rows"></tbody>
+        </table>
+        <p class="empty hidden" id="usage-empty">No remote usage recorded yet — a delegated turn that crosses the gate lands here as it finishes.</p>
+      </div>
+    </section>
+    <section class="block">
+      <div class="block-head">
+        <h2>Trend</h2>
+        <span class="micro-label" id="usage-days">—</span>
+      </div>
+      <div class="table-wrap">
+        <table id="usage-trend">
+          <thead>
+            <tr>
+              <th>Day</th>
+              <th>Calls</th>
+              <th>Tokens</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="usage-trend-rows"></tbody>
+        </table>
+        <p class="empty hidden" id="usage-trend-empty">No requests logged yet — turns appear here as they finish.</p>
+      </div>
     </section>
   </section>
 

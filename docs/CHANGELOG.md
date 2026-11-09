@@ -6,6 +6,37 @@ All notable changes to outfall are tracked here. Format follows
 
 ## [Unreleased]
 
+### Added — the dashboard's Usage tab, an OpenRouter-shaped credits view
+
+The dashboard had runners, crossings and audit, but nothing that answered the
+first question after a day of delegation: *what did it serve, and what did it
+cost*. The Usage tab (between Events and Audit) reads the request log back:
+totals by tier (calls, tokens in/out, cost, errors — turns "remote cost $X;
+local turns are free by design"), a per-provider table, and a 14-day trend.
+The numbers cannot disagree with the CLI: `GET /api/usage` and `outfall usage`
+now share one parser, which moved beside the writer (`core/request_log.py`
+gains `read_entries` + `summarise_usage` + `log_path_for`) — a second JSONL
+parser somewhere else would have been a silent opponent of every future
+writer change. View: KPI row, provider table, trend bars — all vanilla, no
+charting dependency.
+
+### Added — the worker runs on Colab, protocol-aligned
+
+`kaggle/colab_worker.py` serves the worker from a free Colab GPU as a bare
+completion engine — the one-runner arrangement, mirrored from the codespace
+bootstrap: pinned b11724 CUDA build with its `cudart-llama-…` companion, the
+accelerator gate (`--list-devices`) run in the cell, the default model URL and
+n_ctx 4096, a `/props` read-back and a smoke generation before anything is
+handed over. Colab has no inbound network, so a cloudflared quick tunnel carries
+the endpoint and `llama-server --api-key` closes it; the cell prints the WORKER
+CONNECT block in the dialect the dashboard reads (`model`) and the config-file
+patch in the dialect it merges (`modelPath`) — `connect_endpoint` 400s a
+missing `model`, so one shared block would fail both ways. The cell's asset
+chooser and handoff are under test against the same real-b11724 fixture the
+product's resolver uses (`colab_worker_test.py`). The adapter A/B relay
+(`kaggle/relay_worker.py`) is unchanged in purpose but is now bearer-gated —
+a public tunnel URL found once is a URL anyone can call.
+
 ### Fixed — three acquisition bugs, found by running on a real GPU
 
 A free Colab T4 executed the acquisition path for the first time: this

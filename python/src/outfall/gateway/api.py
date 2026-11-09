@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.responses import Response
 
 from outfall.core.policy import gate_warnings
+from outfall.core.request_log import log_path_for, read_entries, summarise_usage
 from outfall.privacy.audit import audit_salt, mask_hits
 from outfall.privacy.crossing import read_crossings, summarise_crossings
 
@@ -686,6 +687,23 @@ async def handle_api_audit(gw: Any, request: Request) -> Any:
     path = privacy.audit_log_path if privacy else None
     entries = await read_audit_log(path, limit, outcome, q)
     return JSONResponse({"entries": entries, "total": len(entries)})
+
+
+def handle_api_usage(gw: Any, request: Request) -> Any:
+    """The dashboard's Usage tab — what the `outfall usage` CLI prints, over HTTP.
+
+    Same genuine source as the CLI: the append-only request log this gateway
+    wrote itself, read back through the one parser in `core/request_log.py`.
+    A web view that invents its own numbers would silently disagree with the
+    CLI on the same machine, and "same file, same numbers" is the reason the
+    parser lives beside the writer."""
+    params = request.query_params
+    try:
+        days = min(int(params.get("days", "14")), 90)
+    except ValueError:
+        days = 14
+    path = log_path_for(gw.router.config.source_path, gw.router.config.request_log)
+    return JSONResponse({"path": path, "days": days, **summarise_usage(read_entries(path), days)})
 
 
 def handle_api_connect(gw: Any) -> Any:

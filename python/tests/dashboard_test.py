@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 
@@ -332,6 +333,73 @@ async def test_audit_log_is_served(tmp_path) -> None:
         # removed by the earlier stage.
         assert data["entries"][0]["outcome"] == "redacted"
         assert data["entries"][0]["taskId"]
+    finally:
+        await gw.close()
+
+
+async def test_usage_summary_is_served_from_the_request_log(tmp_path) -> None:
+    """The dashboard's Usage tab reads the same request log the CLI reads.
+
+    The numbers on screen must be the numbers `outfall usage` prints — the
+    parser lives beside the writer (`core/request_log.py`) for exactly that
+    reason, so this test writes the log the gateway itself would, including a
+    torn final line that a killed process leaves behind, and asserts the
+    served summary agrees with the file's facts.
+    """
+    log_path = str(tmp_path / "requests.jsonl")
+    cfg = {"requestLog": {"enabled": True, "path": log_path}}
+    entries = [
+        {
+            "ts": "2026-11-09T10:00:00Z",
+            "kind": "remote",
+            "provider": "deepseek",
+            "model": "deepseek-chat",
+            "tokensIn": 3100,
+            "tokensOut": 240,
+            "cost": 0.0032,
+            "ok": True,
+        },
+        {
+            "ts": "2026-11-09T10:01:00Z",
+            "kind": "remote",
+            "provider": "deepseek",
+            "model": "deepseek-chat",
+            "tokensIn": 530,
+            "tokensOut": 12,
+            "cost": 0.0004,
+            "ok": False,
+        },
+        {"ts": "2026-11-09T10:02:00Z", "kind": "worker", "tokensIn": 40, "tokensOut": 30, "cost": 0.0, "ok": True},
+    ]
+    torn = '{ "ts": "2026-11-09T10:03:00Z", "kind": "remote", "provider": "deep'  # killed mid-write
+    Path(log_path).write_text(
+        "\n".join(json.dumps(e) for e in entries) + "\n" + torn + "\n", encoding="utf-8"
+    )
+    gw, router, base = await _start(tmp_path, cfg=_cfg_path(tmp_path, extra=cfg), auth_token="opensesame")
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.get(f"{base}/api/usage", headers={"Authorization": "Bearer opensesame"})
+            assert res.status_code == 200
+            data = res.json()
+            assert data["path"].endswith("requests.jsonl")
+            assert data["totals"]["requests"] == 3  # the torn line is skipped, not counted
+            assert data["totals"]["remoteCalls"] == 2
+            assert data["totals"]["errors"] == 1
+            assert data["totals"]["remoteCost"] == 0.0036
+            assert data["providers"]["deepseek"] == {
+                "calls": 2,
+                "failed": 1,
+                "tokensIn": 3630,
+                "tokensOut": 252,
+                "cost": 0.0036,
+            }
+            assert data["trend"] == [
+                {"day": "2026-11-09", "tokens": 3952, "calls": 3, "share": 1.0}
+            ]
+            res_missing = await client.get(
+                f"{base}/api/usage", headers={"Authorization": "Bearer wrong-key"}
+            )
+            assert res_missing.status_code == 401
     finally:
         await gw.close()
 

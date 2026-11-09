@@ -31,7 +31,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 828 pytest tests. |
+| `python/tests/` | 903 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -73,7 +73,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 828 passed
+uv run pytest              # 903 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -148,7 +148,7 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 
 Public: `GET /health`, `/healthz`, `GET /dashboard` + `/dashboard/{asset}`.
 LLM: `POST /v1/chat/completions` (OpenAI), `POST /v1/messages` (Anthropic), `GET /v1/models` — all auth-gated; both chat endpoints stream SSE.
-Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|crossings|events(SSE)|setup|providers`,
+Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|usage|crossings|events(SSE)|setup|providers`,
 `POST /api/models/download|download-url|convert|upload|register`, `/api/runtime/acquire`, `/api/runner/launch|stop`, `/api/runners/boot`, `GET /api/runners/log`,
 `POST /api/worker/connect`, `POST /api/providers/key|test`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
 `POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only).
@@ -245,7 +245,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 828 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 903 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

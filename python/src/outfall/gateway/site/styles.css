@@ -1429,6 +1429,16 @@ tbody tr:nth-child(even) { background: rgba(25, 27, 29, 0.016); }
 td { font-variant-numeric: tabular-nums; }
 .model-id { font-size: 11.5px; }
 
+/* Usage trend: a bar per day, inline in the day's row — it answers "when did
+   I spend?" at a glance without a charting dependency the SPA does not have. */
+.trend-bar {
+  display: inline-block;
+  height: 12px;
+  vertical-align: middle;
+  border-radius: 3px;
+  background: rgba(255, 92, 31, 0.55);
+}
+
 /* --- empty states read like copy, not like a missing value --- */
 .empty {
   padding: 26px 18px;

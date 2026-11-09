@@ -6,6 +6,11 @@ cloudflare quick tunnel (no account, no token), and prints the exact value to
 paste into your dashboard's WORKER CONNECT box (/dashboard → LOCAL WORKER →
 connect endpoint).
 
+The relay is **bearer-gated**: a quick tunnel is a public HTTPS URL for the
+session, so every route answers 401 unless `Authorization: Bearer <token>`
+carries the token printed below. Set OUTFALL_RELAY_TOKEN to keep it stable
+across re-runs.
+
 Why this is the right shape:
 
 - **The router owns the prompt.** `core/router.py` prepends the worker system
@@ -18,6 +23,12 @@ Why this is the right shape:
   *weights*, not the boundary.
 - **Streaming is not optional.** `remote_worker.py` sets `stream=true`
   whenever the client streams, so this serves both shapes.
+
+Status: this relay is the adapter A/B path (chat-template, no tool grammar);
+the protocol-aligned worker cell for Colab is `colab_worker.py` in this
+directory. Note (docs/STATUS.md §6): this relay renders with the model's chat
+template rather than `render_worker_prompt()`, so it is not where the
+fine-tuned worker's numbers are taken.
 
 Kaggle instead of Colab: the notebook has no inbound network at all, so a
 relay cannot be reached there — use Colab for this file.
@@ -67,12 +78,34 @@ else:
 model.eval()
 
 # ----------------------------------------------------------------- 3. server
-from fastapi import FastAPI  # noqa: E402
+import secrets  # noqa: E402
+
+from fastapi import Depends, FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 from transformers import TextIteratorStreamer  # noqa: E402
 
-app = FastAPI(title="outfall worker relay")
+def _relay_token() -> str:
+    """The bearer token that gates this relay. On a quick tunnel the endpoint
+    is a public HTTPS URL for the whole session — `trycloudflare` does not list
+    them, but a URL seen once is a URL anyone can call. The token is printed in
+    the WORKER CONNECT block below. Set OUTFALL_RELAY_TOKEN to keep one value
+    stable across re-runs (otherwise it is fresh per run, by design)."""
+    return os.environ.get("OUTFALL_RELAY_TOKEN") or secrets.token_urlsafe(24)
+
+
+RELAY_TOKEN = _relay_token()
+
+
+def _authorized(authorization: str) -> None:
+    """Constant-time compare on every input: this header arrives from the
+    public internet, so it is exactly the input worth hardening."""
+    ok = secrets.compare_digest(authorization.encode(), f"Bearer {RELAY_TOKEN}".encode())
+    if not ok:
+        raise HTTPException(status_code=401, detail="relay token required")
+
+
+app = FastAPI(title="outfall worker relay", dependencies=[Depends(_authorized)])
 
 
 class Chat(BaseModel):
@@ -225,7 +258,7 @@ import uvicorn  # noqa: E402
 config_block = {
     "baseUrl": f"{public_url}/v1" if public_url else "http://<tunnel>/v1",
     "model": "outfall-worker",
-    "apiKey": "",
+    "apiKey": RELAY_TOKEN,
 }
 print("=" * 68)
 print("WORKER CONNECT — paste this into /dashboard → LOCAL WORKER")

@@ -12,6 +12,7 @@ const state = {
   status: null,
   providers: null,
   models: null, // routable ids from /v1/models — the same catalog a harness sees
+  usage: null, // /api/usage — the request-log analytics; "path" is shown in the tab
   cfg: null,
   audit: [],
   auditAt: 0,
@@ -171,7 +172,7 @@ $("token-input").addEventListener("keydown", (e) => {
 
 /* ------------------------------------------------------------- tabs */
 
-const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "crossings", "decisions", "config"];
+const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "usage", "audit", "crossings", "decisions", "config"];
 
 function switchTab(tab, silent) {
   if (!PANELS.includes(tab)) tab = "overview";
@@ -195,6 +196,7 @@ function switchTab(tab, silent) {
     loadAudit();
   }
   if (tab === "crossings") loadCrossings();
+  if (tab === "usage") loadUsage();
   if (tab === "decisions") loadDecisions();
   if (tab === "worker") loadWorkerHost();
   if (tab === "config") loadConfig();
@@ -1931,6 +1933,73 @@ function renderDecisions() {
 $("decisions-refresh").addEventListener("click", loadDecisions);
 
 /* ------------------------------------------------------------- crossings */
+
+/* ------------------------------------------------------------- usage tab */
+
+async function loadUsage() {
+  try {
+    const out = await api("/api/usage?days=14");
+    if (!out) return;
+    state.usage = out;
+    renderUsage();
+  } catch (err) {
+    toastOnce("usage", "usage: " + String(err.message || err));
+  }
+}
+
+function fmtMoney(v) {
+  if (typeof v !== "number") return "—";
+  if (v && Math.abs(v) < 1) return "$" + v.toFixed(4);
+  return "$" + v.toFixed(2);
+}
+
+function renderUsage() {
+  const u = state.usage || {};
+  const t = u.totals || {};
+  const providers = Object.entries(u.providers || {});
+  // KPIs read like the overview's: one row, the four numbers a person asks first.
+  $("usage-kpis").innerHTML = `
+    <div class="kpi"><span class="k">Requests</span><span class="v">${fmtNum(t.requests ?? 0)}</span><span class="s">${fmtNum(t.workerCalls ?? 0)} local · ${fmtNum(t.remoteCalls ?? 0)} remote</span></div>
+    <div class="kpi"><span class="k">Tokens</span><span class="v">${fmtNum((t.workerTokensIn ?? 0) + (t.workerTokensOut ?? 0) + (t.remoteTokensIn ?? 0) + (t.remoteTokensOut ?? 0))}</span><span class="s">in/out across both tiers</span></div>
+    <div class="kpi"><span class="k">Remote cost</span><span class="v">${esc(fmtMoney(t.remoteCost ?? 0))}</span><span class="s">local turns are free by design</span></div>
+    <div class="kpi"><span class="k">Errors</span><span class="v">${fmtNum(t.errors ?? 0)}</span><span class="s">failed turns in the log</span></div>`;
+  $("usage-summary").textContent =
+    u.path && u.path !== "null.requests.jsonl" ? "log: " + esc(u.path) : "no request log configured";
+  $("usage-count").textContent = providers.length + " provider" + (providers.length === 1 ? "" : "s");
+  $("usage-empty").classList.toggle("hidden", providers.length > 0);
+  const rows = $("usage-rows");
+  rows.innerHTML = "";
+  for (const [name, p] of providers) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="model-id">${esc(name)}</td>
+      <td>${fmtNum(p.calls ?? 0)}</td>
+      <td>${(p.failed ?? 0) > 0 ? `<span class="badge">${fmtNum(p.failed)}</span>` : "—"}</td>
+      <td>${fmtNum(p.tokensIn ?? 0)}</td>
+      <td>${fmtNum(p.tokensOut ?? 0)}</td>
+      <td>${esc(fmtMoney(p.cost ?? 0))}</td>`;
+    rows.appendChild(tr);
+  }
+  const trend = u.trend || [];
+  $("usage-days").textContent = "last 14 days of the log";
+  $("usage-trend-empty").classList.toggle("hidden", trend.length > 0);
+  const tbody = $("usage-trend-rows");
+  tbody.innerHTML = "";
+  for (const point of [...trend].reverse()) {
+    const tr = document.createElement("tr");
+    const width = Math.max((point.share ?? 0) * 100, point.tokens ? 2 : 0);
+    tr.innerHTML = `
+      <td class="model-id" style="white-space:nowrap">${esc(point.day || "—")}</td>
+      <td>${fmtNum(point.calls ?? 0)}</td>
+      <td style="white-space:nowrap">${fmtNum(point.tokens ?? 0)}</td>
+      <td style="width:42%">
+        <span class="trend-bar" style="width:${width.toFixed(1)}%"></span>
+      </td>`;
+    tbody.appendChild(tr);
+  }
+}
+
+$("usage-refresh").addEventListener("click", loadUsage);
 
 async function loadCrossings() {
   try {

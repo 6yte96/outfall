@@ -105,7 +105,7 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **828 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
+| Test suite | **903 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
 | Lint / types | `ruff` clean, `mypy --strict` clean, 74 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Delegation payload | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused, and a brief that points at material it could not carry is repaired before it is sent — attached as a thin slice, or one corrective worker turn | `handover_test.py`, `brief_test.py` (46), WORKER-MODES §5 |
 | Crossing record | a prepared line with the exact sanitized payload is written before every provider call; an unwritable ledger blocks the crossing, and `/api/crossings` / `outfall crossings` read it back | `handover_test.py`, `crossing_test.py` |
@@ -280,7 +280,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **828 tests**, `ruff` clean, `mypy --strict` clean.
+- **903 tests**, `ruff` clean, `mypy --strict` clean.
 - **GitHub Actions now runs them.** Every `ci` run had failed in ~10 seconds since
   the workflow was added on 2026-10-08: each step ran at the repo root, which has no
   `pyproject.toml`, so `uv sync --frozen` exited before a single test did. The jobs
@@ -332,7 +332,11 @@ declares — so the next surprise of this kind is one line in the probe, not one
   long-rope factors and calls come back as prose (15/15 at 4096, 0/20 at 8192), so the
   codespace runner defaults to 4096 and says so in its ledger.
 - The Colab relay (`kaggle/relay_worker.py`) renders with the model's chat template
-  rather than `render_worker_prompt`, and is unused now that the Kaggle path works.
+  rather than `render_worker_prompt`, so it stays the adapter A/B path, never a
+  number source — it is bearer-gated now (a quick tunnel is a public URL). The
+  protocol-aligned Colab worker is [`kaggle/colab_worker.py`](kaggle/colab_worker.py):
+  pinned build, the CUDA accelerator gate run by hand, WORKER CONNECT/config handoff
+  (`MODEL-RUNNERS.md` §Colab).
 - Quota, audit and request-log state are single-process files — fine for one gateway,
   not for several.
 - The dashboard has no build step by design; editing `gateway/site/` serves
@@ -344,7 +348,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 828 passed
+uv run pytest -q                    # 903 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 
