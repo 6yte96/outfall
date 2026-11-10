@@ -51,6 +51,15 @@ def test_a_cudart_archive_is_never_the_build() -> None:
     assert cell._pick_build_asset(names, "cpu") == CPU_BUILD
 
 
+def test_a_machine_without_nvidia_smi_is_a_cpu_machine(monkeypatch) -> None:
+    """The CLI runs this cell on a CPU Colab too; no driver is not an error."""
+    def missing(*args, **kwargs):  # noqa: ANN001, ANN202
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(cell.subprocess, "run", missing)
+    assert cell._has_gpu() is False
+
+
 def test_choosing_a_build_from_an_empty_listing_fails_loudly() -> None:
     with pytest.raises(SystemExit, match="no matching build archive"):
         cell._pick_build_asset([], "cuda")

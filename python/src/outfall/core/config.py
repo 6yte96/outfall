@@ -300,11 +300,18 @@ class ConfigManager:
 
         if isinstance(patch.get("providers"), list):
             providers: list = []
-            for p in patch["providers"]:
-                prev = next((x for x in (merged.get("providers") or []) if x.get("name") == p.get("name")), None)
-                p = dict(p)
-                if "apiKey" in p:
-                    key: str | None = p["apiKey"]
+            for raw in patch["providers"]:
+                row = dict(raw)
+                prev = next((x for x in (merged.get("providers") or []) if x.get("name") == row.get("name")), None)
+                # A provider row is patched, not replaced: the settings form
+                # renders the fields it can edit, while `accounts`, `quota` and
+                # custom pricing are Advanced-JSON only. Replacing the row
+                # wholesale would delete those from a config the form never
+                # showed. Explicit keys still win, and a provider omitted from
+                # the patch is still removed.
+                p = {**(prev or {}), **row}
+                if "apiKey" in row:
+                    key: str | None = row["apiKey"]
                 else:
                     key = (prev or {}).get("apiKey") or ""
                 p["apiKey"] = "" if key is None else key
@@ -332,7 +339,16 @@ class ConfigManager:
                     t[k] = v
             merged["tools"] = t
 
-        for key in ("legacyDelegation", "style", "requestLog"):
+        # Structured settings that the dashboard form edits as one object. A
+        # partial patch updates the keys it names rather than replacing the
+        # whole section, so a form that leaves a field alone does not erase it.
+        for key in ("knowledge", "teacher", "decisionLog"):
+            if isinstance(patch.get(key), dict):
+                section = dict(merged.get(key) or {})
+                section.update(patch[key])
+                merged[key] = section
+
+        for key in ("legacyDelegation", "style", "requestLog", "systemPrompt"):
             if key in patch:
                 merged[key] = patch[key]
 

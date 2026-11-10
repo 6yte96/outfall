@@ -96,7 +96,13 @@ def _has_gpu() -> bool:
 
     `nvidia-smi -L` exits non-zero with no driver and prints one line per GPU.
     """
-    proc = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=30)
+    try:
+        proc = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=30)
+    except (FileNotFoundError, subprocess.SubprocessError):
+        # A CPU runtime has no nvidia-smi at all; that is "no GPU", not a crash.
+        # The accelerator gate still refuses a CUDA build it cannot see a device
+        # for — this only lets the CPU path be chosen when there is no driver.
+        return False
     return proc.returncode == 0 and bool(proc.stdout.strip())
 
 

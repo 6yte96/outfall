@@ -502,6 +502,35 @@ async def test_wildcard_bind_accepts_lan_ip_hosts_but_not_dns_names(tmp_path) ->
         await gw.close()
 
 
+async def test_an_explicit_public_host_allows_a_tunnel(tmp_path, monkeypatch) -> None:
+    """A tunnel's Host/Origin are accepted only when named in the environment.
+
+    The gateway normally refuses a DNS name it does not own, which is what
+    stops DNS rebinding. A reverse proxy or quick tunnel terminates the public
+    name itself, so the operator lists that name explicitly; an unlisted DNS
+    name still gets 403.
+    """
+    monkeypatch.setenv("OUTFALL_ALLOWED_HOSTS", "demo.trycloudflare.com, other.example")
+    gw, _, base = await _start(tmp_path, local=FakeLocal(["ok"]), auth_token="secret")
+    try:
+        async with httpx.AsyncClient() as client:
+            tunnel = await client.get(f"{base}/health", headers={"host": "demo.trycloudflare.com"})
+            assert tunnel.status_code == 200
+            # A browser POST carries Origin as well as Host; both must pass.
+            post = await _post(
+                client,
+                base,
+                "/api/config",
+                {},
+                headers={"host": "demo.trycloudflare.com", "origin": "https://demo.trycloudflare.com"},
+            )
+            assert post.status_code == 401  # no token — the host/origin gate passed
+            rogue = await client.get(f"{base}/health", headers={"host": "evil.example"})
+            assert rogue.status_code == 403
+    finally:
+        await gw.close()
+
+
 async def test_start_fails_fast_when_the_port_is_taken(tmp_path) -> None:
     """A busy port must be an error, not an infinite wait.
 

@@ -13,6 +13,13 @@ So this module decides with those, and keeps the score as a recorded prior. It i
 deliberately small and pure: the policy is the product's judgement about when to
 spend money and cross a boundary, so it should be reviewable in one screen and
 testable without a model.
+
+Where it runs: `Outfall._relay_guide` consults `decide()` for a recovery turn —
+the one place the router used to repeat this rule inline. A prose `DELEGATE` is
+still the worker's own protocol line rather than a policy guess; `Signals.declared`
+names that move so the shadow decision log and the policy speak about it the same
+way. Do not add a second copy of this ordering to the router: change it here and
+let the tests in `relay_help_test.py` move with it.
 """
 
 from __future__ import annotations

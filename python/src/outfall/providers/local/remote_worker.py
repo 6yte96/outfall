@@ -18,9 +18,10 @@ from .base import GenerateOptions, GenerateResult, ILocalProvider, LoadOptions, 
 class RemoteWorkerProvider(ILocalProvider):
     type = "openai"
 
-    def __init__(self, remote: IRemoteProvider, model_id: str) -> None:
+    def __init__(self, remote: IRemoteProvider, model_id: str, reasoning_effort: str | None = None) -> None:
         self._remote = remote
         self.model_id = model_id
+        self._reasoning_effort = reasoning_effort
         self._loaded = False
         self._total_tokens = 0
         self._total_latency = 0
@@ -49,6 +50,7 @@ class RemoteWorkerProvider(ILocalProvider):
                 stream=opts.on_token is not None,
                 on_token=opts.on_token,
                 tools=opts.tools,
+                reasoning_effort=self._reasoning_effort,
             ),
         )
         self._total_tokens += res.tokens_out

@@ -9,14 +9,15 @@ the `num_ctx` bug).
 
 A request that carries tool definitions — or tool history — is an **agentic
 relay turn**: the calling harness owns the loop, so the router passes its
-system prompt, its conversation and its tool schemas through, and relays the
-model's tool calls back. The router executes nothing.
+conversation and tool schemas through and relays the model's tool calls back.
+The harness's system prompt is replaced with Outfall's worker prompt (the worker
+keeps its identity); `tool` / `assistant.tool_calls` history is preserved. The
+router executes nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import time
 import uuid
@@ -38,6 +39,7 @@ from .util import (
     json_dumps,
     num,
     oai_error,
+    pump_until_done,
     result_error,
     route_summary,
     split_chunks,
@@ -440,17 +442,8 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
 
         _watcher = asyncio.create_task(_watch_disconnect())
 
-        while not task.done():
-            getter = asyncio.create_task(queue.get())
-            done, pending = await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
-            if getter in done:
-                yield getter.result()
-                while not queue.empty():
-                    yield queue.get_nowait()
-            else:
-                getter.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await getter
+        async for chunk in pump_until_done(queue, task):
+            yield chunk
         if overflowed:
             while not queue.empty():
                 yield queue.get_nowait()

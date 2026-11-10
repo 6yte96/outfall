@@ -279,7 +279,8 @@ and a nudge telling it to would be asking for something the protocol discards:
 
 The brief stays first and stays the request, and only the material it pointed at
 travels with it — the caller's other turns and the harness's system prompt still do
-not. That is the line between repairing a brief and reverting to forwarding the
+not (a relay turn replaces that prompt with the worker's own; it never forwards
+it). That is the line between repairing a brief and reverting to forwarding the
 conversation, which is the bug this whole section is about. The gate runs over the
 result either way, so an attached document is redacted exactly like an authored
 brief (`tests/brief_test.py::test_the_gate_runs_over_attached_material`).
@@ -378,13 +379,16 @@ Harness, or anything else that speaks OpenAI) is a third party with its own
 claim, and the two have to be stated together or the picture is wrong.
 
 **In an agentic turn the router is not the agent.** The harness owns the loop,
-the session, the system prompt and the tool execution. A request that carries
-`tools` — or tool history — is relayed: the harness's messages go to the local
-worker as written, the definitions go verbatim, and `tool_calls` come back
-verbatim with `finish_reason: "tool_calls"`. Nothing is executed server-side, and
-no worker prompt is injected, because the harness's prompt is the one the model
-is following. `test_tool_lines_in_worker_text_are_inert` still holds: model text
-is inert here, always.
+the session and the tool execution. A request that carries `tools` — or tool
+history — is relayed: the tool definitions go to the local worker verbatim,
+`tool` / `assistant.tool_calls` history is preserved, and `tool_calls` come back
+verbatim with `finish_reason: "tool_calls"`. Nothing is executed server-side.
+The harness's **system prompt is replaced** with Outfall's worker prompt: the
+worker is Outfall's own model and keeps that identity instead of adopting
+whichever harness happens to be driving it. A harness that relies on
+system-prompt instructions must put them in its user/tool history or accept that
+the worker prompt is the one in force. `test_tool_lines_in_worker_text_are_inert`
+still holds: model text is inert here, always.
 
 **Tool turns are local-only.** There is no worker-authored handover in an
 agentic turn — the conversation is the harness's, and sending it would be the

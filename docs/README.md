@@ -13,6 +13,7 @@ for tools to find them: [`../README.md`](../README.md) (the front door),
 | [`ARCHITECTURE-LENS.md`](ARCHITECTURE-LENS.md) | **the angle behind every architectural decision** — own your intelligence, data and model; the worker knows it is a worker and consciously borrows capability; read before changing routing, escalation, prompts, the wire format or the training path |
 | [`STATUS.md`](STATUS.md) | **where the product is now** — what works, what is verified, the number that decides the fine-tune, what happens next |
 | [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md) | **the permission boundary, measured** — real delegated, worker-only and private runs: what crossed, what stayed, and the caveats behind the numbers |
+| [`DEMO-2026-11-10.md`](DEMO-2026-11-10.md) | **the demo path on real hardware** — a Colab T4 worker on Ollama, the real gateway and dashboard, the accelerator gate passing, and why the demo uses 4B rather than 0.8B |
 | [`ROADMAP.md`](ROADMAP.md) | **where it is going** — the one-runner and one-package decisions, and the phases in order |
 | [`FAILURES.md`](FAILURES.md) | **what already went wrong and how not to repeat it** — read before touching the Kaggle train/publish path |
 | [`HANDOFF.md`](HANDOFF.md) | **how it got here** — the decision history; §7k is the fine-tune |

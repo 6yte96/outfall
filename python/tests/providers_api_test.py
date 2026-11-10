@@ -163,6 +163,63 @@ def test_update_model_keeps_existing_key(tmp_path) -> None:  # noqa: ANN001
     asyncio.run(gw.router.stop())
 
 
+def test_partial_updates_keep_enabled_base_url_and_pricing(tmp_path) -> None:  # noqa: ANN001
+    """Editing one field must not reset the others.
+
+    The old handler filled missing model/baseUrl from the *catalog* and forced
+    `enabled=True`, so changing a model on a disabled provider silently
+    re-enabled it and moved a custom endpoint back to the vendor default.
+    """
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    with client:
+        added = client.post(
+            "/api/providers/key",
+            json={
+                "providerId": "deepseek",
+                "apiKey": "sk-ds-custom",
+                "model": "deepseek-reasoner",
+                "baseUrl": "https://proxy.example/v1",
+                "pricing": {"inputPerMtok": 0.2, "outputPerMtok": 0.8},
+                "reasoningEffort": "none",
+            },
+            headers=_h(),
+        )
+        assert added.status_code == 200, added.text
+
+        toggled = client.post(
+            "/api/providers/key",
+            json={"providerId": "deepseek", "enabled": False},
+            headers=_h(),
+        )
+        assert toggled.status_code == 200
+        ds = next(p for p in gw.router.config.providers if p.name == "deepseek")
+        assert ds.enabled is False
+        assert ds.api_key == "sk-ds-custom"
+        assert ds.base_url == "https://proxy.example/v1"
+        assert ds.default_model == "deepseek-reasoner"
+        assert ds.pricing is not None and ds.pricing.input_per_mtok == 0.2
+        assert ds.reasoning_effort == "none"
+
+        # A later model edit must not turn it back on or lose the destination.
+        edited = client.post(
+            "/api/providers/key",
+            json={"providerId": "deepseek", "models": ["deepseek-chat", "deepseek-reasoner"]},
+            headers=_h(),
+        )
+        assert edited.status_code == 200
+        ds2 = next(p for p in gw.router.config.providers if p.name == "deepseek")
+        assert ds2.enabled is False
+        assert ds2.base_url == "https://proxy.example/v1"
+        assert ds2.models == ["deepseek-chat", "deepseek-reasoner"]
+
+        account = client.get("/api/providers", headers=_h()).json()["accounts"][0]
+        assert account["pricing"]["outputPerMtok"] == 0.8
+        assert account["reasoningEffort"] == "none"
+        assert isinstance(account["health"], list)
+    asyncio.run(gw.router.stop())
+
+
 def test_delete_key_danger_confirm(tmp_path) -> None:  # noqa: ANN001
     gw = _gw(tmp_path)
     client = TestClient(gw.app)

@@ -497,3 +497,28 @@ async def test_ask_writes_audit_entry(tmp_path) -> None:
     assert len(ask_entries) == 1
     assert ask_entries[0]["sentKeys"] == ["goal", "tools"]
     assert ask_entries[0]["targetProvider"] == "deepseek"
+
+
+async def test_ask_bookkeeping_caches_are_bounded(tmp_path) -> None:
+    """A long-lived gateway must not grow ASK state per task id forever.
+
+    Both maps are caches (the envelope dedupe and the per-task ask counter), so
+    eviction only costs a repeated ask — never correctness.
+    """
+    from outfall.core.router import ASK_CACHE_MAX, ASK_COUNTS_MAX
+
+    router = await Outfall.init(_cfg(tmp_path))
+    try:
+        for i in range(ASK_COUNTS_MAX + 5):
+            router._remember_ask_count(f"task-{i}", 1)
+        assert len(router._ask_counts) == ASK_COUNTS_MAX
+        assert "task-0" not in router._ask_counts
+        assert f"task-{ASK_COUNTS_MAX + 4}" in router._ask_counts
+
+        for i in range(ASK_CACHE_MAX + 5):
+            router._remember_ask_answer(f"env-{i}", f"id-{i}")
+        assert len(router._ask_cache) == ASK_CACHE_MAX
+        assert "env-0" not in router._ask_cache
+        assert f"env-{ASK_CACHE_MAX + 4}" in router._ask_cache
+    finally:
+        await router.stop()

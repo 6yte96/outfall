@@ -21,6 +21,9 @@ class ProviderCallOptions:
     # The provider relays them; it never interprets or executes them.
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
+    #: Passed through as `reasoning_effort` when set (Ollama: "none" disables
+    #: a thinking model's hidden reasoning on the OpenAI-compatible endpoint).
+    reasoning_effort: str | None = None
     # Reserved: cancellation is handled by the caller's async task/cancel scope,
     # which propagates into httpx automatically.
 

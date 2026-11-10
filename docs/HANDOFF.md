@@ -1239,7 +1239,9 @@ That reorders the whole repair:
 The brief stays first and stays the request; only the material it pointed at travels
 with it. The caller's other turns and the harness's system prompt still do not, which
 is the line between repairing a brief and reverting to forwarding the conversation —
-the bug §5 exists to document. The gate runs over the result either way.
+the bug §5 exists to document. (A relay turn is separate: it sends the worker prompt
+in place of the harness's system prompt, exactly as the worker host requires.) The
+gate runs over the result either way.
 
 **One trap worth recording.** A corrective turn is appended as a `user` message,
 because that is where the worker decides. `brief_nudge()` is several hundred

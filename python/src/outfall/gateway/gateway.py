@@ -188,6 +188,14 @@ class LlmGateway:
             name = _host_only(name)
             if name:
                 self._allowed_hosts.add(name)
+        # A reverse proxy or tunnel fronts the gateway under a public name, and
+        # the browser sends that name in both Host and Origin. The operator
+        # names it explicitly here; nothing is wildcarded, so DNS rebinding
+        # still has no host it can use unless it is one of these names.
+        for name in os.environ.get("OUTFALL_ALLOWED_HOSTS", "").replace(";", ",").split(","):
+            name = _host_only(name)
+            if name:
+                self._allowed_hosts.add(name)
         if configured in _WILDCARD_HOSTS:
             with contextlib.suppress(OSError):
                 self._allowed_hosts.update(
@@ -416,6 +424,9 @@ class LlmGateway:
                     "remote target on a tool turn is rejected with 400",
                     "history": "assistant.tool_calls and role 'tool' messages are preserved "
                     "unchanged for the local worker",
+                    "system_prompt": "the harness's system/developer prompt is replaced with "
+                    "Outfall's worker prompt, so the worker keeps its identity; put instructions "
+                    "that must survive in user or tool history",
                 },
                 "handover": {
                     "policy": "the local worker holds the task and authors the only content "

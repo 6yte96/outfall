@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 
 MAX_BODY_BYTES = 5_000_000
@@ -242,3 +244,27 @@ def enqueue_bounded(queue: asyncio.Queue[str], item: str) -> bool:
         return True
     except asyncio.QueueFull:
         return False
+
+
+async def pump_until_done(queue: asyncio.Queue[str], task: asyncio.Task[Any]) -> AsyncIterator[str]:
+    """Yield queued frames while `task` produces them, then stop.
+
+    Both chat endpoints used to carry their own copy of this loop. It is subtle
+    enough to be worth one implementation: a bare `queue.get()` starves the
+    task, and polling the task starves the queue. Waiting on both at once and
+    cancelling the losing getter keeps the generator leak-free.
+
+    Frames queued after the task finishes are *not* drained here — the callers
+    flush the tail themselves so they can order it against their final frame.
+    """
+    while not task.done():
+        getter = asyncio.create_task(queue.get())
+        done, _ = await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
+        if getter in done:
+            yield getter.result()
+            while not queue.empty():
+                yield queue.get_nowait()
+        else:
+            getter.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await getter

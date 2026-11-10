@@ -1,11 +1,12 @@
 # Outfall — where we are
 
-**2026-10-29.** This page is the current state of the product: what it is, what is
+**2026-11-10.** This page is the current state of the product: what it is, what is
 verified, the number that decides whether the fine-tune ships, and what happens next.
 It is meant to be read cold, in about ten minutes.
 
 - **how to carry the work forward, in order → [`NEXT-SESSION.md`](NEXT-SESSION.md)**
 - **the permission boundary on real runs, with numbers → [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md)**
+- **the demo path on real hardware, run end to end → [`DEMO-2026-11-10.md`](DEMO-2026-11-10.md)**
 - where it is going, and the two decisions that shape it → [`ROADMAP.md`](ROADMAP.md)
 - how we got here, decision by decision → [`HANDOFF.md`](HANDOFF.md)
 - the product picture and the invariant → [`WORKER-MODES.md`](WORKER-MODES.md)
@@ -47,8 +48,10 @@ and every dead end returns a normal completion plus a `fallback` event — never
 **The harness owns the loop.** The router does not execute tools. A request carrying
 `tools` (or tool history) is a relay turn that **runs locally**: definitions go to
 the worker verbatim, `tool_calls` come back verbatim with
-`finish_reason: "tool_calls"`, and the harness's system prompt and `tool` /
-`assistant.tool_calls` history are preserved. The harness conversation is the
+`finish_reason: "tool_calls"`, and `tool` / `assistant.tool_calls` history is
+preserved. The harness's **system prompt is replaced** with Outfall's worker
+prompt — the worker keeps its own identity rather than adopting the calling
+harness's — and nothing is executed server-side. The harness conversation is the
 private task, so there is no worker-authored handover to send; remote tool relay
 was retired, and an explicit remote tools target is a 400. `contracts/tool_calls.py`
 is the one place that knows the call shape.
@@ -105,14 +108,16 @@ Everything below was run, not argued.
 
 | Area | State | Pinned by |
 |---|---|---|
-| Test suite | **903 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
-| Lint / types | `ruff` clean, `mypy --strict` clean, 74 source files | `uv run ruff check src tests`, `uv run mypy src` |
+| Test suite | **916 passing**, hermetic — no network, no daemon, no GitHub; the runtime-acquisition tests build their own archives and run their own fake binaries | `uv run pytest` |
+| Lint / types | `ruff` clean, `mypy --strict` clean, 79 source files | `uv run ruff check src tests`, `uv run mypy src` |
 | Delegation payload | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused, and a brief that points at material it could not carry is repaired before it is sent — attached as a thin slice, or one corrective worker turn | `handover_test.py`, `brief_test.py` (46), WORKER-MODES §5 |
 | Crossing record | a prepared line with the exact sanitized payload is written before every provider call; an unwritable ledger blocks the crossing, and `/api/crossings` / `outfall crossings` read it back | `handover_test.py`, `crossing_test.py` |
 | Private tasks | header or body marker (or `privacy.defaultPrivate`) means no sanitizer, no teacher, no provider — even when the worker fails | `handover_test.py`, `harness_surface_test.py` |
 | Permission boundary, real runs | a delegated run kept **90.56 %** of a 4,574-char task local (432 chars crossed); worker-only and private runs crossed nothing and added no ledger record | [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md) |
+| Permission boundary, demo path | Colab T4 + Ollama `qwen3.5:4b`: a 3,085-char dossier kept **79.16 %** local (643 chars crossed), a native tool call relayed in 1.1 s, and a private run left the ledger untouched | [`DEMO-2026-11-10.md`](DEMO-2026-11-10.md) |
 | Privacy gate | generalise → redact → rescan → block on every outbound delegation; reversible placeholders rehydrated in the stream; append-only JSONL audit with fingerprinted hits | `privacy/`, `vault_test.py`, `privacy_corpus_test.py` |
 | Accelerator gate | an accelerated build must show the device it was chosen for (`--list-devices`) or it is refused; the CUDA runtime is installed beside the backend, and a cached CUDA tree is re-proved | `llama_acquire_test.py`, HANDOFF §7n |
+| Accelerator gate, real GPU | b11724 CUDA + its `cudart` companion fetched on a Colab T4, folded beside the backend, and the gate **accepted `CUDA0: Tesla T4`** — the pass half of the mechanism | [`DEMO-2026-11-10.md`](DEMO-2026-11-10.md) |
 | Harness seam | DeepSeek Harness 0.2.1rc2 through its Python SDK → outfall → the local worker; `store:false`, `stream_options`, ~26 KB of tool schemas relayed locally | `harness_surface_test.py`, HANDOFF §7h |
 | Tools relayed | definitions in verbatim, `tool_calls` out verbatim, nothing executed; tool turns stay local and never call a remote | `harness_surface_test.py` |
 | Worker protocol | rendered prompt bytes and parsed reply pinned exactly | `worker_protocol_test.py` |
@@ -149,12 +154,12 @@ serves.
 The privacy gate has the same kind of number, measured by
 `tests/privacy_corpus_test.py` against the real `PrivacySanitizer` — no model, no
 network. The corpus is nine realistic messages with every sensitive span labelled, and
-17 ordinary sentences that earlier shape rules have rewritten by mistake.
+20 ordinary sentences that earlier shape rules have rewritten by mistake.
 
 | metric | corpus | result | target |
 |---|---|---|---|
 | leak rate | 15 labelled spans | **0 / 15 (0.0 %)** | 0 |
-| over-redaction rate | 17 ordinary sentences | **0 / 17 (0.0 %)** | 0 |
+| over-redaction rate | 20 ordinary sentences | **0 / 20 (0.0 %)** | 0 |
 | tool-schema leaks | 4 sensitive spans in descriptions/enums/defaults | **0 / 4** | 0 |
 | tool-schema contract | 1 tool name, 2 parameter keys | **byte-identical** | unchanged |
 
@@ -280,7 +285,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ## 5. Repo state
 
-- **903 tests**, `ruff` clean, `mypy --strict` clean.
+- **916 tests**, `ruff` clean, `mypy --strict` clean.
 - **GitHub Actions now runs them.** Every `ci` run had failed in ~10 seconds since
   the workflow was added on 2026-10-08: each step ran at the repo root, which has no
   `pyproject.toml`, so `uv sync --frozen` exited before a single test did. The jobs
@@ -312,13 +317,20 @@ declares — so the next surprise of this kind is one line in the probe, not one
   character ratio, not a general savings claim ([`DEMO-2026-10-28.md`](DEMO-2026-10-28.md)).
 - The tuned release is not hosted; the 16 GB codespace is shut down, and `up()` boots
   it.
-- **The accelerator gate has not yet been seen to pass on a GPU box.** It was
-  exercised against the real `b11724` assets on a non-GPU machine: the build and
-  its 566 MB companion were fetched, `libcudart`/`libcublas` resolved from the
-  build directory, and `--list-devices` reported `(none)` — so acquisition
-  refused, which is correct there. The first thing the Colab run must show is
-  the gate *accepting* `CUDA0: Tesla T4`. Until then this is a mechanism with
-  evidence behind it, not a measured GPU run (`ROADMAP.md` §1, HANDOFF §7n).
+- **The accelerator gate has passed on a real GPU, and is still unobserved on CUDA acquisition from the dashboard.** It was first exercised on a non-GPU
+  machine: the build and its 566 MB companion were fetched, `libcudart`/`libcublas`
+  resolved from the build directory, and `--list-devices` reported `(none)` — so
+  acquisition refused, which is correct there. On 2026-11-10 the Colab cell ran the
+  same gate on a T4 and it **accepted `CUDA0: Tesla T4 (14912 MiB)`** before serving
+  a token ([`DEMO-2026-11-10.md`](DEMO-2026-11-10.md)). What is still unmeasured is
+  the dashboard's own acquisition path accepting on a CUDA host; the gate itself has
+  now been seen on both sides.
+- **Worker quality sets the brief, and tiny models cannot write one.** On the demo
+  dossier, `qwen3.5:0.8b` echoed the prompt placeholder as its DELEGATE line,
+  `qwen3.5:2b` copied the prompt's concrete example and mixed it with the task, and
+  `qwen3.5:4b` wrote the task faithfully (643 chars, 79.16 % kept). The router keeps
+  an unusable brief from becoming a leak, but it cannot make a small model author a
+  good one — that is the fine-tune's job. Use 4B-class for the demo.
 - **The AVX2 refusal was obsolete.** `b11724`'s CPU build runs and generates on
   this Ivy Bridge box; `unsupported_reason()` no longer predicts from CPU flags,
   and the smoke gate classifies a real SIGILL instead.
@@ -348,7 +360,7 @@ declares — so the next surprise of this kind is one line in the probe, not one
 
 ```bash
 cd python
-uv run pytest -q                    # 903 passed
+uv run pytest -q                    # 916 passed
 uv run ruff check src tests
 uv run mypy src                     # strict
 

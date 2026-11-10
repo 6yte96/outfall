@@ -31,7 +31,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 903 pytest tests. |
+| `python/tests/` | 916 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
 
@@ -73,7 +73,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 903 passed
+uv run pytest              # 916 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -120,29 +120,35 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `core/decision.py` | **Pure** routing decisions — `DELEGATE`/`ASK` parsing. No I/O, trivially testable. |
 | `core/handover.py` | **Pure** permission ceiling on the outbound text: empty, whole-task and >4,000-char handovers are refused; attachments are capped at 25% of the private context. One corrective turn, then the task stays. |
 | `core/brief.py` | **Pure** check on whether a delegation brief can stand on its own at the far end — does it point at material ("the document I gave you") it did not carry? A `DELEGATE` line is one line, so a worker cannot paste a document into it: the router attaches the material instead, and only a brief with nothing to attach earns the worker a corrective turn. The floor under the prompt's request for a self-sufficient brief, the way `privacy/generalise.py` is the floor under its request to generalise. `docs/WORKER-MODES.md` §5. |
+| `contracts/tool_calls.py` | The one place that knows the OpenAI tool-call shape: normalization, serialization and the argument-key diff used when the gate rewrites calls. |
+| `contracts/decision_record.py` | **Pure** shadow-telemetry record (`DecisionRecord`, `ComplexityEstimate`, `DeclaredAssessment`). Carries signals and counts only — never task text — so the log cannot become a second copy of the conversation. |
 | `contracts/tool_grammar.py` | **Pure** GBNF generator — constrains a tools turn so a malformed call cannot be sampled (terminal call, offered tool names only, schema-derived argument keys). Follows the dataset's bare-array target, not the tagged form; `docs/WORKER-CONTRACT.md` §3. |
 | `contracts/worker_protocol.py` | The worker's wire format: `render_worker_prompt()` / `parse_worker_reply()`, pure. One module for inference *and* the dataset builder — `tests/worker_protocol_test.py` pins the exact bytes. See `docs/WORKER-CONTRACT.md` §3. |
 | `core/policy.py` | **Pure** outbound policy — `maxCost` → hard token cap when pricing exists, `budget_skip` arithmetic, gate warnings. No I/O. |
-| `core/router.py` | `Outfall` — worker-first routing, single-turn worker, delegation chain, quota skips, fallbacks, cost/request accounting. The core. |
+| `core/escalation.py` | **Pure** escalation policy — `decide(Signals)` names `answer` / `help` / `delegate` and the rule that won. Consulted by `_relay_guide`; the score is a recorded prior, never an override. |
+| `core/decisions.py` | Append-only shadow decision log. Best-effort, never read back to route, owner-only. |
+| `core/secure_io.py` | `write_private()` — atomic 0600 writes for state that can hold secrets (config, quota, audit, crossing, decision logs). |
+| `core/router.py` | `Outfall` — worker-first routing, single-turn worker, delegation chain, quota skips, fallbacks, cost/request accounting. The core; `_prepare_handover` / `_gate_payload` are the outbound boundary. |
 | `core/config.py` | `ConfigManager` — config file search, deep-merge, `update()`/`apply_config()` patch semantics, save. |
 | `core/quota.py` | Provider quota windows (5h/daily/monthly), atomic file persistence. |
 | `core/cost.py` | Cost tracker per provider tier (pricing `$ per M-token`). |
 | `core/knowledge.py` | Knowledge notes / caching for repeated asks. |
 | `core/request_log.py` | JSONL request log. |
-| `core/runners/` | **Dashboard control-plane layer** (not in TS): `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, the smoke gate that proves a binary runs, and the accelerator gate that proves an accelerated build sees its device — fetching the `cudart` companion when CUDA cannot), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
+| `core/worker_train.py` | The `outfall train` path: device-aware plan, dataset staging, LoRA training, held-out eval, GGUF export. Needs the `train` extra; the gateway never imports it at runtime. |
+| `core/runners/` | **Dashboard control-plane layer** (not in TS): `setup.py` (first-run setup manager), `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, the smoke gate that proves a binary runs, and the accelerator gate that proves an accelerated build sees its device — fetching the `cudart` companion when CUDA cannot), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
 | `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
 | `providers/catalog.py` | Curated registry of ~28 common remote providers (kind, baseUrl, default models) — "just add an API key". |
-| `providers/local/` | `base.py` (interface), `completion_host.py` (**the worker host** — a bare completion engine; Outfall renders the prompt and parses the reply), `llama_cpp.py` (optional in-process llama-cpp-python; templates, so not a worker host), `remote_worker.py` (wraps a remote provider as a local worker — Guide mode only, it cannot relay tool calls). The worker host is **Ollama** behind `local.provider: "openai"` — it returns native tool calls. llama.cpp behind `local.provider: "completions"` is the legacy/`--llama-cpp` path for a protocol-trained worker (`docs/ARCHITECTURE-LENS.md` D5). |
+| `providers/local/` | `base.py` (interface), `completion_host.py` (**the worker host** — a bare completion engine; Outfall renders the prompt and parses the reply), `llama_cpp.py` (optional in-process llama-cpp-python; templates, so not a worker host), `remote_worker.py` (wraps any OpenAI-compatible endpoint as a local worker — it relays native tool calls, but it does not render Outfall's protocol prompt). The worker host is **Ollama** behind `local.provider: "openai"` — it returns native tool calls. llama.cpp behind `local.provider: "completions"` is the legacy/`--llama-cpp` path for a protocol-trained worker (`docs/ARCHITECTURE-LENS.md` D5). |
 | `privacy/` | `detector.py` (12 built-in PII/secret patterns), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `vault.py` (reversible placeholders + stream-safe rehydration of remote answers), `audit.py` (append-only JSONL of gate outcomes), `crossing.py` (**the crossing ledger** — a prepared record with the exact payload before every provider call; an unwritable record blocks the crossing). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
 | `gateway/openai.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/messages` (streaming SSE via async generators). |
 | `gateway/api.py` | Dashboard control-plane endpoints + static dashboard serving (the `site/` SPA, no build step). |
 | `gateway/runners_api.py` | Runner/model operations for the dashboard. |
 | `gateway/providers_api.py` | Provider key management: catalog, add/update key (masked responses), danger-confirmed removal, live test call. |
-| `gateway/resolve.py`, `util.py` | Model resolution, error shapes/SSE helpers. |
-| `cli/` | `init` (set up a local llama.cpp worker: runtime, model, config), `serve`, `chat`, `status`, `audit`, `crossings`, `connect` (write the router into a harness's config; `connect pi`), `config`, `usage`, `kill`, `validate`. Entry: `python -m outfall.cli`. |
+| `gateway/resolve.py`, `util.py` | Model resolution, error shapes, and the shared SSE helpers (`pump_until_done`, bounded enqueue, headers). |
+| `cli/` | `init` (set up a local llama.cpp worker: runtime, model, config), `serve`, `chat`, `status`, `audit`, `crossings`, `connect` (write the router into a harness's config; `connect pi`), `config`, `usage`, `kill`, `validate`, `train`, `up`. Entry: `python -m outfall.cli`. |
 
 ## Gateway routes (all of them)
 
@@ -189,8 +195,10 @@ external harness's job now. Model text is inert here — see
 What the router **does** do is **relay** tools for a harness-owned loop: a
 request carrying `tools` (or tool history) is a tool turn. The definitions go to
 the **local worker** verbatim, `tool_calls` come back verbatim (`finish_reason:
-"tool_calls"`), the harness's system prompt and `tool`/`assistant.tool_calls`
-history are preserved, and nothing is executed server-side. The turn never takes
+"tool_calls"`), and `tool`/`assistant.tool_calls` history is preserved. The
+harness's **system prompt is replaced** with Outfall's worker prompt, so the
+worker keeps its identity instead of adopting the calling harness's; nothing is
+executed server-side. The turn never takes
 the remote path, so the privacy gate does not run on it — nothing crosses.
 Remote tool relay was retired; an explicit remote tools target returns 400.
 `contracts/tool_calls.py` is the one place that knows the call shape.
@@ -245,7 +253,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 903 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 916 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
@@ -275,7 +283,9 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
   `OUTFALL_UNSLOTH_PYTHON`, `OUTFALL_DASHBOARD_DIR` (takes **precedence** over the
   packaged `gateway/site/`), `OUTFALL_RUNTIME_DIR` (where an acquired `llama-server`
   is cached, per build), `OUTFALL_BASE_MODEL` (train
-  from a local checkpoint or a model mounted read-only, instead of an HF id).
+  from a local checkpoint or a model mounted read-only, instead of an HF id),
+  `OUTFALL_ALLOWED_HOSTS` (comma-separated public names when a reverse proxy or
+  tunnel fronts the gateway; Host and Origin are checked against them).
 - `dashboard_file()` serves from `gateway/site/`. The old React `dashboard/dist` fallback is
   gone from the repo — `site/` is the only dashboard.
 - Dashboard SPA is vanilla JS (`site/app.js` + `styles.css`) — no build step; static updates

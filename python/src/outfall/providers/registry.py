@@ -55,6 +55,7 @@ def build_provider(cfg: ProviderConfig, api_key: str) -> IRemoteProvider:
                 models=cfg.models,
                 default_model=cfg.default_model,
                 pricing=pricing,
+                reasoning_effort=cfg.reasoning_effort,
             )
         )
     raise ValueError(f"Unknown remote provider type: {cfg.type}")

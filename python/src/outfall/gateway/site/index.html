@@ -6,17 +6,51 @@
 <title>outfall ▍ local model command center</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/dashboard/styles.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23ff5c1f'/%3E%3Cpath d='M4.5 8l2.5 2.5L11.5 5' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23E56A4A'/%3E%3Cpath d='M8 3v7m-3-3 3 3 3-3' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>
+/* Apply the persisted theme before first paint, so a reload does not flash
+   the light surface before the app boots. Mirrors app.js's THEME_KEY. */
+(function () {
+  try {
+    var t = localStorage.getItem("outfall-theme") || "system";
+    var dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    if (dark) document.documentElement.classList.add("dark");
+  } catch (_) { /* private mode: light is a safe default */ }
+})();
+</script>
 </head>
 <body>
+
+<svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-brand" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5v7m-3-3 3 3 3-3"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-2 2V11.5A7.5 7.5 0 0 1 10.5 4h2A7.5 7.5 0 0 1 20 11.5Z"/><path d="M8 10h8M8 14h5"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9m-3 0v3m-3-3v2"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14 2.5-7h4"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 20 7v5.5c0 4.5-3.4 7.2-8 8.5-4.6-1.3-8-4-8-8.5V7l8-3.5Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-arrows" viewBox="0 0 24 24"><path d="M4 8h13m-4-4 4 4-4 4"/><path d="M20 16H7m4-4-4 4 4 4"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 7.5v9M18 11.5c0 3-2.5 5-6 5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 6.5a4.5 4.5 0 0 0-5.9 5.9L3.5 17.5a2.1 2.1 0 0 0 3 3l5.1-5.1a4.5 4.5 0 0 0 5.9-5.9l-2.7 2.7-2.2-2.2 2.7-2.7Z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.2 6.5a8 8 0 1 0 11.6 0"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</svg>
 
 <div id="token-modal" class="token-modal hidden">
   <div class="token-card">
     <div class="brand brand-lg">
-      <span class="brand-mark">AR</span>
-      <div>
+      <span class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-brand"/></svg></span>
+      <div class="brand-text">
         <div class="brand-name">outfall</div>
         <div class="brand-sub">local model command center</div>
       </div>
@@ -24,7 +58,7 @@
     <h1>Enter the API key</h1>
     <p>Copy it from the <code>serve</code> terminal. It stays in this browser only.</p>
     <input id="token-input" type="password" placeholder="API key" autocomplete="off">
-    <button id="token-submit" class="btn primary">Unlock</button>
+    <button id="token-submit" class="btn primary">unlock</button>
     <p class="err hidden" id="token-err">Key rejected — try again</p>
   </div>
 </div>
@@ -42,8 +76,8 @@
   <div class="sw-card">
     <div class="sw-head">
       <div class="brand brand-lg">
-        <span class="brand-mark">AR</span>
-        <div>
+        <span class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-brand"/></svg></span>
+        <div class="brand-text">
           <div class="brand-name">outfall</div>
           <div class="brand-sub">first-run setup</div>
         </div>
@@ -55,48 +89,163 @@
     </div>
     <div class="sw-body" id="sw-body"></div>
     <div class="sw-foot">
-      <button class="btn ghost" id="sw-back">Back</button>
-      <span class="sw-skip" id="sw-skip">Skip — open the dashboard</span>
-      <button class="btn primary" id="sw-next">Continue</button>
+      <button class="btn ghost" id="sw-back">back</button>
+      <span class="sw-skip" id="sw-skip">skip — open the dashboard</span>
+      <button class="btn primary" id="sw-next">continue</button>
     </div>
   </div>
 </div>
 
-<header class="topbar">
-  <div class="brand">
-    <span class="brand-mark">AR</span>
-    <div>
-      <div class="brand-name">outfall</div>
-      <div class="brand-sub">local model command center</div>
+
+<div id="prov-modal" class="prov-modal hidden">
+  <div class="prov-modal-card">
+    <div class="prov-modal-head">
+      <div class="prov-modal-brand">
+        <span class="prov-logo prov-logo-lg" id="prov-modal-logo">O</span>
+        <div>
+          <span class="micro-label" id="prov-modal-kicker">add provider</span>
+          <h2 id="prov-modal-title">OpenAI</h2>
+        </div>
+      </div>
+      <button class="icon-btn" id="prov-modal-close" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24"><use href="#i-close"/></svg>
+      </button>
+    </div>
+    <div class="prov-modal-body">
+      <p class="prov-modal-note" id="prov-modal-note"></p>
+      <div class="set-grid">
+        <div class="set-field"><span>Type</span>
+          <select id="prov-edit-type">
+            <option value="openai-compat">OpenAI-compatible</option>
+            <option value="anthropic">Anthropic</option>
+          </select>
+        </div>
+        <div class="set-field"><span>Base URL</span><input id="prov-edit-base" spellcheck="false"></div>
+        <div class="set-field span2"><span>Models (comma separated)</span><input id="prov-edit-models" spellcheck="false"></div>
+        <div class="set-field"><span>Default model</span><input id="prov-edit-model" spellcheck="false" list="prov-edit-model-list"><datalist id="prov-edit-model-list"></datalist></div>
+        <div class="set-field"><span>API key</span><input id="prov-edit-key" type="password" autocomplete="off" placeholder="sk-…"></div>
+        <div class="set-field"><span>Input $ / Mtok</span><input id="prov-edit-in" type="number" min="0" step="0.01" placeholder="0"></div>
+        <div class="set-field"><span>Output $ / Mtok</span><input id="prov-edit-out" type="number" min="0" step="0.01" placeholder="0"></div>
+        <div class="set-field span2">
+          <label class="set-check"><input id="prov-edit-enabled" type="checkbox"><span><b>Enabled</b><small>Off keeps the key and models, but routes nothing to this provider.</small></span></label>
+        </div>
+      </div>
+      <div class="err hidden" id="prov-modal-err"></div>
+      <div class="danger-box hidden" id="prov-modal-danger">
+        <b>This change redirects outbound work:</b>
+        <ul id="prov-modal-danger-list"></ul>
+        <button class="btn danger" id="prov-modal-confirm" type="button">apply anyway</button>
+      </div>
+    </div>
+    <div class="prov-modal-foot">
+      <button class="btn ghost" id="prov-modal-test" type="button">test connection</button>
+      <span class="prov-test" id="prov-modal-test-result"></span>
+      <span class="prov-modal-spacer"></span>
+      <button class="btn primary" id="prov-modal-save" type="button">save</button>
     </div>
   </div>
+</div>
 
-  <nav class="tabs" id="tabs">
-    <button data-tab="overview" class="tab on">Status</button>
-    <button data-tab="chat" class="tab">Chat</button>
-    <span class="tab-gap" aria-hidden="true"></span>
-    <button data-tab="models" class="tab">Models</button>
-    <button data-tab="runners" class="tab">Runtimes</button>
-    <button data-tab="worker" class="tab">Worker</button>
-    <button data-tab="providers" class="tab">Keys</button>
-    <span class="tab-gap" aria-hidden="true"></span>
-    <button data-tab="events" class="tab">Events</button>
-    <button data-tab="usage" class="tab">Usage</button>
-    <button data-tab="audit" class="tab">Audit</button>
-    <button data-tab="crossings" class="tab">Crossings</button>
-    <button data-tab="decisions" class="tab">Decisions</button>
-    <button data-tab="config" class="tab">Config</button>
-  </nav>
+<div class="landing-grid" aria-hidden="true"></div>
 
-  <div class="top-right">
-    <button class="task-pill hidden" id="task-pill" title=""></button>
-    <div class="chips" id="header-chips"></div>
-    <button class="btn ghost" id="setup-btn" title="Install a local runner and pick a model">Setup</button>
-    <button class="btn ghost quit" id="quit-btn" title="Stop the gateway process">Quit</button>
-  </div>
-</header>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="traffic-lights" aria-hidden="true">
+      <span class="traffic-light red"></span>
+      <span class="traffic-light yellow"></span>
+      <span class="traffic-light green"></span>
+    </div>
 
-<main class="main">
+    <a class="brand" href="#overview" aria-label="outfall — status">
+      <span class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-brand"/></svg></span>
+      <span class="brand-text">
+        <span class="brand-name">outfall</span>
+        <span class="brand-sub">local model command center</span>
+      </span>
+    </a>
+
+    <nav class="nav" id="tabs" aria-label="Dashboard sections">
+      <p class="nav-group">Workspace</p>
+      <button class="tab on" data-tab="overview" data-label="Status">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-grid"/></svg><span class="nav-label">Status</span>
+      </button>
+      <button class="tab" data-tab="chat" data-label="Chat">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-chat"/></svg><span class="nav-label">Chat</span>
+      </button>
+      <button class="tab" data-tab="models" data-label="Models">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-layers"/></svg><span class="nav-label">Models</span>
+      </button>
+      <button class="tab" data-tab="runners" data-label="Runtimes">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-server"/></svg><span class="nav-label">Runtimes</span>
+      </button>
+      <button class="tab" data-tab="worker" data-label="Worker">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-cpu"/></svg><span class="nav-label">Worker</span>
+      </button>
+
+      <p class="nav-group">Providers</p>
+      <button class="tab" data-tab="providers" data-label="Provider keys">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-key"/></svg><span class="nav-label">Provider keys</span>
+      </button>
+
+      <p class="nav-group">Observability</p>
+      <button class="tab" data-tab="events" data-label="Events">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-activity"/></svg><span class="nav-label">Events</span>
+      </button>
+      <button class="tab" data-tab="usage" data-label="Usage">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-chart"/></svg><span class="nav-label">Usage</span>
+      </button>
+      <button class="tab" data-tab="audit" data-label="Privacy audit">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-shield"/></svg><span class="nav-label">Audit</span>
+      </button>
+      <button class="tab" data-tab="crossings" data-label="Crossings">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-arrows"/></svg><span class="nav-label">Crossings</span>
+      </button>
+      <button class="tab" data-tab="decisions" data-label="Decisions">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-branch"/></svg><span class="nav-label">Decisions</span>
+      </button>
+
+      <p class="nav-group">System</p>
+      <button class="tab" data-tab="config" data-label="Config">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-sliders"/></svg><span class="nav-label">Config</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="side-status"><span class="dot" id="side-dot"></span><span id="side-status-text">gateway starting…</span></div>
+      <div class="side-hw" id="hw"></div>
+      <div class="side-ro" id="ro"></div>
+      <div class="side-version">outfall · v0.2.0 · privacy-gated</div>
+    </div>
+  </aside>
+
+  <button class="sidebar-scrim" id="sidebar-scrim" type="button" aria-label="Close navigation"></button>
+
+  <main class="main">
+    <header class="header">
+      <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-label="Open navigation">
+        <svg viewBox="0 0 24 24"><use href="#i-menu"/></svg>
+      </button>
+      <div class="header-title">
+        <span class="header-kicker">command center</span>
+        <h1 id="page-crumb">Status</h1>
+      </div>
+      <div class="top-right">
+        <button class="task-pill hidden" id="task-pill" title=""></button>
+        <div class="chips" id="header-chips"></div>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle light and dark theme" title="Toggle light and dark theme">
+          <svg viewBox="0 0 24 24"><use href="#i-moon"/></svg>
+        </button>
+        <button class="btn ghost sm" id="setup-btn" title="Install a local runner and pick a model">
+          <svg viewBox="0 0 24 24"><use href="#i-wrench"/></svg>setup
+        </button>
+        <button class="btn ghost sm quit" id="quit-btn" title="Stop the gateway process">
+          <svg viewBox="0 0 24 24"><use href="#i-power"/></svg>quit
+        </button>
+      </div>
+    </header>
+
+    <div class="content">
+
 
   <section class="panel-view on" id="tab-overview">
     <div class="page-head">
@@ -106,6 +255,43 @@
       </div>
     </div>
     <div class="kpis" id="kpis"></div>
+
+    <section class="block flow-card">
+      <div class="block-head">
+        <h2>How a request moves</h2>
+        <span class="micro-label" id="flow-state">idle · local worker</span>
+      </div>
+      <div class="flow" id="flow">
+        <div class="flow-node" data-flow="harness">
+          <span class="flow-icon"><svg viewBox="0 0 24 24"><use href="#i-chat"/></svg></span>
+          <div><b>Harness</b><small>OpenAI / Anthropic</small></div>
+        </div>
+        <div class="flow-edge" data-edge="gateway"><i></i><span>request</span></div>
+        <div class="flow-node" data-flow="gateway">
+          <span class="flow-icon"><svg viewBox="0 0 24 24"><use href="#i-grid"/></svg></span>
+          <div><b>Gateway</b><small>auth · model route</small></div>
+        </div>
+        <div class="flow-edge" data-edge="worker"><i></i><span>local turn</span></div>
+        <div class="flow-node" data-flow="worker">
+          <span class="flow-icon"><svg viewBox="0 0 24 24"><use href="#i-cpu"/></svg></span>
+          <div><b>Worker</b><small>answers first</small></div>
+        </div>
+        <div class="flow-edge" data-edge="gate"><i></i><span>DELEGATE only</span></div>
+        <div class="flow-node" data-flow="gate">
+          <span class="flow-icon"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg></span>
+          <div><b>Privacy gate</b><small>generalise · redact</small></div>
+        </div>
+        <div class="flow-edge" data-edge="remote"><i></i><span>brief</span></div>
+        <div class="flow-node" data-flow="remote">
+          <span class="flow-icon"><svg viewBox="0 0 24 24"><use href="#i-layers"/></svg></span>
+          <div><b>Remote</b><small>frontier model</small></div>
+        </div>
+      </div>
+      <div class="flow-legend">
+        <span><i class="flow-key worker"></i>the common path — nothing leaves</span>
+        <span><i class="flow-key remote"></i>only a worker-authored brief crosses</span>
+      </div>
+    </section>
 
     <section class="block" id="connect-block">
       <div class="block-head">
@@ -164,20 +350,38 @@
       </div>
       <div class="page-meta"><span class="pv-stat"><b id="prov-count">—</b></span></div>
     </div>
-    <div class="pv-toolbar">
-      <label class="pv-search">
-        <span class="pv-search-glyph">/</span>
-        <input id="prov-search" placeholder="Filter by vendor, model, or URL" spellcheck="false">
-        <kbd class="pv-search-k">esc</kbd>
-      </label>
-      <div class="pv-filters" id="prov-filters">
-        <button class="pf on" data-pf="all">All</button>
-        <button class="pf" data-pf="configured">Configured</button>
-        <button class="pf" data-pf="openai">OpenAI-compat</button>
-        <button class="pf" data-pf="anthropic">Anthropic</button>
+
+    <div class="kpis" id="prov-summary"></div>
+
+    <section class="block">
+      <div class="block-head">
+        <h2>Configured</h2>
+        <span class="micro-label">health · routes · spend</span>
       </div>
-    </div>
-    <div class="providers-grid" id="providers-grid"></div>
+      <div id="prov-configured" class="provider-list"></div>
+      <div class="empty hidden" id="prov-configured-empty">No provider keys yet. Add one from the catalog below.</div>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <h2>Catalog</h2>
+        <span class="micro-label">just add a key</span>
+      </div>
+      <div class="pv-toolbar">
+        <label class="pv-search">
+          <span class="pv-search-glyph">/</span>
+          <input id="prov-search" placeholder="Filter by vendor, model, or URL" spellcheck="false">
+          <kbd class="pv-search-k">esc</kbd>
+        </label>
+        <div class="pv-filters" id="prov-filters">
+          <button class="pf on" data-pf="all">All</button>
+          <button class="pf" data-pf="configured">Configured</button>
+          <button class="pf" data-pf="openai">OpenAI-compat</button>
+          <button class="pf" data-pf="anthropic">Anthropic</button>
+        </div>
+      </div>
+      <div class="providers-grid" id="providers-grid"></div>
+    </section>
   </section>
 
   <section class="panel-view" id="tab-models">
@@ -186,7 +390,7 @@
         <h1>Models</h1>
         <p class="page-sub">Weights on disk. Add one here, then load it on the Worker tab.</p>
       </div>
-      <button class="btn ghost sm" id="lib-refresh">Refresh</button>
+      <button class="btn ghost sm" id="lib-refresh">refresh</button>
     </div>
     <div class="split models-split">
       <section class="block grow">
@@ -220,21 +424,21 @@
             <input id="m-repo" placeholder="unsloth/Qwen2.5-3B-GGUF" spellcheck="false">
             <div class="row gap">
               <input id="m-file" placeholder="qwen2.5-3b-instruct-q4_k_m.gguf" spellcheck="false">
-              <button class="btn primary" data-load="hf">Get</button>
+              <button class="btn primary" data-load="hf">get</button>
             </div>
           </div>
           <div class="lf">
             <div class="lf-label">Direct URL</div>
             <div class="row gap">
               <input id="m-url" placeholder="https://…/model.gguf" spellcheck="false">
-              <button class="btn" data-load="url">Fetch</button>
+              <button class="btn" data-load="url">fetch</button>
             </div>
           </div>
           <div class="lf">
             <div class="lf-label">Path on this host</div>
             <div class="row gap">
               <input id="m-path" placeholder="/data/models/model.gguf" spellcheck="false">
-              <button class="btn" data-load="register">Register</button>
+              <button class="btn" data-load="register">register</button>
             </div>
           </div>
           <div class="lf">
@@ -246,12 +450,12 @@
                 <option value="q8_0">q8_0</option>
                 <option value="f16">f16</option>
               </select>
-              <button class="btn" data-load="convert">Convert</button>
+              <button class="btn" data-load="convert">convert</button>
             </div>
           </div>
           <div class="lf">
             <input type="file" id="m-upload" accept=".gguf" style="display:none">
-            <button class="btn" data-load="upload">Upload .gguf</button>
+            <button class="btn" data-load="upload">upload .gguf</button>
           </div>
         </div>
       </aside>
@@ -334,8 +538,8 @@
             <div class="field">
               <span class="micro-label">&nbsp;</span>
               <div class="row gap">
-                <button id="worker-reload" class="btn primary grow">Reload</button>
-                <button id="worker-stop" class="btn danger">Stop</button>
+                <button id="worker-reload" class="btn primary grow">reload</button>
+                <button id="worker-stop" class="btn danger">stop</button>
               </div>
             </div>
           </div>
@@ -346,7 +550,7 @@
               <input id="wc-url" placeholder="https://api.example.com/v1" spellcheck="false">
               <input id="wc-model" placeholder="model id" spellcheck="false">
               <input id="wc-key" type="password" placeholder="API key (optional)" spellcheck="false">
-              <button class="btn primary" id="wc-connect">Connect</button>
+              <button class="btn primary" id="wc-connect">connect</button>
             </div>
           </div>
         </div>
@@ -371,14 +575,14 @@
           <span class="micro-label">Model</span>
           <select id="chat-model"></select>
         </label>
-        <button class="btn ghost sm" id="chat-clear">Clear</button>
+        <button class="btn ghost sm" id="chat-clear">clear</button>
       </div>
     </div>
     <article class="workspace chat-card">
       <div class="chat-log" id="chat-log"></div>
       <div class="chat-composer">
         <textarea id="chat-input" rows="2" placeholder="Ask something — the answer shows worker / remote, the gate outcome, and cost" spellcheck="false"></textarea>
-        <button class="btn primary" id="chat-send">Send</button>
+        <button class="btn primary" id="chat-send">send</button>
       </div>
     </article>
   </section>
@@ -461,6 +665,30 @@
       </div>
     </div>
     <div class="kpis" id="usage-kpis"></div>
+
+    <div class="usage-charts">
+      <section class="block chart-card">
+        <div class="block-head">
+          <h2>Daily traffic</h2>
+          <span class="micro-label" id="usage-range">last 14 days</span>
+        </div>
+        <div class="chart" id="usage-chart"></div>
+      </section>
+      <section class="block chart-card">
+        <div class="block-head">
+          <h2>Route mix</h2>
+          <span class="micro-label">this process</span>
+        </div>
+        <div id="usage-donut" class="donut-wrap"></div>
+      </section>
+    </div>
+    <section class="block">
+      <div class="block-head">
+        <h2>Provider share</h2>
+        <span class="micro-label" id="usage-provider-note">calls · cost</span>
+      </div>
+      <div id="usage-provider-bars" class="provider-bars"></div>
+    </section>
     <section class="block">
       <div class="block-head">
         <h2>Remote providers</h2>
@@ -586,40 +814,70 @@
     <div class="page-head">
       <div>
         <h1>Config</h1>
-        <p class="page-sub" id="cfg-status">JSON on disk. Keys are masked in this editor.</p>
+        <p class="page-sub" id="cfg-status">Settings on disk. Provider keys stay masked; edit them on the Provider keys tab.</p>
       </div>
       <div class="row gap">
-        <button class="btn ghost sm" id="cfg-reload">Reload</button>
-        <button class="btn primary sm" id="cfg-apply">Apply</button>
+        <button class="btn ghost sm" id="cfg-json-toggle">advanced JSON</button>
+        <button class="btn ghost sm" id="cfg-reload">reload</button>
+        <button class="btn primary sm" id="cfg-apply">save settings</button>
       </div>
     </div>
-    <div class="split">
+    <div class="split settings-split">
       <section class="block grow">
-        <div class="cfg-wrap">
-          <textarea id="cfg-edit" spellcheck="false"></textarea>
+        <div id="cfg-form" class="settings-form" autocomplete="off">
+          <div id="cfg-form-fields" class="settings-fields"></div>
+          <div class="settings-actions">
+            <span class="micro-label" id="cfg-dirty">changes are sent as one patch</span>
+            <button type="button" class="btn primary" id="cfg-save">save settings</button>
+          </div>
         </div>
         <div class="danger-box hidden" id="cfg-danger">
           <b>This change widens the security surface:</b>
           <ul id="cfg-danger-list"></ul>
-          <button class="btn danger" id="cfg-confirm">Apply anyway</button>
+          <button class="btn danger" id="cfg-confirm">apply anyway</button>
         </div>
         <div class="err hidden" id="cfg-err"></div>
-      </section>
-      <section class="block">
-        <div class="block-head">
-          <h2>What is enforced</h2>
+        <div id="cfg-advanced" class="hidden settings-advanced">
+          <div class="cfg-wrap">
+            <textarea id="cfg-edit" spellcheck="false"></textarea>
+          </div>
+          <div class="settings-actions">
+            <span class="micro-label">advanced — the form above is the normal path</span>
+            <button type="button" class="btn" id="cfg-json-apply">apply JSON patch</button>
+          </div>
+          <div class="err hidden" id="cfg-json-err"></div>
         </div>
-        <div id="cfg-policy"></div>
       </section>
+      <aside class="stack">
+        <section class="block">
+          <div class="block-head">
+            <h2>What is enforced</h2>
+            <span class="micro-label">read-only view</span>
+          </div>
+          <div id="cfg-policy"></div>
+        </section>
+        <section class="block">
+          <div class="block-head">
+            <h2>Safety notes</h2>
+          </div>
+          <div class="settings-notes">
+            <p>The privacy gate is deterministic. Turning it off, lowering a severity, or pointing a provider at a new base URL asks for confirmation before it is written.</p>
+            <p>Provider keys are managed on <button type="button" class="link-btn" data-goto="providers">Provider keys</button>, so a config save never prints or overwrites them.</p>
+            <p>The request log is the same file <code>outfall usage</code> reads. Custom privacy patterns, provider accounts and quotas stay in <b>advanced JSON</b>.</p>
+          </div>
+        </section>
+      </aside>
     </div>
   </section>
 
-</main>
+</div><!-- /content -->
 
-<footer class="bottom">
-  <div class="hw" id="hw"></div>
-  <div class="ro" id="ro"></div>
-</footer>
+    <footer class="bottom">
+      <div>outfall · local-first · the worker authors everything that leaves</div>
+      <div id="bottom-note">privacy gate · crossing ledger</div>
+    </footer>
+  </main>
+</div><!-- /app-shell -->
 
 <div id="log-drawer" class="log-drawer hidden">
   <div class="ld-card">

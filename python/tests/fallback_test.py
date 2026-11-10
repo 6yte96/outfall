@@ -308,6 +308,47 @@ async def test_fallback_event_names_the_error_class(tmp_path) -> None:
     await router.stop()
 
 
+async def test_delegation_events_carry_the_attempt_list_under_its_own_key(tmp_path) -> None:
+    """`delegation_sent` and `fallback` publish the attempt list as `attempted`.
+
+    The `DelegationRun` extraction renamed the dict key in the literals by
+    accident (`"run.attempted"`), and the suite stayed green because nothing
+    read the payload. Dashboards and anything consuming `/api/events` do.
+    """
+    primary = FlakyRemote("primary", 1)
+    backup = FlakyRemote("backup", 0)
+    router = await Outfall.init(
+        _cfg_path(tmp_path),
+        RouterDeps(local=_worker("analyse a distributed system design"), remotes=[primary, backup]),
+    )
+    router.config.delegation = {
+        "targets": [
+            {
+                "taskPattern": "complex",
+                "provider": "primary",
+                "model": "p",
+                "fallback": [{"provider": "backup", "model": "b"}],
+            }
+        ],
+        "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+    }
+
+    res = await router.chat("complex thing")
+    sent = [e for e in res.events if e.type in ("delegation_sent", "fallback")]
+    assert sent, "the fallback chain must have produced events"
+    for event in sent:
+        assert "attempted" in event.data, f"{event.type} lost its attempt list: {event.data.keys()}"
+        assert "run.attempted" not in event.data
+
+    assert [e.data["attempted"] for e in res.events if e.type == "delegation_sent"] == [
+        ["primary/p"],
+        ["primary/p", "backup/b"],
+    ]
+    fallback = next(e for e in res.events if e.type == "fallback")
+    assert fallback.data["attempted"] == ["primary/p"]
+    await router.stop()
+
+
 async def test_midstream_failure_ends_turn_instead_of_gluing_fallback(tmp_path) -> None:
     """`_delegate` used to append the next provider to half an answer.
 

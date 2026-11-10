@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import uuid
 from typing import Any
@@ -23,6 +22,7 @@ from .util import (
     finish_reason,
     json_dumps,
     num,
+    pump_until_done,
     result_error,
     route_summary,
     split_chunks,
@@ -215,17 +215,8 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
                 ),
             )
         )
-        while not task.done():
-            getter = asyncio.create_task(queue.get())
-            done, pending = await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
-            if getter in done:
-                yield getter.result()
-                while not queue.empty():
-                    yield queue.get_nowait()
-            else:
-                getter.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await getter
+        async for chunk in pump_until_done(queue, task):
+            yield chunk
         if overflowed:
             while not queue.empty():
                 yield queue.get_nowait()

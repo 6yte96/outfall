@@ -108,7 +108,18 @@ _SCP_REMOTE_RE = re.compile(r"\b[\w.-]+@[\w.-]+:[\w.-]+/[\w.-]+(?:\.git)?\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 # Version-control and CI references.
-_VCS_RE = re.compile(r"\b(?:[0-9a-f]{7,40})\b(?=\s|$)")  # commit-ish
+#
+# A commit-ish must look like one: a bare hex run is not enough. `defaced` is
+# seven characters of `[a-f]`, and `1234567` / `20241029` are ordinary numbers;
+# the first form of this rule rewrote all three as `[commit]` and corrupted
+# perfectly answerable tasks ("the wall was defaced" -> "the wall was
+# [commit]"). Requiring at least one hex letter *and* one digit keeps real
+# short/full SHAs (`a1b2c3d`, `a1b2c3d4e5f6a7b8`, 40-char ids) while leaving
+# prose and counters alone. Pure-digit runs are no longer commit-ish; a real
+# all-digit SHA is not a shape worth corrupting every date and count for.
+_VCS_RE = re.compile(
+    r"\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b(?=\s|$)"
+)
 _ISSUE_RE = re.compile(r"\b(?:[A-Z]{2,}-\d+|#\d+)\b")
 
 # Environment variable names reveal infrastructure shape.

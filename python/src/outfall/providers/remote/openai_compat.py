@@ -49,6 +49,9 @@ class OpenAICompatConfig:
     pricing: tuple[float, float] | None = None
     # Read timeout in seconds. None (the default) means "as long as it takes".
     timeout_sec: float | None = None
+    #: Default `reasoning_effort` for this provider's calls; a caller-level
+    #: option still wins. None sends no field.
+    reasoning_effort: str | None = None
 
 
 class OpenAICompatProvider(IRemoteProvider):
@@ -91,6 +94,13 @@ class OpenAICompatProvider(IRemoteProvider):
             base["tools"] = opts.tools
             if opts.tool_choice is not None:
                 base["tool_choice"] = opts.tool_choice
+        effort: str | None = (
+            opts.reasoning_effort if opts.reasoning_effort is not None else self._config.reasoning_effort
+        )
+        if effort is not None:
+            # Opt-in, and only meaningful to hosts that know the field (Ollama
+            # maps "none" to think=false). Omitted unless configured.
+            base["reasoning_effort"] = effort
 
         content: list[str] = []
         tokens_in = 0

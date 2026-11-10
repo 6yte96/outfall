@@ -75,6 +75,7 @@ def sanitized_config(router: Any) -> dict[str, Any]:
                 "enabled": p.enabled,
                 "pricing": _dump(p.pricing),
                 "quota": _dump(p.quota),
+                "reasoningEffort": p.reasoning_effort,
                 "apiKey": None,
                 "apiKeySet": bool(p.api_key),
                 "accounts": [{"name": a.name, "apiKeySet": bool(a.api_key)} for a in (p.accounts or [])],
@@ -87,8 +88,14 @@ def sanitized_config(router: Any) -> dict[str, Any]:
         "gate": _gate_block(router),
         "teacher": _dump(router.config.teacher),
         "knowledge": _dump(router.config.knowledge),
+        "style": _dump(router.config.style),
         # Report the log that is actually running: the config field may be unset
         # while the default (on) is active and the path derived beside the config.
+        "requestLog": {
+            "enabled": bool(router.config.request_log.enabled) if router.config.request_log else False,
+            "path": router.config.request_log.path if router.config.request_log else None,
+            "effectivePath": log_path_for(router.config.source_path, router.config.request_log),
+        },
         "decisionLog": {
             "enabled": bool(getattr(getattr(router, "decisions", None), "enabled", False)),
             "path": getattr(getattr(router, "decisions", None), "path", None),
@@ -234,6 +241,10 @@ def dangerous_changes(patch: dict, current: dict) -> list[str]:
     if isinstance(delegation, dict) and ("targets" in delegation or "fallback" in delegation):
         out.append("changes delegation targets/fallbacks — outbound work is redirected")
 
+    teacher = patch.get("teacher")
+    if isinstance(teacher, dict) and "targets" in teacher:
+        out.append("changes teacher targets — ASK envelopes go to a new outbound destination")
+
     return out
 
 
@@ -337,7 +348,8 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
         if not isinstance(lc.get("provider"), str) or lc["provider"] not in ("openai", "completions"):
             return False, (
                 "local.provider must be completions (a llama.cpp server — the one worker host) "
-                "or openai (a hosted worker, Guide mode only: it cannot relay tool calls)"
+                "or openai (a hosted worker: native tool calls relay, but it does not "
+                "render Outfall's protocol prompt)"
             )
         l_out["provider"] = lc["provider"]
         if not isinstance(lc.get("modelPath"), str) or not lc["modelPath"]:
@@ -359,6 +371,15 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             if lc["apiKey"] is not None and not isinstance(lc["apiKey"], str):
                 return False, "local.apiKey must be a string or null"
             l_out["apiKey"] = "" if lc["apiKey"] is None else lc["apiKey"]
+        if "grammar" in lc:
+            if not isinstance(lc["grammar"], bool):
+                return False, "local.grammar must be a boolean"
+            l_out["grammar"] = lc["grammar"]
+        if "reasoningEffort" in lc:
+            effort = lc["reasoningEffort"]
+            if effort is not None and effort not in ("none", "minimal", "low", "medium", "high"):
+                return False, "local.reasoningEffort must be none, minimal, low, medium, high or null"
+            l_out["reasoningEffort"] = effort
         if l_out["provider"] == "completions" and not l_out.get("baseUrl"):
             return False, "local.baseUrl is required when local.provider is completions"
         patch["local"] = l_out
@@ -389,18 +410,33 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
                 return False, f'provider "{p.get("name")}" apiKey must be a string or null'
             if "enabled" in p and not isinstance(p["enabled"], bool):
                 return False, f'provider "{p.get("name")}" enabled must be a boolean'
+            if "reasoningEffort" in p:
+                effort = p["reasoningEffort"]
+                if effort is not None and effort not in ("none", "minimal", "low", "medium", "high"):
+                    return (
+                        False,
+                        f'provider "{p.get("name")}" reasoningEffort must be none, minimal, low, medium, high or null',
+                    )  # noqa: E501
             if "pricing" in p:
                 pr = p["pricing"]
-                if (
+                if pr is None:
+                    # An explicit null clears the price table; omitting the key
+                    # keeps it (a provider row is patched, not replaced).
+                    p["pricing"] = None
+                elif (
                     not isinstance(pr, dict)
                     or not isinstance(pr.get("inputPerMtok"), (int, float))
                     or not isinstance(pr.get("outputPerMtok"), (int, float))
                 ):
                     return False, f'provider "{p.get("name")}" pricing needs inputPerMtok and outputPerMtok numbers'
-                p["pricing"] = {"inputPerMtok": pr["inputPerMtok"], "outputPerMtok": pr["outputPerMtok"]}
+                else:
+                    p["pricing"] = {"inputPerMtok": pr["inputPerMtok"], "outputPerMtok": pr["outputPerMtok"]}
             if "quota" in p:
                 q = p["quota"]
-                if (
+                if q is None:
+                    # Same contract as pricing: null clears, omission keeps.
+                    p["quota"] = None
+                elif (
                     not isinstance(q, dict)
                     or q.get("window") not in ("5h", "daily", "monthly")
                     or not isinstance(q.get("tokenLimit"), (int, float))
@@ -409,12 +445,13 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
                         False,
                         f'provider "{p.get("name")}" quota needs window (5h|daily|monthly) and tokenLimit number',
                     )  # noqa: E501
-                if "resetTime" in q and not isinstance(q["resetTime"], str):
-                    return False, f'provider "{p.get("name")}" quota.resetTime must be a string'
-                cleaned: dict[str, Any] = {"window": q["window"], "tokenLimit": q["tokenLimit"]}
-                if "resetTime" in q:
-                    cleaned["resetTime"] = q["resetTime"]
-                p["quota"] = cleaned
+                else:
+                    if "resetTime" in q and not isinstance(q["resetTime"], str):
+                        return False, f'provider "{p.get("name")}" quota.resetTime must be a string'
+                    cleaned: dict[str, Any] = {"window": q["window"], "tokenLimit": q["tokenLimit"]}
+                    if "resetTime" in q:
+                        cleaned["resetTime"] = q["resetTime"]
+                    p["quota"] = cleaned
             if "accounts" in p:
                 if not isinstance(p["accounts"], list):
                     return False, f'provider "{p.get("name")}" accounts must be an array'
@@ -497,6 +534,113 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             return False, "systemPrompt must be a string or null"
         patch["systemPrompt"] = sp
 
+    if "style" in b:
+        st = b["style"]
+        if st is not None and not isinstance(st, dict):
+            return False, "style must be an object or null"
+        if st is None:
+            patch["style"] = None
+        else:
+            allowed = ("none", "caveman", "terse")
+            st_out: dict[str, Any] = {}
+            for key in ("worker", "remote"):
+                if key in st:
+                    if st[key] is not None and st[key] not in allowed:
+                        return False, f"style.{key} must be one of {', '.join(allowed)} or null"
+                    st_out[key] = st[key]
+            patch["style"] = st_out
+
+    if "requestLog" in b:
+        rl = b["requestLog"]
+        if not isinstance(rl, dict):
+            return False, "requestLog must be an object"
+        rl_out: dict[str, Any] = {}
+        if "enabled" in rl:
+            if not isinstance(rl["enabled"], bool):
+                return False, "requestLog.enabled must be a boolean"
+            rl_out["enabled"] = rl["enabled"]
+        if "path" in rl:
+            if rl["path"] is not None and not isinstance(rl["path"], str):
+                return False, "requestLog.path must be a string or null"
+            rl_out["path"] = rl["path"]
+        patch["requestLog"] = rl_out
+
+    if "knowledge" in b:
+        kn = b["knowledge"]
+        if not isinstance(kn, dict):
+            return False, "knowledge must be an object"
+        kn_out: dict[str, Any] = {}
+        if "dir" in kn:
+            if not isinstance(kn["dir"], str) or not kn["dir"]:
+                return False, "knowledge.dir must be a non-empty string"
+            kn_out["dir"] = kn["dir"]
+        for key in ("topK", "maxNotes"):
+            if key in kn:
+                if not isinstance(kn[key], int) or kn[key] < 1:
+                    return False, f"knowledge.{key} must be an integer >= 1"
+                kn_out[key] = kn[key]
+        if "stalenessDays" in kn:
+            if not isinstance(kn["stalenessDays"], int) or kn["stalenessDays"] < 0:
+                return False, "knowledge.stalenessDays must be an integer >= 0"
+            kn_out["stalenessDays"] = kn["stalenessDays"]
+        patch["knowledge"] = kn_out
+
+    if "teacher" in b:
+        tc = b["teacher"]
+        if not isinstance(tc, dict):
+            return False, "teacher must be an object"
+        tc_out: dict[str, Any] = {}
+        if "targets" in tc:
+            if not isinstance(tc["targets"], list):
+                return False, "teacher.targets must be an array"
+            teacher_targets: list[dict[str, Any]] = []
+            for raw in tc["targets"]:
+                if not isinstance(raw, dict):
+                    return False, "each teacher target needs provider and model strings"
+                if not isinstance(raw.get("provider"), str) or not isinstance(raw.get("model"), str):
+                    return False, "each teacher target needs provider and model strings"
+                teacher_entry: dict[str, Any] = {
+                    "taskPattern": raw.get("taskPattern"),
+                    "provider": raw["provider"],
+                    "model": raw["model"],
+                    "maxCost": raw.get("maxCost") if isinstance(raw.get("maxCost"), (int, float)) else None,
+                    "maxIterations": (
+                        raw.get("maxIterations") if isinstance(raw.get("maxIterations"), (int, float)) else None
+                    ),
+                }
+                if isinstance(teacher_entry["taskPattern"], str):
+                    try:
+                        re.compile(teacher_entry["taskPattern"])
+                    except re.error:
+                        return False, f'invalid regex in teacher taskPattern "{teacher_entry["taskPattern"]}"'
+                fb = raw.get("fallback")
+                if fb is not None:
+                    if not isinstance(fb, list):
+                        return False, "teacher.fallback must be an array"
+                    fallbacks: list[dict[str, str]] = []
+                    for item in fb:
+                        if not isinstance(item, dict) or not isinstance(item.get("provider"), str) or not isinstance(
+                            item.get("model"), str
+                        ):
+                            return False, "teacher fallback entries need provider and model strings"
+                        fallbacks.append({"provider": item["provider"], "model": item["model"]})
+                    teacher_entry["fallback"] = fallbacks
+                teacher_targets.append(teacher_entry)
+            tc_out["targets"] = teacher_targets
+        if "maxAsksPerTask" in tc:
+            if not isinstance(tc["maxAsksPerTask"], int) or tc["maxAsksPerTask"] < 0:
+                return False, "teacher.maxAsksPerTask must be an integer >= 0"
+            tc_out["maxAsksPerTask"] = tc["maxAsksPerTask"]
+        if "maxOutputTokens" in tc:
+            if not isinstance(tc["maxOutputTokens"], int) or tc["maxOutputTokens"] < 1:
+                return False, "teacher.maxOutputTokens must be an integer >= 1"
+            tc_out["maxOutputTokens"] = tc["maxOutputTokens"]
+        if "autoAsk" in tc:
+            if tc["autoAsk"] not in ("off", "on-tool-error"):
+                return False, "teacher.autoAsk must be off or on-tool-error"
+            tc_out["autoAsk"] = tc["autoAsk"]
+        patch["teacher"] = tc_out
+
     if "decisionLog" in b:
         dl = b["decisionLog"]
         if not isinstance(dl, dict):
@@ -576,8 +720,11 @@ def dashboard_file(rel: str) -> tuple[str, str] | None:
     """Returns (content, mime) or None."""
     root = _dashboard_root()
     if root:
+        root_path = Path(root).resolve()
         target = (Path(root) / rel).resolve()
-        if str(target).startswith(str(Path(root).resolve())) and target.is_file():
+        # `is_relative_to` is the exact check: a string prefix also accepts a
+        # sibling directory whose name merely begins with the root's.
+        if target.is_relative_to(root_path) and target.is_file():
             mime = MIME.get(target.suffix)
             if mime:
                 return target.read_text(encoding="utf-8"), mime
@@ -594,7 +741,11 @@ def handle_dashboard(gw: Any, request: Request) -> Any:
     file = dashboard_file("index.html")
     if not file:
         return JSONResponse(
-            oai_error(500, "Dashboard not built — build the React control plane first", "dashboard_missing"),
+            oai_error(
+                500,
+                "Dashboard assets not found — expected gateway/site/ or OUTFALL_DASHBOARD_DIR",
+                "dashboard_missing",
+            ),
             status_code=500,
         )
     content, mime = file
@@ -617,7 +768,11 @@ def handle_dashboard_asset(asset_path: str) -> Any:
         content=content,
         media_type=mime,
         headers={
-            "cache-control": "public, max-age=3600",
+            # These files are edited in place (no build step). A one-hour
+            # max-age meant a reload after a dashboard change served the old
+            # JS/CSS from the browser cache — "static updates serve immediately"
+            # was true on disk and false in the tab.
+            "cache-control": "no-cache",
             "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'",
         },
     )

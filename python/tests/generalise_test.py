@@ -62,6 +62,11 @@ SAFE = [
     "the app.config file is malformed",
     "build a library for parsing",
     "my password is hunter2, is it strong enough?",
+    # Shapes the old commit rule ate: an ordinary word made only of [a-f], and
+    # plain counters/dates. They are not machine context and must survive.
+    "The wall was defaced over the weekend.",
+    "We now have 1234567 active users.",
+    "Release 20241029 shipped on Friday.",
 ]
 
 # Structured payloads the router sends internally. Corrupting these breaks the

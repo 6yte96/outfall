@@ -171,7 +171,8 @@ asyncio.run(main())
   "local": {
     // "completions" is the worker host: a llama.cpp server, which Outfall renders
     // prompts for and parses replies from itself. "openai" is a hosted model used as
-    // a Guide-mode worker (it templates, so it cannot relay tool calls).
+    // a worker (it templates, so it relays native tool calls but does not hold the
+    // protocol prompt/parser contract).
     // "ollama" and "node-llama-cpp" are refused — see docs/WORKER-CONTRACT.md §3.
     "provider": "completions",
     "modelPath": "phi4-mini-Q4_K_M.gguf",   // the GGUF the server was started on

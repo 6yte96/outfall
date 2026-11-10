@@ -118,7 +118,7 @@ retry.
 | Field | Behaviour |
 |---|---|
 | `model` | `router` (default), `local`, a worker model id, `provider`, or `provider/model` |
-| `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) the harness owns the prompt and the conversation is relayed as written. |
+| `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) `system`/`developer` messages are **replaced** by Outfall's worker prompt; `user`, `assistant.tool_calls` and `tool` history are relayed as written. |
 | `stream` | SSE. Chunks are OpenAI `chat.completion.chunk`; terminates with `data: [DONE]`. |
 | `tools` | Forwarded to the **local worker** verbatim. Tool calls come back as `message.tool_calls` (or streamed `delta.tool_calls`). **Nothing executes server-side.** Tool turns never call a remote: the harness conversation is the private task, and there is no worker-authored handover to send. |
 | `tool_choice` | Forwarded to the local worker. |

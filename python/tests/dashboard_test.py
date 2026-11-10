@@ -44,6 +44,12 @@ async def test_serves_the_dashboard_page(tmp_path) -> None:
         assert "command center" in html
         assert "app.js" in html
         assert "runner-cards" in html
+        # The shell: a persistent rail (still the #tabs hook every loader uses),
+        # a page header, and a theme toggle that does not need a build step.
+        assert 'class="sidebar"' in html
+        assert 'id="tabs"' in html
+        assert 'id="page-crumb"' in html
+        assert 'id="theme-toggle"' in html
     finally:
         await gw.close()
 
@@ -117,6 +123,152 @@ async def test_applies_config_patches_to_the_local_worker(tmp_path) -> None:
         assert res.status_code == 200
         assert router.config.local.model_path == "phi4-mini-instruct-q4_k_m.gguf"
         assert router.config.local.n_ctx == 4096
+    finally:
+        await gw.close()
+
+
+async def test_settings_patch_covers_the_form_sections(tmp_path) -> None:
+    """The settings form edits every section it shows, not just the worker.
+
+    A UI that renders a field the API silently drops is worse than no field:
+    the user watches the value revert on reload. This walks the patch through
+    the real endpoint and reads it back from `GET /api/config`.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
+    try:
+        body = {
+            "local": {
+                "provider": "completions",
+                "modelPath": "phi4-mini-instruct-q4_k_m.gguf",
+                "baseUrl": "http://127.0.0.1:8080/v1",
+                "nCtx": 4096,
+                "grammar": False,
+                "reasoningEffort": "none",
+            },
+            "style": {"worker": "terse", "remote": "none"},
+            "requestLog": {"enabled": True, "path": str(tmp_path / "requests.jsonl")},
+            "knowledge": {
+                "dir": str(tmp_path / "knowledge"),
+                "topK": 2,
+                "maxNotes": 12,
+                "stalenessDays": 7,
+            },
+            "teacher": {
+                "targets": [{"provider": "deepseek", "model": "deepseek-chat", "taskPattern": "math"}],
+                "autoAsk": "on-tool-error",
+                "maxAsksPerTask": 1,
+                "maxOutputTokens": 420,
+            },
+        }
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "x-confirm-danger": "true"},
+                content=json.dumps(body),
+            )
+            assert res.status_code == 200, res.text
+            saved = (await client.get(f"{base}/api/config")).json()
+
+        assert router.config.local.grammar is False
+        assert router.config.local.reasoning_effort == "none"
+        assert router.config.style is not None and router.config.style.worker == "terse"
+        assert router.config.request_log is not None and router.config.request_log.enabled is True
+        assert router.config.knowledge is not None and router.config.knowledge.top_k == 2
+        assert router.config.teacher is not None and router.config.teacher.auto_ask == "on-tool-error"
+        assert router.request_log is not None
+        assert saved["style"]["worker"] == "terse"
+        assert saved["requestLog"]["enabled"] is True
+        assert saved["knowledge"]["topK"] == 2
+        assert saved["teacher"]["autoAsk"] == "on-tool-error"
+    finally:
+        await gw.close()
+
+
+async def test_a_settings_provider_edit_keeps_accounts_and_quota(tmp_path) -> None:
+    """The settings form patches the fields it renders, not the whole provider.
+
+    `accounts`, `quota` and custom pricing are Advanced-JSON only. Replacing
+    the row with the form's seven fields deleted them from a config the form
+    never showed, and null pricing became 0/0 ("unpriced" -> "free").
+    """
+    cfg = _cfg_path(
+        tmp_path,
+        extra={
+            "providers": [
+                {
+                    "name": "deepseek",
+                    "type": "openai-compat",
+                    "baseUrl": "https://api.deepseek.com/v1",
+                    "models": ["deepseek-chat"],
+                    "defaultModel": "deepseek-chat",
+                    "apiKey": "sk-live",
+                    "accounts": [{"name": "pool-b", "apiKey": "sk-second"}],
+                    "quota": {"window": "5h", "tokenLimit": 400000},
+                }
+            ],
+            "delegation": {
+                "targets": [{"provider": "deepseek", "model": "deepseek-chat"}],
+                "defaults": {},
+            },
+        },
+    )
+    gw, router, base = await _start(tmp_path, cfg=cfg, local=FakeLocal(["x"]))
+    try:
+        # Exactly what collectProviders() sends after a model edit: no
+        # accounts, no quota, no pricing key (the provider had no price table).
+        body = {
+            "providers": [
+                {
+                    "name": "deepseek",
+                    "type": "openai-compat",
+                    "baseUrl": "https://api.deepseek.com/v1",
+                    "models": ["deepseek-chat", "deepseek-reasoner"],
+                    "defaultModel": "deepseek-reasoner",
+                    "enabled": True,
+                }
+            ]
+        }
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "x-confirm-danger": "true"},
+                content=json.dumps(body),
+            )
+            assert res.status_code == 200, res.text
+
+        saved = router.config.providers[0]
+        assert saved.default_model == "deepseek-reasoner"
+        assert saved.api_key == "sk-live"
+        assert [a.name for a in saved.accounts or []] == ["pool-b"]
+        assert saved.quota is not None and saved.quota.token_limit == 400000
+        assert saved.pricing is None, "an unpriced provider became priced at 0/0"
+
+        # Omission keeps a field; an explicit null / [] clears it. That is how
+        # Advanced JSON removes an account pool or a quota.
+        clear = {
+            "providers": [
+                {
+                    "name": "deepseek",
+                    "type": "openai-compat",
+                    "baseUrl": "https://api.deepseek.com/v1",
+                    "models": ["deepseek-reasoner"],
+                    "defaultModel": "deepseek-reasoner",
+                    "enabled": True,
+                    "quota": None,
+                    "accounts": [],
+                }
+            ]
+        }
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                f"{base}/api/config",
+                headers={"content-type": "application/json", "x-confirm-danger": "true"},
+                content=json.dumps(clear),
+            )
+            assert res.status_code == 200, res.text
+        cleared = router.config.providers[0]
+        assert cleared.quota is None
+        assert cleared.accounts == []
     finally:
         await gw.close()
 

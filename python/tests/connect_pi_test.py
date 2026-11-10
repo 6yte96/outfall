@@ -50,7 +50,7 @@ def test_the_provider_block_turns_off_the_fields_the_router_rejects() -> None:
     assert model["id"] == "router"
     # pi clamps max_tokens to contextWindow - prompt - safety, so the window
     # carries headroom; the router still enforces the worker's real nCtx.
-    assert model["contextWindow"] == 4096 + connect.PI_CONTEXT_HEADROOM
+    assert model["contextWindow"] == connect.pi_window_for(4096) == connect.PI_MIN_WINDOW
     assert model["maxTokens"] == 1024
     assert model["input"] == ["text"]
 
@@ -74,6 +74,31 @@ def test_the_window_leaves_room_for_pis_safety_reserve_and_the_answer() -> None:
     # Worst case: the prompt fills the worker's whole window.
     available = model["contextWindow"] - 4096 - pi_safety
     assert available >= model["maxTokens"]
+
+
+def test_the_window_is_large_enough_for_pis_own_project_prompt() -> None:
+    """A project prompt is part of pi's budget even though Outfall drops it.
+
+    pi sends the project's AGENTS.md/CLAUDE.md plus tool schemas in its system
+    prompt. Outfall replaces that prompt for the worker, so the worker turn can
+    be small while pi still clamps `max_tokens` to 1 against a 12K window. The
+    advertised window must leave real room for that prompt and the answer.
+    """
+    window = connect.pi_window_for(4096)
+    # pi reserve (4096) + the answer we advertise (4096) still leaves 20K for
+    # pi's own project context; below this a real AGENTS.md can clamp to one.
+    assert window - 8192 >= 20_000
+
+
+def test_the_pi_window_can_be_overridden() -> None:
+    block = connect.provider_block(
+        base_url="http://127.0.0.1:8890",
+        api_key="k",
+        context_window=4096,
+        max_tokens=1024,
+        pi_window=16384,
+    )
+    assert block["models"][0]["contextWindow"] == 16384
 
 
 def test_the_key_can_be_an_environment_reference() -> None:

@@ -113,6 +113,9 @@ class ProviderConfig(BaseModel):
     accounts: list[ProviderAccount] = Field(default_factory=list)
     quota: ProviderQuota | None = None
     enabled: bool = False
+    #: Opt-in pass-through for a thinking model served over an OpenAI-compatible
+    #: endpoint (Ollama maps "none" to think=false). Unset sends nothing.
+    reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
@@ -190,6 +193,12 @@ class LocalModelConfig(BaseModel):
     #: host that rejects an unknown `grammar` field must be usable without
     #: editing the product.
     grammar: bool = Field(default=True, alias="grammar")
+    #: Ask a thinking-capable hosted worker (Ollama's OpenAI endpoint, for one)
+    #: not to spend its output budget on hidden reasoning. The worker takes one
+    #: turn; reasoning that never reaches `content` can make a clean answer look
+    #: like an empty one. Unset by default — sending the field to a host that
+    #: does not know it is a request the caller opted into.
+    reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 

@@ -103,6 +103,11 @@ ORDINARY: tuple[str, ...] = (
     "Compare Redis and Postgres.",
     "The function is pure and has no I/O.",
     "An after-the-fact review found the bug.",
+    # Near-misses for the commit-ish rule: a word spelled only in [a-f] and
+    # plain numbers used to be rewritten as [commit], corrupting the task.
+    "The wall was defaced over the weekend.",
+    "We now have 1234567 active users.",
+    "Release 20241029 shipped on Friday.",
 )
 
 
