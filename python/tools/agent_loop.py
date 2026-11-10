@@ -175,7 +175,12 @@ def extract_files(plan: str) -> list[tuple[str, str]] | None:
                     for path, content in obj.items():
                         if isinstance(path, str) and isinstance(content, str) and path.endswith((".py", ".txt", ".md")):
                             out.append((path, content))
-    return out or None
+    if not out:
+        return None
+    seen: dict[str, str] = {}
+    for path, content in out:
+        seen[path] = content
+    return list(seen.items())
 
 
 def safe_path(workspace: Path, raw: str) -> Path:

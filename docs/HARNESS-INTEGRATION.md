@@ -493,17 +493,30 @@ phase 2  tools      ──▶ local worker emits tool_calls ──▶ harness ex
 pi already supports both shapes (`pi --no-tools` for the prose turn):
 
 ```bash
-outfall connect pi --url http://127.0.0.1:7878 --api-key sk-local
+outfall connect pi --url http://127.0.0.1:8787 --api-key sk-local
 
 # 1. plan: no tools, so the worker may delegate
-pi --provider outfall --model router --no-tools \
+pi --provider outfall --model router --no-tools --no-session -p \
   "Return only the exact files for a greet() module and its pytest test. \
    This is beyond the local worker — delegate it to a stronger model." > plan.md
 
-# 2. apply: normal agentic turn; pi executes the calls the worker emits
-pi --provider outfall --model router \
-  "Here is the approved plan:\n$(cat plan.md)\n\nApply it with your tools and run the tests."
+# 2. apply: agentic turn; pi executes the calls the worker emits.
+#    --tools keeps the schema small enough for a 4 K worker.
+pi --provider outfall --model router --no-session -p --tools write,bash \
+  "Write each file below exactly with write, then run python -m pytest -q with bash.\
+   Do not describe; act.\n\n$(cat plan-files.md)"
 ```
+
+The remote specialist likes to put an analysis first, so `plan.md` is often 10–15 KB
+of prose plus fenced code. Paste only the file bodies into the second command
+(`plan-files.md`); a 4 K worker cannot hold the analysis and still emit a call.
+`python/tools/agent_loop.py`'s `extract_files()` does exactly that normalisation.
+
+Verified against pi **1.5.1** (2026-11-10): phase 1 returned
+`route=remote` (`openrouter/nvidia/nemotron-3.5-lightning:free`, 62.9 % kept);
+phase 2 wrote `greet.py` and `test_greet.py` through pi's `write` tool, pi ran
+`bash`, and pytest reported **1 passed**. pi's `-p` output does not echo tool
+results — verify the workspace, not the transcript.
 
 The second command is an agentic turn: Outfall relays pi's tool definitions to
 the local worker and returns the worker's calls; **pi executes them**. Nothing
