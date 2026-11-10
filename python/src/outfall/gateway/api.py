@@ -778,10 +778,27 @@ def handle_dashboard_asset(asset_path: str) -> Any:
     )
 
 
-def handle_api_status(gw: Any) -> Any:
+async def handle_api_status(gw: Any) -> Any:
+    await _probe_worker(gw.router)
     snap = status_snapshot(gw.router)
     snap["readOnly"] = gw.read_only
     return JSONResponse(snap)
+
+
+async def _probe_worker(router: Any) -> None:
+    """Refresh the worker's reachability before reporting it.
+
+    The provider's own probe is cached (10 s) and bounded (3 s), and a probe is
+    information, not a reason to fail the status call.
+    """
+    local = getattr(router, "local", None)
+    probe = getattr(local, "probe", None)
+    if not callable(probe):
+        return
+    try:
+        await asyncio.wait_for(probe(), timeout=5)
+    except Exception:
+        return
 
 
 async def handle_api_config(gw: Any, request: Request) -> Any:

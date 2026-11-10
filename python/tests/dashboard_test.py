@@ -75,6 +75,27 @@ async def test_the_chat_renders_remote_markdown(tmp_path) -> None:
         await gw.close()
 
 
+class _ProbingLocal(FakeLocal):
+    def __init__(self) -> None:
+        super().__init__(["x"])
+        self.probes = 0
+
+    async def probe(self) -> None:
+        self.probes += 1
+
+
+async def test_status_probes_the_worker_endpoint(tmp_path) -> None:
+    local = _ProbingLocal()
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.get(f"{base}/api/status")
+        assert res.status_code == 200
+        assert local.probes == 1
+    finally:
+        await gw.close()
+
+
 async def test_reports_status_worker_remotes_cost(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]), remotes=[FakeRemote("deepseek")])
     try:

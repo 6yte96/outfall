@@ -15,7 +15,7 @@ templating are `local.provider: "openai"`.
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -39,6 +39,9 @@ WRITE_TIMEOUT_SEC = 60.0
 
 class CompletionHostProvider(ILocalProvider):
     type = "completions"
+
+    #: How long a probe result is trusted; `/api/status` polls every 10 s.
+    PROBE_TTL_SEC = 10.0
 
     def __init__(
         self,
@@ -74,6 +77,26 @@ class CompletionHostProvider(ILocalProvider):
         self._total_tokens = 0
         self._total_latency_ms = 0
         self._calls = 0
+        self._probe_at = 0.0
+        self._probe_error: str | None = None
+
+    async def probe(self) -> None:
+        """Confirm the host still answers; `stats()` reports what it found.
+
+        A server behind a tunnel that died is not "ready", however it was
+        launched. `GET /models` is served by llama.cpp and every
+        OpenAI-compatible host, so this is the cheapest real check.
+        """
+        now = time.monotonic()
+        if now - self._probe_at < self.PROBE_TTL_SEC:
+            return
+        self._probe_at = now
+        try:
+            res = await self._client.get("/models", timeout=3.0)
+            res.raise_for_status()
+            self._probe_error = None
+        except Exception as err:  # noqa: BLE001 - any failure is "unreachable"
+            self._probe_error = str(err) or type(err).__name__
 
     async def load(self, model_path: str, options: LoadOptions | None = None) -> None:
         if model_path:
@@ -177,12 +200,20 @@ class CompletionHostProvider(ILocalProvider):
         return "".join(chunks), tokens_in, tokens_out, finish
 
     def stats(self) -> ModelStats:
+        status: Literal["ready", "loading", "error"]
+        if self._probe_error is not None:
+            status = "error"
+        elif self._loaded:
+            status = "ready"
+        else:
+            status = "loading"
         return ModelStats(
             model_id=self.model_id,
-            status="ready" if self._loaded else "loading",
+            status=status,
             context_max=self._n_ctx,
             total_tokens_generated=self._total_tokens,
             avg_latency_ms=self._total_latency_ms // self._calls if self._calls else 0,
+            error=self._probe_error,
         )
 
 

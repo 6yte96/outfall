@@ -7,6 +7,9 @@ reaches frontier providers, and nothing else does.
 
 from __future__ import annotations
 
+import time
+from typing import Literal
+
 from outfall.providers.remote.base import (
     IRemoteProvider,
     ProviderCallOptions,
@@ -18,6 +21,10 @@ from .base import GenerateOptions, GenerateResult, ILocalProvider, LoadOptions, 
 class RemoteWorkerProvider(ILocalProvider):
     type = "openai"
 
+    #: How long a probe result is trusted. `/api/status` polls every 10 s; a
+    #: dead tunnel must not look alive, and a live one must not be hit per poll.
+    PROBE_TTL_SEC = 10.0
+
     def __init__(self, remote: IRemoteProvider, model_id: str, reasoning_effort: str | None = None) -> None:
         self._remote = remote
         self.model_id = model_id
@@ -26,6 +33,21 @@ class RemoteWorkerProvider(ILocalProvider):
         self._total_tokens = 0
         self._total_latency = 0
         self._total_calls = 0
+        self._probe_at = 0.0
+        self._probe_error: str | None = None
+
+    async def probe(self) -> None:
+        now = time.monotonic()
+        if now - self._probe_at < self.PROBE_TTL_SEC:
+            return
+        self._probe_at = now
+        probe = getattr(self._remote, "probe", None)
+        if not callable(probe):
+            return
+        try:
+            self._probe_error = await probe()
+        except Exception as err:  # noqa: BLE001 - any failure is "unreachable"
+            self._probe_error = str(err) or type(err).__name__
 
     async def load(self, model_path: str, options: LoadOptions | None = None) -> None:
         self._loaded = True
@@ -66,14 +88,22 @@ class RemoteWorkerProvider(ILocalProvider):
         )
 
     def stats(self) -> ModelStats:
+        status: Literal["ready", "loading", "error"]
+        if self._probe_error is not None:
+            status = "error"
+        elif self._loaded:
+            status = "ready"
+        else:
+            status = "loading"
         return ModelStats(
             model_id=self.model_id,
-            status="ready" if self._loaded else "loading",
+            status=status,
             memory_usage_mb=0,
             context_used=0,
             context_max=8192,
             total_tokens_generated=self._total_tokens,
             avg_latency_ms=round(self._total_latency / self._total_calls) if self._total_calls else 0,
+            error=self._probe_error,
         )
 
 

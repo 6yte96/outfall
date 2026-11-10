@@ -28,6 +28,18 @@ for `http(s)`, `mailto` and relative targets. It formats while the answer
 streams, throttled to avoid re-parsing thousands of characters per token.
 Pinned by `dashboard_test.py::test_the_chat_renders_remote_markdown`.
 
+### Fixed — a dead worker endpoint no longer looks alive
+
+`stats()` repeated the flag set at load time, so a Colab tunnel that had been
+recycled still reported `ready` and the next request failed with a 530. The
+status endpoint now probes the worker (`GET /models`, 3 s timeout, cached for
+10 s) and reports `error` with the reason; the dashboard shows `unreachable` in
+the Worker panel and header. The Worker tab also pre-fills the endpoint editor
+with the current base URL and sends `nCtx` on connect, so changing a dead tunnel
+is an edit-and-connect rather than a hunt through Config. Pinned by
+`local_providers_test.py`, `completion_host_test.py` and
+`dashboard_test.py::test_status_probes_the_worker_endpoint`.
+
 ### Fixed — a settings save no longer deletes provider accounts, quota or pricing
 
 `ConfigManager.update()` replaced a provider row with exactly the keys the patch

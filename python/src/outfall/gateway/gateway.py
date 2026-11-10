@@ -500,7 +500,7 @@ class LlmGateway:
 
         @app.get("/api/status")
         async def api_status(request: Request) -> Any:
-            return handle_api_status(self)
+            return await handle_api_status(self)
 
         @app.get("/api/runners")
         async def api_runners(request: Request) -> Any:

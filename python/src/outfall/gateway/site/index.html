@@ -545,13 +545,14 @@
           </div>
           <div class="err hidden" id="worker-err"></div>
           <div class="connect-row">
-            <div class="micro-label">Or use any OpenAI-compatible endpoint as the worker</div>
+            <div class="micro-label">Worker endpoint — edit the base URL, model and key, then connect</div>
             <div class="row gap">
               <input id="wc-url" placeholder="https://api.example.com/v1" spellcheck="false">
               <input id="wc-model" placeholder="model id" spellcheck="false">
               <input id="wc-key" type="password" placeholder="API key (optional)" spellcheck="false">
               <button class="btn primary" id="wc-connect">connect</button>
             </div>
+            <div class="micro-label" style="margin-top:8px">current: <span id="wc-current">—</span></div>
           </div>
         </div>
       </section>

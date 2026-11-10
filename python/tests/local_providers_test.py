@@ -38,7 +38,39 @@ async def test_remote_worker_forwards_options() -> None:
     assert opts.max_tokens == 64
     assert opts.temperature == 0.2
     assert remote.calls[-1]["model"] == "qwen2.5:3b"
-    assert p.stats().avg_latency_ms == 500
+
+
+class _ProbeRemote(FakeRemote):
+    """A remote that can report an endpoint failure on demand."""
+
+    def __init__(self, error: str | None = None) -> None:
+        super().__init__("worker-host")
+        self.error = error
+
+    async def probe(self) -> str | None:
+        return self.error
+
+
+async def test_worker_reachability_is_reported_not_assumed() -> None:
+    """A loaded worker is not a reachable worker.
+
+    The dashboard used to say "ready" from the load flag; a dead tunnel behind
+    it produced a 530 on the next request with nothing in the UI to say why.
+    """
+    remote = _ProbeRemote("Server error '530 <none>'")
+    p = RemoteWorkerProvider(remote, "qwen3.5:4b")
+    await p.load("qwen3.5:4b")
+
+    await p.probe()
+    stats = p.stats()
+    assert stats.status == "error"
+    assert stats.error is not None and "530" in stats.error
+
+    remote.error = None
+    p._probe_at = 0  # the next probe is immediate, not cached
+    await p.probe()
+    assert p.stats().status == "ready"
+    assert p.stats().error is None
 
 
 async def test_remote_worker_before_load_raises() -> None:

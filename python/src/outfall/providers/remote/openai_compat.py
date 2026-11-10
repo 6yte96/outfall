@@ -74,6 +74,21 @@ class OpenAICompatProvider(IRemoteProvider):
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def probe(self) -> str | None:
+        """Is the endpoint answering? None when it is, an error string when not.
+
+        `stats()` used to report "ready" from a flag set at load time, so a
+        worker behind a dead tunnel looked alive forever. This is a short
+        `GET /models` — the one request every OpenAI-compatible host serves —
+        and the caller decides how often to ask.
+        """
+        try:
+            res = await self._client.get("/models", timeout=3.0)
+            res.raise_for_status()
+        except Exception as err:
+            return str(err) or type(err).__name__
+        return None
+
     async def call(
         self,
         model: str,

@@ -49,6 +49,24 @@ async def _provider() -> CompletionHostProvider:
 
 
 @respx.mock
+async def test_a_dead_endpoint_is_not_reported_as_ready() -> None:
+    """`stats()` used to repeat the load flag, so a dead tunnel looked alive."""
+    provider = await _provider()
+    respx.get(f"{BASE}/models").mock(return_value=httpx.Response(530, text="<html>530</html>"))
+    await provider.probe()
+    stats = provider.stats()
+    assert stats.status == "error"
+    assert "530" in (stats.error or "")
+
+    respx.get(f"{BASE}/models").mock(return_value=httpx.Response(200, json={"data": []}))
+    provider._probe_at = 0
+    await provider.probe()
+    assert provider.stats().status == "ready"
+    assert provider.stats().error is None
+    await provider.unload()
+
+
+@respx.mock
 async def test_host_call_becomes_a_structured_tool_call() -> None:
     respx.post(f"{BASE}/completions").mock(return_value=httpx.Response(200, json=_completion(CALL_TEXT)))
     provider = await _provider()

@@ -1703,6 +1703,14 @@ async function loadWorkerHost() {
     const out = await api("/api/worker/host");
     if (!out) return;
     state.workerHost = out;
+    // Prefill the endpoint editor with what the gateway is using, so changing
+    // a dead tunnel is an edit-and-connect, not typing a URL from memory.
+    const urlEl = $("wc-url");
+    const modelEl = $("wc-model");
+    if (urlEl && !urlEl.value) urlEl.value = out.baseUrl || "";
+    if (modelEl && !modelEl.value) modelEl.value = out.current || "";
+    const hostNote = $("wc-current");
+    if (hostNote) hostNote.textContent = out.baseUrl || "not set";
     const sel = $("worker-host-model");
     const models = out.models || [];
     sel.innerHTML = models.length
@@ -1792,7 +1800,8 @@ function renderWorkerStats() {
   const w = st.worker;
   const ws = wstate(sw);
   let stateRow = sw ? esc(sw.status) : esc(w.status || "—");
-  if (sw && !sw.alive && !["ready", "loaded"].includes(String(sw.status))) stateRow += " · endpoint unreachable";
+  if (w.error) stateRow = "unreachable — " + esc(String(w.error).slice(0, 80));
+  else if (sw && !sw.alive && !["ready", "loaded"].includes(String(sw.status))) stateRow += " · endpoint unreachable";
   wrap.innerHTML = kvHtml([
     ["state", stateRow],
     ["memory", (w.memoryUsageMb || 0) + " MB"],
@@ -1828,6 +1837,8 @@ $("wc-connect").addEventListener("click", async () => {
     return;
   }
   const payload = { baseUrl: url, model };
+  const nCtx = Number($("worker-ctx").value || 0);
+  if (nCtx > 0) payload.nCtx = nCtx;
   if (key) payload.apiKey = key;
   try {
     const out = await api("/api/worker/connect", {
