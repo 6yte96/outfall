@@ -120,6 +120,7 @@ def call(
 
 FENCE = re.compile(r"```[\w.+-]*[ \t]*\n(.*?)```", re.S)
 PATH_TOKEN = re.compile(
+    r"\*\*`?([\w./-]+\.(?:py|md|txt|json|js|ts|yml|yaml))`?\*\*|"
     r"`([\w./-]+\.(?:py|md|txt|json|js|ts|yml|yaml))`|"
     r"(?:^|\n)\s*([\w./-]+\.(?:py|md|txt|json|js|ts|yml|yaml))\s*:?\s*$",
     re.M,
@@ -149,7 +150,7 @@ def extract_files(plan: str) -> list[tuple[str, str]] | None:
             before = plan[max(0, match.start() - 400):match.start()]
             token = None
             for candidate in PATH_TOKEN.finditer(before):
-                token = candidate.group(1) or candidate.group(2)
+                token = candidate.group(1) or candidate.group(2) or candidate.group(3)
             if token:
                 out.append((token, match.group(1)))
 
@@ -321,7 +322,9 @@ def main() -> int:
         # The plan may use a module-level assert rather than def test_*().
         print("pytest found no test functions; executing the test modules directly")
         ok = True
-        for script in sorted(workspace.rglob("test_*.py")):
+        for script in sorted(workspace.rglob("*.py")):
+            if "assert" not in script.read_text(errors="replace"):
+                continue
             run = subprocess.run([sys.executable, script.name], cwd=script.parent, capture_output=True, text=True)
             report += f"\n{script.name}: exit {run.returncode}\n{(run.stdout or '') + (run.stderr or '')}"
             ok = ok and run.returncode == 0
