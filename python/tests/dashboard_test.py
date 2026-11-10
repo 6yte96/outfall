@@ -54,6 +54,27 @@ async def test_serves_the_dashboard_page(tmp_path) -> None:
         await gw.close()
 
 
+async def test_the_chat_renders_remote_markdown(tmp_path) -> None:
+    """A remote answer is markdown and the chat must format it, safely.
+
+    The renderer escapes first, so model output cannot inject HTML, and it only
+    links http(s)/mailto/relative targets. Pinned structurally because the SPA
+    has no build step and no JS test runner.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            js = (await client.get(f"{base}/dashboard/app.js")).text
+            css = (await client.get(f"{base}/dashboard/styles.css")).text
+        assert "function renderMarkdown" in js
+        assert "let text = esc(String(src))" in js
+        assert 'body.innerHTML = renderMarkdown(m.content)' in js
+        assert ".msg-body.md" in css
+        assert "pre.md-pre" in css
+    finally:
+        await gw.close()
+
+
 async def test_reports_status_worker_remotes_cost(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]), remotes=[FakeRemote("deepseek")])
     try:

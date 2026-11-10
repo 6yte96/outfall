@@ -17,6 +17,17 @@ Unset by default, so a host that does not know the field never receives it.
 Pinned by `providers_test.py::test_reasoning_effort_is_opt_in` and the provider
 round-trip in `providers_api_test.py`.
 
+### Fixed — remote markdown renders in the dashboard chat
+
+A remote answer is markdown, and the chat body printed it as text, so headings,
+lists, tables and code fences arrived as plain punctuation. The SPA now has a
+small dependency-free renderer for the safe subset (headings, emphasis, lists,
+tables, fenced and inline code, blockquotes, links). It escapes the answer
+first, so model output cannot inject HTML, and turns a link into an anchor only
+for `http(s)`, `mailto` and relative targets. It formats while the answer
+streams, throttled to avoid re-parsing thousands of characters per token.
+Pinned by `dashboard_test.py::test_the_chat_renders_remote_markdown`.
+
 ### Fixed — a settings save no longer deletes provider accounts, quota or pricing
 
 `ConfigManager.update()` replaced a provider row with exactly the keys the patch

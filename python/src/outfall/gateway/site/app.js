@@ -50,6 +50,139 @@ const esc = (s) =>
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 
+/* ------------------------------------------------------------- markdown */
+
+// Model answers are markdown, and model output is untrusted. Everything is
+// escaped first, so nothing here can inject HTML; links are limited to
+// http(s), mailto and in-page/relative targets. Fenced code is lifted out
+// before the inline rules so its bytes are never rewritten as emphasis.
+function renderMarkdown(src) {
+  if (!src) return "";
+  const codes = [];
+  let text = esc(String(src)).replace(/\r\n?/g, "\n");
+  text = text.replace(/```([\w.+-]*)[ \t]*\n?([\s\S]*?)(?:```|$)/g, (_m, lang, code) => {
+    const cls = lang ? ` class="language-${lang}"` : "";
+    codes.push(`<pre class="md-pre"><code${cls}>${code.replace(/\n+$/, "")}</code></pre>`);
+    return `\u0000C${codes.length - 1}\u0000`;
+  });
+
+  const spans = [];
+  const inline = (s) => {
+    s = s.replace(/`([^`]+)`/g, (_m, c) => `\u0000I${spans.push(`<code>${c}</code>`) - 1}\u0000`);
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    s = s.replace(/(^|[^_])_([^_\n]+)_/g, "$1<em>$2</em>");
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, url) =>
+      /^(https?:|mailto:|#|\/)/i.test(url)
+        ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+        : label);
+    return s.replace(/\u0000I(\d+)\u0000/g, (_m, i) => spans[+i]);
+  };
+
+  const lines = text.split("\n");
+  const out = [];
+  let list = null;
+  let para = [];
+  const flush = () => {
+    if (!para.length) return;
+    out.push(`<p>${inline(para.join("<br>"))}</p>`);
+    para = [];
+  };
+  const closeList = () => {
+    if (list) {
+      out.push(`</${list}>`);
+      list = null;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t) {
+      flush();
+      closeList();
+      continue;
+    }
+    if (/^\u0000C\d+\u0000$/.test(t)) {
+      flush();
+      closeList();
+      out.push(t);
+      continue;
+    }
+    let m = t.match(/^(#{1,6})\s+(.*)$/);
+    if (m) {
+      flush();
+      closeList();
+      const n = m[1].length;
+      out.push(`<h${n}>${inline(m[2])}</h${n}>`);
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) {
+      flush();
+      closeList();
+      out.push("<hr>");
+      continue;
+    }
+    m = t.match(/^>\s?(.*)$/);
+    if (m) {
+      flush();
+      closeList();
+      out.push(`<blockquote>${inline(m[1])}</blockquote>`);
+      continue;
+    }
+    // A table is a pipe row followed by a separator row.
+    if (t.startsWith("|") && i + 1 < lines.length && /^\|?\s*:?-{2,}/.test(lines[i + 1].trim())) {
+      flush();
+      closeList();
+      const rows = [];
+      let j = i;
+      while (j < lines.length && lines[j].trim().startsWith("|")) {
+        rows.push(lines[j].trim());
+        j++;
+      }
+      const cells = (r) => r.replace(/^\||\|$/g, "").split("|");
+      const head = cells(rows[0]).map((c) => inline(c.trim()));
+      let html =
+        '<div class="md-table"><table><thead><tr>' +
+        head.map((c) => `<th>${c}</th>`).join("") +
+        "</tr></thead><tbody>";
+      for (const row of rows.slice(2)) {
+        html += "<tr>" + cells(row).map((c) => `<td>${inline(c.trim())}</td>`).join("") + "</tr>";
+      }
+      out.push(html + "</tbody></table></div>");
+      i = j - 1;
+      continue;
+    }
+    m = t.match(/^[-*+]\s+(.*)$/);
+    if (m) {
+      flush();
+      if (list !== "ul") {
+        closeList();
+        out.push("<ul>");
+        list = "ul";
+      }
+      out.push(`<li>${inline(m[1])}</li>`);
+      continue;
+    }
+    m = t.match(/^\d+[.)]\s+(.*)$/);
+    if (m) {
+      flush();
+      if (list !== "ol") {
+        closeList();
+        out.push("<ol>");
+        list = "ol";
+      }
+      out.push(`<li>${inline(m[1])}</li>`);
+      continue;
+    }
+    if (list) closeList();
+    para.push(t);
+  }
+  flush();
+  closeList();
+  return out.join("").replace(/\u0000C(\d+)\u0000/g, (_m, i) => codes[+i]);
+}
+
 /* ------------------------------------------------------------- shell */
 
 // The theme is stored as an explicit choice ("light" / "dark"), never as the
@@ -1721,6 +1854,7 @@ const chat = {
   msgs: [],
   streaming: false,
   abort: null,
+  lastMdRender: 0,
 };
 
 // The select is rebuilt from the catalog /v1/models serves to clients, so the
@@ -1813,8 +1947,10 @@ function renderChatLog() {
       el.classList.add("streaming");
     }
     const body = document.createElement("div");
-    body.className = "msg-body";
-    body.textContent = m.content;
+    const isUser = m.role === "user";
+    body.className = "msg-body" + (isUser ? "" : " md");
+    if (isUser) body.textContent = m.content;
+    else body.innerHTML = renderMarkdown(m.content);
     el.appendChild(body);
     if (m.meta) {
       const meta = document.createElement("div");
@@ -1850,6 +1986,7 @@ async function sendChat() {
   if (!text) return;
   const model = $("chat-model").value || "router";
   input.value = "";
+  chat.lastMdRender = 0;
   chat.thread.push({ role: "user", content: text });
   chat.msgs.push({ role: "user", content: text, meta: null });
   chat.msgs.push({ role: "asst", content: "", meta: "thinking…" });
@@ -1917,7 +2054,15 @@ async function sendChat() {
         const delta = ((obj.choices || [])[0] || {}).delta;
         if (delta && typeof delta.content === "string") answer += delta.content;
         chat.msgs[chat.msgs.length - 1].content = answer;
-        if (bodyEl) bodyEl.textContent = answer;
+        if (bodyEl) {
+          // Format while it streams, but not once per token: a remote answer
+          // can be thousands of characters and re-parsing per chunk is waste.
+          const nowRender = performance.now();
+          if (nowRender - chat.lastMdRender > 120) {
+            bodyEl.innerHTML = renderMarkdown(answer);
+            chat.lastMdRender = nowRender;
+          }
+        }
         if (metaEl) metaEl.textContent = "streaming…";
         box.scrollTop = box.scrollHeight;
         if (obj.outfall) outfall = obj.outfall;
