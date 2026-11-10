@@ -28,6 +28,17 @@ for `http(s)`, `mailto` and relative targets. It formats while the answer
 streams, throttled to avoid re-parsing thousands of characters per token.
 Pinned by `dashboard_test.py::test_the_chat_renders_remote_markdown`.
 
+### Fixed — Usage counts calls, not requests; provider share is a share
+
+A delegated request writes two request-log entries — one local worker call and
+one remote call — and the Usage tab labelled their sum "requests"/"turns", so one
+delegated turn looked like two. The Provider share bars were scaled to the
+busiest provider rather than to the total, which made one provider always read as
+100 %. The labels now say **calls**, the route mix says local/remote calls, and
+each provider shows its percentage of remote calls (the percentages sum to 100).
+The underlying `summarise_usage()` numbers were already correct; only the view
+was wrong.
+
 ### Fixed — a dead worker endpoint no longer looks alive
 
 `stats()` repeated the flag set at load time, so a Colab tunnel that had been

@@ -66,11 +66,16 @@ async def test_the_chat_renders_remote_markdown(tmp_path) -> None:
         async with httpx.AsyncClient() as client:
             js = (await client.get(f"{base}/dashboard/app.js")).text
             css = (await client.get(f"{base}/dashboard/styles.css")).text
+            html = (await client.get(f"{base}/dashboard")).text
         assert "function renderMarkdown" in js
         assert "let text = esc(String(src))" in js
         assert 'body.innerHTML = renderMarkdown(m.content)' in js
         assert ".msg-body.md" in css
         assert "pre.md-pre" in css
+        # Usage counts calls (a delegated request writes one local + one remote
+        # entry), so it must not call the sum "requests" or "turns" again.
+        assert "local calls" in js
+        assert "share of calls" in html
     finally:
         await gw.close()
 

@@ -2452,7 +2452,7 @@ function renderUsage() {
   const providers = Object.entries(u.providers || {});
   // KPIs read like the overview's: one row, the four numbers a person asks first.
   $("usage-kpis").innerHTML = `
-    <div class="kpi"><span class="k">Requests</span><span class="v">${fmtNum(t.requests ?? 0)}</span><span class="s">${fmtNum(t.workerCalls ?? 0)} local · ${fmtNum(t.remoteCalls ?? 0)} remote</span></div>
+    <div class="kpi"><span class="k">Calls</span><span class="v">${fmtNum((t.workerCalls ?? 0) + (t.remoteCalls ?? 0))}</span><span class="s">${fmtNum(t.workerCalls ?? 0)} local · ${fmtNum(t.remoteCalls ?? 0)} remote</span></div>
     <div class="kpi"><span class="k">Tokens</span><span class="v">${fmtNum((t.workerTokensIn ?? 0) + (t.workerTokensOut ?? 0) + (t.remoteTokensIn ?? 0) + (t.remoteTokensOut ?? 0))}</span><span class="s">in/out across both tiers</span></div>
     <div class="kpi"><span class="k">Remote cost</span><span class="v">${esc(fmtMoney(t.remoteCost ?? 0))}</span><span class="s">local turns are free by design</span></div>
     <div class="kpi"><span class="k">Errors</span><span class="v">${fmtNum(t.errors ?? 0)}</span><span class="s">failed turns in the log</span></div>`;
@@ -2560,16 +2560,16 @@ function renderUsageDonut(u) {
   const remoteLen = (remote / total) * c;
   const pctLocal = Math.round((local / total) * 100);
   el.innerHTML = `
-    <svg class="donut" viewBox="0 0 160 160" role="img" aria-label="Local versus remote turns">
+    <svg class="donut" viewBox="0 0 160 160" role="img" aria-label="Local versus remote calls">
       <circle class="donut-track" cx="80" cy="80" r="${r}" fill="none" stroke="rgba(128,128,128,.22)" stroke-width="14"/>
       <circle class="donut-local" cx="80" cy="80" r="${r}" fill="none" stroke="#e56a4a" stroke-width="14" stroke-linecap="round" stroke-dasharray="${localLen.toFixed(2)} ${(c - localLen).toFixed(2)}" transform="rotate(-90 80 80)"/>
       <circle class="donut-remote" cx="80" cy="80" r="${r}" fill="none" stroke="#3b82f6" stroke-width="14" stroke-linecap="round" stroke-dasharray="${remoteLen.toFixed(2)} ${(c - remoteLen).toFixed(2)}" stroke-dashoffset="${(-localLen).toFixed(2)}" transform="rotate(-90 80 80)"/>
       <text class="donut-center" x="80" y="78" text-anchor="middle" font-size="24" fill="#0a0a0a">${fmtNum(total)}</text>
-      <text class="donut-sub" x="80" y="94" text-anchor="middle" fill="#6b7280">turns</text>
+      <text class="donut-sub" x="80" y="94" text-anchor="middle" fill="#6b7280">calls</text>
     </svg>
     <div class="donut-legend">
-      <div class="donut-row"><i class="donut-swatch local"></i>local worker <b>${fmtNum(local)} · ${pctLocal}%</b></div>
-      <div class="donut-row"><i class="donut-swatch remote"></i>remote <b>${fmtNum(remote)} · ${100 - pctLocal}%</b></div>
+      <div class="donut-row"><i class="donut-swatch local"></i>local calls <b>${fmtNum(local)} · ${pctLocal}%</b></div>
+      <div class="donut-row"><i class="donut-swatch remote"></i>remote calls <b>${fmtNum(remote)} · ${100 - pctLocal}%</b></div>
       <div class="donut-row" style="color:var(--subtle)">remote cost <b>${esc(fmtMoney(t.remoteCost ?? 0))}</b></div>
     </div>`;
 }
@@ -2582,15 +2582,16 @@ function renderUsageProviderBars(u) {
     el.innerHTML = '<div class="chart-empty" style="min-height:90px">No remote provider has crossed yet — local turns are free by design.</div>';
     return;
   }
-  const maxCalls = Math.max(1, ...providers.map(([, p]) => Number(p.calls || 0)));
+  const totalCalls = Math.max(1, providers.reduce((n, [, p]) => n + Number(p.calls || 0), 0));
   el.innerHTML = providers
     .map(([name, p]) => {
       const calls = Number(p.calls || 0);
-      const width = Math.max(2, (calls / maxCalls) * 100);
+      const share = calls / totalCalls;
+      const width = Math.max(2, share * 100);
       const failed = Number(p.failed || 0);
       return `<div class="pbar-row">
         <div class="pbar-head"><b>${esc(name)}</b><span>${fmtNum(p.tokensIn || 0)} in · ${fmtNum(p.tokensOut || 0)} out</span>
-          <span class="pbar-num">${fmtNum(calls)} calls${failed ? " · " + failed + " failed" : ""} · ${esc(fmtMoney(p.cost || 0))}</span></div>
+          <span class="pbar-num">${fmtNum(calls)} calls · ${(share * 100).toFixed(0)}%${failed ? " · " + failed + " failed" : ""} · ${esc(fmtMoney(p.cost || 0))}</span></div>
         <div class="pbar-track"><div class="pbar-fill${failed ? " bad" : ""}" style="width:${width.toFixed(1)}%"></div></div>
       </div>`;
     })

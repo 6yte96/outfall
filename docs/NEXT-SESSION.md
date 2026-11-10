@@ -14,7 +14,7 @@ session. Read this page, then [`STATUS.md`](STATUS.md) for state and
 |---|---|
 | branch | **`architecture`**, **21 commits ahead of `master` / `origin/master`, not pushed** |
 | stack | it sits on `one-runner-llamacpp` (17 commits). [PR #1](https://github.com/6yte96/outfall/pull/1) is still **open** |
-| suite | **916 passed**, `ruff` clean, `mypy --strict` clean (79 source files) |
+| suite | **920 passed**, `ruff` clean, `mypy --strict` clean (79 source files) |
 | the worker's number | **37.5 `six_tool_call%`**, unchanged. Nothing has re-measured it, so per **R31** it stands |
 | demo evidence | delegated run kept **90.56 %** of a 4,574-char task local; worker-only and private runs crossed nothing ([`DEMO-2026-10-28.md`](DEMO-2026-10-28.md)) |
 
