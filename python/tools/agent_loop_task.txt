@@ -1,0 +1,17 @@
+Write a Python module `greeting.py` and its pytest test `test_greeting.py`.
+
+`greeting.py` must contain exactly:
+
+def greet(name):
+    return f"Hello, {name}!"
+
+`test_greeting.py` must import `greet` and define a real pytest test:
+
+def test_greet():
+    assert greet("Ada") == "Hello, Ada!"
+
+Return ONLY a JSON object with this shape, no prose and no code fences:
+
+{"files":[{"path":"greeting.py","content":"..."},{"path":"test_greeting.py","content":"..."}]}
+
+This is beyond the local worker — delegate it to a stronger model.

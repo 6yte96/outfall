@@ -469,3 +469,87 @@ its four tools (`read`, `bash`, `edit`, `write`) is ~2.5 K tokens, which a
 4096-token worker can hold; and the worker must emit a **structured** call. An
 untrained worker writes `bash {"command": "echo hello"}` as prose, pi shows it as
 text, and nothing runs — the wire was correct, the model was not.
+
+## 12. Remote plans, worker applies — the two-phase pattern
+
+Delegation and tool use are deliberately separate turns:
+
+- a request that carries `tools` **never delegates** — the harness owns the loop,
+  so that turn runs on the local worker (§5);
+- a prose request **can delegate**, but the remote returns an answer, not tool
+  calls, because the remote is never given tools (§5).
+
+So “the remote writes the plan and the worker implements it” is a **two-phase
+harness pattern**, not a router feature:
+
+```
+phase 1  no tools   ──▶ worker may DELEGATE ──▶ remote returns the plan
+phase 2  tools      ──▶ local worker emits tool_calls ──▶ harness executes
+         (repeat until the worker stops or the harness gives up)
+```
+
+### pi
+
+pi already supports both shapes (`pi --no-tools` for the prose turn):
+
+```bash
+outfall connect pi --url http://127.0.0.1:7878 --api-key sk-local
+
+# 1. plan: no tools, so the worker may delegate
+pi --provider outfall --model router --no-tools \
+  "Return only the exact files for a greet() module and its pytest test. \
+   This is beyond the local worker — delegate it to a stronger model." > plan.md
+
+# 2. apply: normal agentic turn; pi executes the calls the worker emits
+pi --provider outfall --model router \
+  "Here is the approved plan:\n$(cat plan.md)\n\nApply it with your tools and run the tests."
+```
+
+The second command is an agentic turn: Outfall relays pi's tool definitions to
+the local worker and returns the worker's calls; **pi executes them**. Nothing
+is executed by Outfall and nothing about the tools reaches the remote.
+
+### A reference runner
+
+[`python/tools/agent_loop.py`](../python/tools/agent_loop.py) implements the same
+pattern without a framework:
+
+```bash
+python tools/agent_loop.py --task tools/agent_loop_task.txt --workspace /tmp/agent-demo
+```
+
+- phase 1 is a streamed prose turn; it reports the `outfall` route and keeps the
+  remote plan;
+- it normalises the plan (labelled code fences or JSON) to the **file bodies
+  only**, so a verbose remote answer does not fill a 4 K worker's context;
+- phase 2 offers `write_file`, `read_file` and `run_command` (sandboxed to the
+  workspace), executes each call, appends the result, and stops when the worker
+  stops calling tools;
+- finally the harness runs the tests itself. On the demo task the worker wrote
+  both files, discovered pytest collected no tests, rewrote a real
+  `def test_…`, and the harness reported `1 passed`.
+
+Measured on a Colab T4 (`qwen3.5:4b`) with OpenRouter free as the specialist:
+phase 1 `route=remote`; phase 2 `write_file` ×2, `pytest`, `read_file`,
+`write_file`; `VERIFICATION: PASS`.
+
+### Choosing a harness
+
+The contract is the same for every one of them: OpenAI-shaped `tools` in,
+`tool_calls` out, execution on the harness. Pick by what you need next, not by
+whether it can talk to Outfall:
+
+| harness | why |
+|---|---|
+| **pi** | already integrated (`outfall connect pi`), `--no-tools` gives the prose phase for free |
+| **OpenAI Agents SDK** | first-party Python agents: function tools, handoffs, sessions, tracing; points at any OpenAI-compatible base URL |
+| **LangGraph** | durable, stateful graphs, human-in-the-loop, resumable runs — the choice when the loop must survive restarts |
+| **smolagents** | small code-agent framework; good for experiments |
+| **pydantic-ai** | typed, validated tool arguments; good when correctness of arguments matters |
+| **any MCP client** | tool interoperability without bespoke schemas |
+
+Two constraints decide whether the demo works, and both are about the worker, not
+the harness: the tool surface must fit the worker's context (pi's four stock
+tools plus its prompt is ~2.5 K tokens; a 4 K worker is tight), and the worker
+must emit **structured** calls. That is what the fine-tune is for. The harness
+can normalise the *plan* (as the runner does), but it must not fake the calls.
