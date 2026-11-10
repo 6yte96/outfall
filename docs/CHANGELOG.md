@@ -28,6 +28,15 @@ for `http(s)`, `mailto` and relative targets. It formats while the answer
 streams, throttled to avoid re-parsing thousands of characters per token.
 Pinned by `dashboard_test.py::test_the_chat_renders_remote_markdown`.
 
+### Fixed — a reload cannot be served yesterday's dashboard
+
+The SPA is edited in place, so `app.js` keeps its URL. `cache-control: no-cache`
+still let a proxy (or a tab that never revalidated) serve the old bytes after a
+change. The HTML now stamps `/dashboard/app.js?v=<mtime>` and
+`/dashboard/styles.css?v=<mtime>`, and assets are `no-store, no-cache,
+must-revalidate, max-age=0` with `Pragma: no-cache`. One hard reload clears the
+old page; after that a normal reload gets the new URL whenever a file changes.
+
 ### Fixed — Usage keeps refreshing while it is open
 
 The Usage tab loaded the request log once on tab switch and then showed that

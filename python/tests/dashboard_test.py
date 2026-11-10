@@ -50,6 +50,10 @@ async def test_serves_the_dashboard_page(tmp_path) -> None:
         assert 'id="tabs"' in html
         assert 'id="page-crumb"' in html
         assert 'id="theme-toggle"' in html
+        # The SPA has no build step: the asset URLs must change when the files
+        # do, or a proxy/browser can keep serving yesterday's app.js.
+        assert "/dashboard/app.js?v=" in html
+        assert "/dashboard/styles.css?v=" in html
     finally:
         await gw.close()
 

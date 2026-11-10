@@ -749,6 +749,13 @@ def handle_dashboard(gw: Any, request: Request) -> Any:
             status_code=500,
         )
     content, mime = file
+    # The SPA has no build step; a stale app.js is a stale product. Stamp the
+    # asset URLs with the files' mtimes so a reload always asks for a new URL,
+    # even through a proxy that ignores revalidation.
+    version = _dashboard_version()
+    if version:
+        content = content.replace("/dashboard/app.js", f"/dashboard/app.js?v={version}")
+        content = content.replace("/dashboard/styles.css", f"/dashboard/styles.css?v={version}")
     return Response(content=content, media_type=mime, headers={"cache-control": "no-store"})
 
 
@@ -772,10 +779,25 @@ def handle_dashboard_asset(asset_path: str) -> Any:
             # max-age meant a reload after a dashboard change served the old
             # JS/CSS from the browser cache — "static updates serve immediately"
             # was true on disk and false in the tab.
-            "cache-control": "no-cache",
+            "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+            "pragma": "no-cache",
             "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'",
         },
     )
+
+
+def _dashboard_version() -> str:
+    """A cache key for the in-place-edited dashboard assets."""
+    root = _dashboard_root()
+    if not root:
+        return ""
+    stamps: list[str] = []
+    for name in ("app.js", "styles.css", "index.html"):
+        try:
+            stamps.append(str(int((Path(root) / name).stat().st_mtime)))
+        except OSError:
+            continue
+    return ".".join(stamps)
 
 
 async def handle_api_status(gw: Any) -> Any:
