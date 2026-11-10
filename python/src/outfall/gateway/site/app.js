@@ -3728,6 +3728,12 @@ function init() {
   renderAuditTabBadge();
   setInterval(() => loadSnapshot(true), 4000);
   setInterval(() => loadStatus(true), 10000);
+  // Usage reads the request log, which changes on every turn — poll it while
+  // the tab is open instead of only on the tab switch, or the provider share
+  // looks frozen after the first load.
+  setInterval(() => {
+    if (state.tab === "usage" && !document.hidden && !state.quitted) loadUsage();
+  }, 5000);
   // Keep the audit table current while it is open even with no traffic.
   setInterval(() => {
     if (state.tab === "audit" && !document.hidden && !state.quitted) loadAudit();

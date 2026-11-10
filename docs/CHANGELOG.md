@@ -28,6 +28,14 @@ for `http(s)`, `mailto` and relative targets. It formats while the answer
 streams, throttled to avoid re-parsing thousands of characters per token.
 Pinned by `dashboard_test.py::test_the_chat_renders_remote_markdown`.
 
+### Fixed — Usage keeps refreshing while it is open
+
+The Usage tab loaded the request log once on tab switch and then showed that
+snapshot until the user pressed refresh or left and came back, so a new remote
+call left the provider share and the call count frozen. It now polls every 5 s
+while the tab is visible (the same pattern as Audit), and stops when another tab
+is open or the document is hidden.
+
 ### Fixed — Usage counts calls, not requests; provider share is a share
 
 A delegated request writes two request-log entries — one local worker call and
