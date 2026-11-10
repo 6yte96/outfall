@@ -131,7 +131,7 @@ from the URL once, then keeps it in a header; do not put it back in the URL.
 
 ```bash
 export OUTFALL_API_KEY=demo-token
-uv run outfall connect pi --url http://127.0.0.1:8787 --api-key-env OUTFALL_API_KEY
+uv run outfall connect pi --url http://127.0.0.1:8787 --context 4096 --api-key-env OUTFALL_API_KEY
 ```
 
 That writes/merges `~/.pi/agent/models.json` (owner-only) with an `outfall`
