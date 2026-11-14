@@ -113,8 +113,8 @@ The full docs live in the repository, `docs/`:
 - `ARCHITECTURE-LENS.md` — the ownership thesis and the decisions behind the design
 - `WORKER-MODES.md` — the two modes and the authorship invariant
 - `HARNESS-INTEGRATION.md` — the contract a harness codes against (`/v1/capabilities`)
-- `MEASURING-DECISIONS.md` — the decision log, measured
-- `DEMO-2026-10-28.md` — the permission boundary on real runs, with numbers
+- `DEMO.md` — run the demo, and what the real runs proved
+- `FAILURES.md` — what has already gone wrong on the training path, and the probe that guards it
 
 ## License
 

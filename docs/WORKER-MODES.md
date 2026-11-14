@@ -80,7 +80,7 @@ directory and audit schema. 19 tests in `tests/ask_test.py`.
 ### Known limitation
 
 The worker **no longer emits `ASK` automatically.** Automatic asking needed the
-hand-rolled tool loop that was deliberately deleted (§7b of `HANDOFF.md`), so today
+hand-rolled tool loop that was deliberately deleted (§7b of `history/HANDOFF.md`), so today
 Mode 1 is reachable only when the user asks for it: `?ask …` on the CLI, or
 `target: {mode: "ask"}` from a harness.
 
@@ -163,7 +163,7 @@ Better hardware buys a better brief, not a safer one.
 | Light fine-tune of the worker | both | spec + dataset + Kaggle runs; **no scored adapter yet** |
 
 M12 (agent-to-agent layer, typed message bus, MCP) is where the subagent work
-lands. See `docs/PYTHON-MIGRATION.md`.
+lands. See `docs/history/PYTHON-MIGRATION.md`.
 
 ---
 
@@ -253,7 +253,7 @@ and answers about a document it never saw.
 
 The plan of record was to reinforce the prompt, which is why this stayed open for
 months: a prompt change needs validating against a real model on *meaning*, not
-shape (`HANDOFF.md` §7b — a single-token edit once made a model emit `NO` as every
+shape (`history/HANDOFF.md` §7b — a single-token edit once made a model emit `NO` as every
 answer), and that needs a GPU.
 
 **`core/brief.py` closes it the way the privacy gate closed its own version of this
@@ -380,14 +380,16 @@ claim, and the two have to be stated together or the picture is wrong.
 
 **In an agentic turn the router is not the agent.** The harness owns the loop,
 the session and the tool execution. A request that carries `tools` — or tool
-history — is relayed: the tool definitions go to the local worker verbatim,
-`tool` / `assistant.tool_calls` history is preserved, and `tool_calls` come back
-verbatim with `finish_reason: "tool_calls"`. Nothing is executed server-side.
-The harness's **system prompt is replaced** with Outfall's worker prompt: the
-worker is Outfall's own model and keeps that identity instead of adopting
-whichever harness happens to be driving it. A harness that relies on
-system-prompt instructions must put them in its user/tool history or accept that
-the worker prompt is the one in force. `test_tool_lines_in_worker_text_are_inert`
+history — is relayed: the tool definitions go to the local worker compacted for
+its window, `tool` / `assistant.tool_calls` (or Anthropic `tool_use` /
+`tool_result`) history is preserved, and `tool_calls` come back with
+`finish_reason: "tool_calls"`. Nothing is executed server-side. The harness's
+**system prompt is kept as a bounded caller-context excerpt** inside Outfall's
+worker prompt: the worker is Outfall's own model and keeps that identity instead
+of adopting whichever harness happens to be driving it, but it still sees the
+project's rules. `core/context_pack.py` adds a deterministic current-state block
+(goal, live request, progress, last result, working directory) and compacts old
+turns and large results before refusing a turn. `test_tool_lines_in_worker_text_are_inert`
 still holds: model text is inert here, always.
 
 **Tool turns are local-only.** There is no worker-authored handover in an

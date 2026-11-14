@@ -1,7 +1,7 @@
 # packaging/
 
 How outfall reaches a machine. One command, three artifacts
-([`docs/ROADMAP.md`](../docs/ROADMAP.md) §0.2): the app is a PyPI wheel, and
+([`docs/history/ROADMAP.md`](../docs/history/ROADMAP.md) §0.2): the app is a PyPI wheel, and
 `llama-server` and the GGUF are fetched at first run.
 
 ## The channels, and what each one still needs
@@ -30,7 +30,7 @@ systems, which is the whole reason it is first rather than `pip`.
 ## Homebrew is worth a tap for one reason
 
 `depends_on "llama.cpp"`. It hands the runtime-acquisition problem
-([`docs/ROADMAP.md`](../docs/ROADMAP.md) §1) to Homebrew on macOS and Linux, so
+([`docs/history/ROADMAP.md`](../docs/history/ROADMAP.md) §1) to Homebrew on macOS and Linux, so
 `outfall init` finds `llama-server` already on PATH and the download path is
 never reached. Our own tap means no review queue.
 

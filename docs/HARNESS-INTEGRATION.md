@@ -8,7 +8,9 @@ calling, retries, sessions — belongs to a harness you choose. The router will
 worker**; it never acts on one, and a tool turn never calls a remote.
 
 This document is the contract such a harness codes against. It is
-**harness-agnostic**: nothing here mentions any specific product.
+**harness-agnostic**: nothing here mentions any specific product. The layer
+stack, the three wire surfaces and the harness matrix are in
+[`HARNESS-ARCHITECTURE.md`](HARNESS-ARCHITECTURE.md).
 
 ---
 
@@ -28,6 +30,24 @@ model:    router
 `model: router` is the default and the recommended value: the local worker tries
 first, and escalation is automatic. In an agentic turn (tools present) the turn
 runs on the local worker — see §6.
+
+Harnesses on the OpenAI Responses API (Codex CLI and newer SDKs) use the same
+base URL with `/v1/responses`; they are stateless and must send the full input
+on every turn:
+
+```toml
+# Codex CLI
+[model_providers.outfall]
+name = "Outfall"
+base_url = "http://127.0.0.1:8787/v1"
+env_key = "OUTFALL_API_KEY"
+wire_api = "responses"
+
+[profiles.outfall]
+model = "router"
+model_provider = "outfall"
+disable_response_storage = true
+```
 
 ### Auth
 
@@ -60,18 +80,32 @@ full OpenAI schema:
     "protocols": ["openai", "anthropic"],
     "streaming": true,
     "supports": ["max_completion_tokens", "max_tokens", "messages", "model",
-                 "outfall", "stream", "temperature", "tool_choice", "tools"],
+                 "outfall", "parallel_tool_calls", "seed", "stop", "stream",
+                 "temperature", "tool_choice", "tools", "top_p"],
     "rejects_unknown_params": true,
     "unsupported": {
       "function_call": "the legacy function_call spelling is not honoured; use tools/tool_choice",
-      "stop": "the local worker has no stop-sequence support; ...",
-      "seed": "generation is not seeded-deterministic",
-      "top_p": "the worker runs at a fixed low temperature for predictable routing",
-      "response_format": "the worker answers in prose; ..."
-    }
+      "logprobs": "not available from the local worker"
+    },
+    "accepted_noop": { "user": "...", "service_tier": "..." }
+  },
+  "responses": {
+    "path": "/v1/responses",
+    "streaming": true,
+    "state": "stateless; store is always false, previous_response_id is ignored",
+    "tools": "function tools relayed; Codex custom tools returned as custom_tool_call; "
+             "OpenAI-hosted tools reported in outfall.ignoredTools"
+  },
+  "anthropic_messages": {
+    "path": "/v1/messages",
+    "streaming": true,
+    "supports": ["max_tokens", "messages", "metadata", "model", "stop_sequences",
+                 "stream", "system", "temperature", "thinking", "tool_choice",
+                 "tools", "top_k", "top_p"],
+    "tools": "Anthropic tools / tool_use / tool_result are relayed ..."
   },
   "tools": { "supported": true, "relay": "...", "route": "tool turns always run locally",
-             "history": "..." },
+             "history": "...", "context": "large turns are compacted, not refused" },
   "handover": { "policy": "the worker authors the only content that may cross ...",
                 "record": "prepared before every provider call ...",
                 "ledger": "GET /api/crossings" },
@@ -86,6 +120,11 @@ full OpenAI schema:
 `supports` is generated from the same constant the handler enforces against, so
 it cannot drift from reality.
 
+Anthropic clients that budget before composing a turn can use
+`POST /v1/messages/count_tokens`. It returns the router's advisory
+~4-chars-per-token `input_tokens` estimate, makes no model call, and is not the
+hard context check — that is still the turn itself.
+
 ---
 
 ## 3. Unsupported parameters are rejected, not ignored
@@ -95,9 +134,9 @@ field and why:
 
 ```json
 { "error": {
-    "message": "Invalid request body: unsupported parameter(s): stop — stop (the local worker has no stop-sequence support; generation ends at the turn boundary)",
+    "message": "Invalid request body: unsupported parameter(s): logprobs — logprobs (not available from the local worker)",
     "type": "invalid_request_error",
-    "param": "stop"
+    "param": "logprobs"
 } }
 ```
 
@@ -118,19 +157,36 @@ retry.
 | Field | Behaviour |
 |---|---|
 | `model` | `router` (default), `local`, a worker model id, `provider`, or `provider/model` |
-| `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) `system`/`developer` messages are **replaced** by Outfall's worker prompt; `user`, `assistant.tool_calls` and `tool` history are relayed as written. |
-| `stream` | SSE. Chunks are OpenAI `chat.completion.chunk`; terminates with `data: [DONE]`. |
-| `tools` | Forwarded to the **local worker** verbatim. Tool calls come back as `message.tool_calls` (or streamed `delta.tool_calls`). **Nothing executes server-side.** Tool turns never call a remote: the harness conversation is the private task, and there is no worker-authored handover to send. |
-| `tool_choice` | Forwarded to the local worker. |
+| `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) `system`/`developer` messages are kept as a **bounded caller-context excerpt** inside Outfall's worker prompt; `user`, `assistant.tool_calls` and `tool` history are relayed. |
+| `stream` | SSE. Chunks are OpenAI `chat.completion.chunk`; terminates with `data: [DONE]`. `/v1/messages` emits Anthropic events. |
+| `tools` | Relayed to the **local worker**. OpenAI definitions go to `/v1/chat/completions`; Anthropic `{name, description, input_schema}` go to `/v1/messages`. Tool calls come back as `message.tool_calls` / `delta.tool_calls`, or Anthropic `tool_use` blocks / `input_json_delta`. **Nothing executes server-side.** Tool turns never call a remote. |
+| `tool_choice` | Honoured. `auto`, `none` (remove the surface and answer in prose), `required`, or a named function. A named tool narrows the surface to that tool; `required` makes the completion-host grammar insist on a call, and a chat-shaped host also receives the field plus the state line. |
+| `parallel_tool_calls` | Honoured on the local route. `false` states one call and caps the completion-host grammar at one; `true` leaves the model's own choice. A chat-shaped host is directed to one call but its runtime decides. |
+| `stop` / `stop_sequences` | Applied to **local worker generation** (including tool turns). Not forwarded on a delegated prose turn: a caller's stop text is not part of the worker-authored brief and must not cross the gate unrecorded. |
+| `top_p`, `top_k`, `seed` | Forwarded where the wire supports them; local generation applies them. Determinism is the runtime's, not a router guarantee. |
+| `user`, `service_tier`, Anthropic `metadata`/`thinking` | Accepted for client compatibility; listed under `accepted_noop` in `/v1/capabilities`. They do not change routing. `thinking` content is not returned. |
 | `outfall` | `{"private": true}` marks the whole task private: no sanitizer, no teacher, no provider. `x-outfall-private: true` is the header spelling; a malformed value is a 400, never a silent downgrade. `privacy.defaultPrivate` makes it the install-wide default. |
-| `temperature` | Accepted and applied on the delegation path. |
+| `temperature` | Accepted and applied on both routes. |
 | `max_tokens` / `max_completion_tokens` | **This is the real bound on a remote call.** Enforced as a hard provider limit, not a request. On the local route it is capped to the room the worker's context has left (and a `length` finish reason says if that cap was hit). |
+| `response_format` | `{"type": "text"}` is accepted as a no-op. `json_object` / `json_schema` are refused with the field named: the worker answers in prose and does not guarantee a schema. |
 | `store` | `false` only. The router persists no completion, so `true` is refused — with the field named, not ignored. |
 | `stream_options.include_usage` | Honoured. Usage always rides the final chunk; any other key in the object is refused. |
 
 Message roles in an agentic turn: `system`, `developer` (mapped to `system`),
 `user`, `assistant` (with `tool_calls`), and `tool` (with `tool_call_id`, and an
 optional `name`). The legacy `function` role is rejected rather than dropped.
+
+### Responses fields
+
+`/v1/responses` is stateless. It honours `input` (string or typed items),
+`instructions`, `tools` (function and Codex custom), `tool_choice`,
+`parallel_tool_calls`, `stream`, `store: false`, `max_output_tokens`,
+`temperature`, `top_p`, `text.format: {"type":"text"}`, and `outfall`.
+`previous_response_id`, `reasoning`, `include`, `metadata`, `user`,
+`service_tier`, `prompt_cache_key`, `safety_identifier`, `truncation`, and
+`max_tool_calls` are accepted no-ops; `store: true` and `background: true` are
+refused. History must carry `function_call` / `function_call_output` (or
+`custom_tool_call` / `custom_tool_call_output`) items with matching `call_id`s.
 
 ---
 
@@ -142,6 +198,26 @@ travel back; the harness runs them. Pinned by
 `test_tool_lines_in_worker_text_are_inert` (model text is inert) and by
 `test_tools_reach_the_worker_and_calls_come_back` (relay, not execution).
 
+All three wire formats relay. On `/v1/messages`, an assistant `tool_use` block
+becomes an OpenAI-shaped call in the worker's history, a user `tool_result`
+becomes a `role: "tool"` message, and the worker's call returns as a `tool_use`
+block (streamed as `input_json_delta`). On `/v1/responses`, function tools and
+Codex `custom` tools are converted for the worker; the call returns as a
+`function_call` or `custom_tool_call` item, with the `call_id` the harness sends
+back. Images and documents are refused rather than dropped: a worker that cannot
+see an attachment must not answer as if it could.
+
+### Hidden tool-turn delegation
+
+A tool turn is still local, but a stuck worker no longer needs the harness to run
+a separate prose phase. The worker may emit one `DELEGATE <brief>` line; the
+router sends only that brief through the gate and crossing ledger, gets a plan
+from the delegation chain, injects it as local guidance, and retries the worker.
+The harness sees one normal tool-call turn. `outfall.planDelegated` and the
+crossing summary expose what happened. The pure state machine is
+`core/tool_plan.py`; the prompt only teaches the token. Private turns and
+installs with no remote get one corrective nudge, never a crossing.
+
 **Your harness keeps:**
 
 - tool definitions and schemas
@@ -151,7 +227,8 @@ travel back; the harness runs them. Pinned by
 
 **The router keeps:**
 
-- the local worker, and the decision to escalate
+- the local worker, its fitting context (current state, bounded history and tool
+  surface), and the decision to escalate
 - the privacy gate on every outbound delegation
 - the crossing ledger: a prepared record with the exact payload before any
   provider call
@@ -263,6 +340,23 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             "parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]}' \
      http://127.0.0.1:8787/v1/chat/completions | jq '.choices[0].message.tool_calls'
 
+# 3b. Anthropic tool relay: a tool_use block comes back, nothing runs
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"model":"router","max_tokens":256,
+          "messages":[{"role":"user","content":"What is the weather in Paris?"}],
+          "tools":[{"name":"get_current_weather","description":"Weather",
+                    "input_schema":{"type":"object",
+                      "properties":{"city":{"type":"string"}}}}]}' \
+     http://127.0.0.1:8787/v1/messages | jq '.content[] | select(.type=="tool_use")'
+
+# 3c. Responses function call: Codex-shaped tools go in, a function_call item comes out
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"model":"router","input":"What is the weather in Paris?",
+          "tools":[{"type":"function","name":"get_current_weather",
+                    "parameters":{"type":"object",
+                      "properties":{"city":{"type":"string"}}}}]}' \
+     http://127.0.0.1:8787/v1/responses | jq '.output[] | select(.type=="function_call")'
+
 # 4. the audit log records WHAT was found (locally), not what was sent
 jq -r 'select(.kind=="privacy") | "\(.outcome) \(.hits[].label)"' \
    ~/.outfall/audit.jsonl
@@ -288,11 +382,23 @@ PY
 **A worker with a small context will otherwise lie to you.** Ollama (and every
 runtime like it) drops whatever does not fit, so the prompt arrives with its tool
 definitions half-rendered and the model answers from a damaged context. The
-router refuses that turn instead: `400`, `error.message` naming both the context
-and the estimate, and `outfall.contextTokens` / `neededTokens` in the event log.
-Nothing was sent, so there is nothing to retry — narrow the tool set or raise
-`local.nCtx`. A remote is not an option for a tool turn: the harness conversation
-is the private task, and the turn never leaves the machine.
+router compacts first — old turns, large tool results, and schemas — and only
+refuses when the **live request itself** does not fit: `400`, `error.message`
+naming both the context and the estimate, and `outfall.contextTokens` /
+`neededTokens` in the event log. Nothing was sent, so there is nothing to retry —
+narrow the tool set or raise `local.nCtx`. A remote is not an option for a tool
+turn: the harness conversation is the private task, and the turn never leaves the
+machine. The same no-silent-truncation rule applies to a prose turn: a request
+that does not fit the worker is a `400` with the numbers, never an answer from a
+half-read conversation.
+
+Compaction is reported, not silent. The response's `outfall.context` (and the
+`context_compacted` event) carries `budgetTokens`, `estimatedTokens`,
+`droppedMessages`, `compactedResults`, `compactedTools`, `prunedTools`,
+`instructionsChars` / `instructionsTotalChars`, and `omittedChars` — counts only,
+never conversation text. A harness that sees `fits: false` has a request problem;
+one that sees `droppedMessages` can decide whether its task needs a narrower
+turn.
 
 An output request larger than the room left is *capped* rather than refused
 (a worker's context can be much smaller than a harness's `max_completion_tokens`
@@ -330,9 +436,19 @@ moved your data past the gate is worse than no integration.
 
 `python/tests/harness_surface_test.py` pins all of the above: the capability
 document, rejection of every unhonoured field, that tools are relayed without
-being executed, that tool history survives the gate, that a turn too big for the
-worker's context is refused rather than truncated, and that the local route
-streams tokens as they are generated. `python/tests/privacy_test.py`
+being executed on both wire formats, that Anthropic `tool_use` / `tool_result`
+history survives conversion, that `tool_choice` / `parallel_tool_calls` reach the
+worker, that `/v1/messages/count_tokens` is advisory and never runs the worker,
+that a turn too big for the worker's context is compacted first and only
+refused when the live request alone does not fit, and that the local route
+streams tokens as they are generated. `python/tests/context_pack_test.py` pins
+the state block, group-aware dropping, tool-result bounds and the live-request
+rule; `python/tests/tool_surface_test.py` pins schema compaction and selection;
+`python/tests/responses_test.py` pins the stateless Responses surface and Codex
+custom tools; `python/tests/tool_plan_decision_test.py` and
+`python/tests/tool_plan_test.py` pin hidden tool-turn delegation (brief only,
+one plan per turn, private/no-remote nudge).
+`python/tests/privacy_test.py`
 (`test_tool_calls_survive_the_gate_with_arguments_sanitized`) pins the gate's
 behaviour on tool-call arguments specifically;
 `privacy_corpus_test.py` pins the measured leak and over-redaction rates.
@@ -398,19 +514,28 @@ it accepts and relays. What comes back is text, or `tool_calls` with
 `finish_reason: "tool_calls"`. dsh runs the call itself; the router sees the
 result only as the next turn's `role: "tool"` message, relayed like any other.
 
+The worker does not receive that transcript raw. It gets a deterministic
+current-state block built from it — goal, current request, how many calls have
+run, the last call and result, the working directory when the prompt states one,
+and a bounded excerpt of the harness's own instructions. The live request is
+never truncated; history and schemas are what get compacted. See §13.
+
 ### The two things that decide whether this works
 
 **1. Tool-surface size against the worker's context.** dsh's stock profile mounts
 25 tools — ~26 KB of schemas, roughly 8 K tokens before the system prompt. A
-4096-token worker cannot hold that, and a runtime truncates rather than complains,
-which is why the router refuses that turn with the numbers (§8, test 5). Two config
-answers: narrow the surface (`- id: tool-web` + `disabled: true`, and the other
-`tool-*` rows) or raise `local.nCtx`. With six tools the same turn is ~1450 tokens
-and fits an 8192 window with room to answer.
+4096-token worker cannot hold that raw. The router now compacts the schemas and,
+only if that still does not fit, narrows the surface by relevance; the response's
+`outfall.context` names what was left out. If the live request still does not fit,
+the turn is refused with the numbers (§8, test 5) rather than truncated. Two config
+answers remain: narrow the surface (`- id: tool-web` + `disabled: true`, and the
+other `tool-*` rows) or raise `local.nCtx`. With six tools the same turn is ~1450
+tokens and fits an 8192 window with room to answer.
 
 **2. Tool-call competence belongs to the model.** A worker that answers a tool turn
 with prose — or with a JSON blob inside its text — is not a wire problem: the
-definitions were relayed verbatim and nothing structured came back to relay. What
+definitions were relayed (compacted for the worker's window) and nothing structured
+came back to relay. What
 a harness needs from a local worker is a well-formed call in the structured field.
 An untrained worker in front of a harness looks like an agent that talks about its
 tools instead of using them; that gap is the fine-tune's job, and it is measurable
@@ -454,15 +579,18 @@ What the generated block encodes, and why each part matters:
 |---|---|
 | `baseUrl` ending in `/v1` | pi appends `/chat/completions` to it; without `/v1` the request 404s. |
 | `authHeader: true` | sends the key as `Authorization: Bearer`, which the gateway accepts (alongside `x-api-key`). |
-| `compat.*` | pi's defaults send `store`, `developer` roles, `reasoning_effort` and `stream_options`. The router **rejects** unknown parameters rather than dropping them (§3), so the block turns each one off at the source. |
+| `compat.*` | `supportsDeveloperRole` and `supportsUsageInStreaming` are **on**: `developer` is mapped to `system` and kept as bounded caller context, and `include_usage` is honoured. `supportsStore` stays off because only `store: false` is accepted; `supportsReasoningEffort` stays off because that field is not honoured. |
 | `contextWindow: local.nCtx + 4096` | pi clamps `max_tokens` to `contextWindow − prompt − safety`; an exactly-honest window makes pi ask for **1** token on a long task, and the router would carry that cap to the remote. The extra room is pi's budgeting headroom only — the router still refuses a turn that does not fit `local.nCtx`. |
 | `maxTokens: min(4096, max(1024, nCtx))` | the remote answer budget. A small cap truncates a specialist answer mid-sentence; the worker turn is still capped by the router to the room its own context has left. |
 
-Measured against pi 1.4.0, the request body is exactly `model`, `messages`,
-`stream`, `max_tokens` and `tools` — all honoured. That makes the turn an
-**agentic turn**: it runs on the local worker only, nothing leaves the machine,
-and no delegation happens. A prose turn (`pi --no-tools`) takes the worker-first
-path and can delegate the worker-authored brief like any other client.
+Measured against pi 1.4.0 with the old compat switches (developer and usage
+off), the request body was exactly `model`, `messages`, `stream`, `max_tokens`
+and `tools` — all honoured. The generated block now also lets pi send a
+`developer` system prompt and `stream_options.include_usage`; both are supported.
+That makes the turn an **agentic turn**: it runs on the local worker only,
+nothing leaves the machine, and no delegation happens. A prose turn
+(`pi --no-tools`) takes the worker-first path and can delegate the worker-authored
+brief like any other client.
 
 The two things that decide whether it works are §10's: pi's stock prompt plus
 its four tools (`read`, `bash`, `edit`, `write`) is ~2.5 K tokens, which a
@@ -563,6 +691,59 @@ whether it can talk to Outfall:
 
 Two constraints decide whether the demo works, and both are about the worker, not
 the harness: the tool surface must fit the worker's context (pi's four stock
-tools plus its prompt is ~2.5 K tokens; a 4 K worker is tight), and the worker
+tools plus its prompt is ~2.5 K tokens; a 4 K worker is tight). The router
+compacts and, if needed, narrows the surface, but a pruned tool is not callable —
+so a harness with a huge stock profile should still narrow it. And the worker
 must emit **structured** calls. That is what the fine-tune is for. The harness
 can normalise the *plan* (as the runner does), but it must not fake the calls.
+
+---
+
+## 13. The worker's working context
+
+A harness owns the loop, so the worker is stateless between turns. What it knows
+is what the harness sends plus the router's own state block. That block is built
+by `core/context_pack.py` on every relay turn, deterministically, from the
+messages the harness already sent:
+
+```
+## Current state
+
+Goal: <the first user request, bounded>
+Current request: <the live request, when different>
+Progress: 3 tool call(s). Last: read_file({"path":"a.py"}) → ok: def greet…
+Working directory: <extracted from the caller's instructions, when stated>
+This turn: the caller requires a call to `read_file`.   (tool_choice)
+Make at most one tool call this turn.                  (parallel_tool_calls)
+Caller instructions (excerpt: 2014 of 6120 chars). This is context, not your identity:
+<both ends of the harness's system prompt, with an omission marker>
+```
+
+The excerpt keeps both ends because project rules and hard constraints tend to
+sit at opposite ends of a long system prompt. It is labelled as caller context,
+so the worker keeps Outfall's identity while still knowing the project.
+
+### What is compacted, in order
+
+1. **Tool schemas** — presentation keys (`title`, `$schema`, examples, defaults)
+   are dropped and descriptions shortened. Names, argument keys, `required`,
+   enums and nested types are preserved: a call the worker emits is still a call
+   the harness can run.
+2. **Tool surface** — only if the compacted surface still takes more than 55 % of
+   the window. Tools are ranked by a stable lexical score against the live
+   request and the last result; a `tool_choice`-named tool is never dropped. The
+   response's `outfall.context.prunedTools` names what was left out.
+3. **Tool results** — head/tailed with an explicit
+   `…[Outfall compacted this tool result: N chars omitted]…` marker. The middle is
+   what a small worker cannot afford; the beginning and end are what it acts on.
+4. **Old turns** — dropped oldest-first, in assistant-call + tool-result groups,
+   so a kept result always has the call that produced it. The first user request,
+   the live request, and the latest call/result group are protected — a user
+   message that follows a tool result still has something to act on.
+
+The **live request is never truncated**. If it alone does not fit, the turn is a
+`400` with the numbers, exactly as before. That is the honest boundary: a worker
+that acts on half a request is worse than one that asks the harness to narrow it.
+
+Everything here is local. The context pack shapes what the worker reads; it never
+adds a byte to an outbound delegation, and it cannot weaken the privacy gate.

@@ -4,7 +4,7 @@ Status: **design**, 2026-10-19. Supersedes the prompt-first approach: v1 shipped
 long runtime prompt describing the worker's job; v2 moves that knowledge into the
 weights and leaves the runtime prompt carrying only facts the model cannot know.
 
-Read `WORKER-MODES.md` first (what the worker is for) and `HANDOFF.md` §7h (the
+Read `WORKER-MODES.md` first (what the worker is for) and `history/HANDOFF.md` §7h (the
 relay this contract has to serve).
 
 ---
@@ -19,7 +19,7 @@ prompt assembled at request time. Three costs:
 2. **It is a runtime surface.** Anything that can write to the prompt can argue
    with it; the prompt is also the thing that drifts every time it is edited.
 3. **Behaviour is only as stable as that text.** A single-token prompt edit once
-   made the worker answer `NO` to everything (`HANDOFF.md` §4).
+   made the worker answer `NO` to everything (`history/HANDOFF.md` §4).
 
 The live harness test made the gap concrete. Given a real harness's tool
 definitions — dsh's six-tool surface, ~1450 tokens of prompt — phi4-mini
@@ -91,6 +91,11 @@ Only **facts of this machine at this moment**:
   no-remote mode already exists; it changes what the worker may do)
 - The conversation itself, including the untrusted-context wrapper for client
   `system` messages — that is a safety mechanism, not worker teaching.
+- On a harness-owned relay turn, the deterministic **current-state block**
+  (`core/context_pack.py`): goal, live request, call/result progress, working
+  directory when the caller states one, and a bounded excerpt of the caller's
+  own instructions. These are facts about the turn, not a second role
+  description, and they are built without a model in the loop.
 
 Nothing else. No role description, no syntax explanation, no privacy rules, no
 "be concise". `default_worker_prompt(...)` shrinks to a stub, and a worker that
@@ -186,6 +191,11 @@ What it constrains is the *shape* of a call, never whether this turn should be
 one. Prose stays reachable, because `no_tool_needed` and `tool_absent` are
 failures when they produce a call — a grammar that forced a call would buy
 `six_tool_call%` by destroying the other rates, which §5's bar exists to prevent.
+
+Two caller decisions change that shape, and only those: `tool_choice: "required"`
+removes the prose branch (the harness said this turn must call), and
+`parallel_tool_calls: false` admits exactly one call (the harness said at most
+one). Neither is inferred by the router; both are the request's own words.
 
 The constrained form is a **bare JSON array**, the shape `build.py` writes as
 every `tool_call` target. That is not a simplification: both runtimes hide
@@ -321,7 +331,7 @@ way through the real stack — codespace completion host → gateway → OpenAI-
 harness-rendered tools and that the failure is the rendering's, not the relay's;
 the four dataset kinds with rendered bytes and a validator that round-trips them;
 the three-rate offline scorer, the completions/ollama-raw runners, and the stock
-baseline measured on 28 rendered rows (HANDOFF §7k).
+baseline measured on 28 rendered rows (history/HANDOFF.md §7k).
 
 **Planned:** the phi4-mini v2 training run (Kaggle/Colab `worker_kernel`), the GGUF
 export, and the release-bar measurement on the codespace llama.cpp runtime — the

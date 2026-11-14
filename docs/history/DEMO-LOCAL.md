@@ -144,7 +144,7 @@ pi --provider outfall --model router --no-tools --no-session -p "Say OK"
 ## 6. The two beats
 
 **Boundary (dashboard Chat).** Paste
-[`python/tools/demo_dossier.txt`](../python/tools/demo_dossier.txt). The worker
+[`python/tools/demo_dossier.txt`](../../python/tools/demo_dossier.txt). The worker
 writes a brief, the gate generalises the machine context, OpenRouter answers.
 Watch **Events** (`privacy_sanitized`, `delegation_sent`) and **Crossings**
 (prepared/result, kept fraction).

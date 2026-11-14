@@ -3,14 +3,13 @@
 Quick orientation for coding agents. **Read this before exploring.** Most questions are
 answered here; only dig into files when a task requires detail.
 
-> **Carrying the work forward? [`docs/NEXT-SESSION.md`](docs/NEXT-SESSION.md)**
-> is the pickup brief: what is blocking, what to do in which order, and what
-> needs a human.
->
 > **Start with [`docs/STATUS.md`](docs/STATUS.md).** It is the current state: what the
-> product is, what is verified, the number that decides the fine-tune, and what happens
-> next. This file is the *map*; STATUS is the *state*; [`docs/HANDOFF.md`](docs/HANDOFF.md)
-> is the *history* — why each decision was made.
+> product is, what is verified, the two numbers that decide the next step, and what to
+> do in order. This file is the *map*; STATUS is the *state*.
+>
+> **All current docs are indexed in [`docs/README.md`](docs/README.md).** Superseded
+> pages (build log, old roadmap, migration map, released changelog, earlier demos) live
+> in `docs/history/` and are not maintained.
 
 ---
 
@@ -31,9 +30,9 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 920 pytest tests. |
+| `python/tests/` | 995 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
-| `docs/` | Design docs. **`WORKER-MODES.md` is the product picture** — the two modes, the invariant, and the delegation-authorship fix. `PYTHON-MIGRATION.md` is a historical TS→Python mapping — it references `src/*.ts` files that were deleted; see below. |
+| `docs/` | Current design docs, indexed by `docs/README.md`. **`WHAT-IS-OUTFALL.md` is the plain-language product story** (what it is, what it does, outcomes, why); **`WORKER-MODES.md` is the two-mode detail** — the invariant and the delegation-authorship fix. Superseded pages are in `docs/history/` (not maintained). |
 
 **This repository is pure Python.** There is no `package.json`, no bundler, and no Node toolchain.
 
@@ -63,7 +62,7 @@ The TypeScript implementation (`src/`, `dashboard/`, `scripts/`, `bin/`, `packag
 port reached parity. It is preserved permanently at git tag **`legacy-ts-final`**, and the
 predecessor TypeScript project `6yte96/alone` is archived on GitHub.
 
-`docs/PYTHON-MIGRATION.md` still cites `src/core/decision.ts` etc. — those are *historical
+Older docs in `docs/history/` still cite `src/core/decision.ts` etc. — those are *historical
 mapping rows*, not live file paths. Map them to `python/src/outfall/...`.
 
 Do not reintroduce a second language. If you need a bundler for the dashboard, add one to the
@@ -73,7 +72,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 920 passed
+uv run pytest              # 995 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -85,18 +84,27 @@ binaries, so the result does not depend on what is installed on the machine.
 ## Request flow (the heart)
 
 ```
-POST /v1/chat/completions (or /v1/messages)
-  → gateway/openai.py or anthropic.py   (parse, auth, SSE stream)
+POST /v1/chat/completions, /v1/responses, or /v1/messages
+  → gateway/openai.py, responses.py, or anthropic.py
+                                          (parse, auth, SSE; each wire shape
+                                           normalized to ChatMessage + calls)
   → gateway/resolve.py                   (model field → target: router|worker|provider)
   → core/router.py  → chat_messages()
        request carries tools / tool history  → local relay (harness owns the loop)
+         → core/context_pack.py builds the turn: current-state block,
+           bounded caller instructions, compacted history/tool results,
+           compacted (and only if needed, narrowed) tool surface
          → worker only — the harness conversation is the private task,
            so a tool turn never takes the remote path
-         → tool_calls relayed back verbatim; nothing executed
+         → core/tool_plan.py decides the control flow:
+             tool_calls → relay to the harness; nothing executed
+             DELEGATE <brief> → gate + ledger → remote plan (brief only)
+                                → local worker retry → tool_calls/text
        worker answers directly                    → streamed back to the client
        worker emits DELEGATE <reason>
          → privacy/ (detector + sanitizer) redacts/rescans outbound context
-         → providers/registry.py picks remote provider (quota check, failover)
+         → providers/registry.py picks remote provider (quota check, failover;
+           the chain is ordered by the task's fit against model profiles)
          → remote API call (hard token cap) → DelegationResult → back to client
   → streamed SSE back to the client
 ```
@@ -107,9 +115,20 @@ it found in model text, and in a tool turn it only moves tool calls between the
 harness and the **local** worker. A tool turn never calls a remote: the harness
 conversation is the private task, and there is no worker-authored handover to send.
 
-Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask_sent`,
-`delegation_sent`, `privacy_sanitized`, `fallback`, `brief_incomplete`, `error`, … These feed
-`/api/events` (SSE) and the dashboard event console.
+Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `request`
+(a start/end pair sharing a `taskId`, whose end names the path the turn took), `ask_sent`,
+`delegation_sent`, `privacy_sanitized`, `fallback`, `brief_incomplete`, `context_compacted`, `error`, … These feed
+`/api/events` (SSE) and the dashboard: the Overview request diagram is driven by the
+`request` pair, so it runs on real traffic rather than a timer.
+
+After a delegated answer, `delegation.handback: true` (off by default) gives the worker one
+short turn to read the specialist's answer back, appended under `**Worker's read**`. The
+remote text is never rewritten; usage logs one `request` row per turn beside the per-call rows.
+
+**Delegation needs the worker's line.** Three bounded nudges ask for it — a refusal, a
+build task answered in a few lines (`core/task_shape.py`), and a failed tool result in a
+relay turn. A nudge is one extra local turn and a prompt line; it never calls a remote
+itself, so the worker still authors the brief.
 
 ## Python module map (`python/src/outfall/`)
 
@@ -122,7 +141,11 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `core/brief.py` | **Pure** check on whether a delegation brief can stand on its own at the far end — does it point at material ("the document I gave you") it did not carry? A `DELEGATE` line is one line, so a worker cannot paste a document into it: the router attaches the material instead, and only a brief with nothing to attach earns the worker a corrective turn. The floor under the prompt's request for a self-sufficient brief, the way `privacy/generalise.py` is the floor under its request to generalise. `docs/WORKER-MODES.md` §5. |
 | `contracts/tool_calls.py` | The one place that knows the OpenAI tool-call shape: normalization, serialization and the argument-key diff used when the gate rewrites calls. |
 | `contracts/decision_record.py` | **Pure** shadow-telemetry record (`DecisionRecord`, `ComplexityEstimate`, `DeclaredAssessment`). Carries signals and counts only — never task text — so the log cannot become a second copy of the conversation. |
-| `contracts/tool_grammar.py` | **Pure** GBNF generator — constrains a tools turn so a malformed call cannot be sampled (terminal call, offered tool names only, schema-derived argument keys). Follows the dataset's bare-array target, not the tagged form; `docs/WORKER-CONTRACT.md` §3. |
+| `contracts/tool_grammar.py` | **Pure** GBNF generator — constrains a tools turn so a malformed call cannot be sampled (terminal call, offered tool names only, schema-derived argument keys). `require_call` enforces `tool_choice: required`; `max_calls=1` enforces `parallel_tool_calls: false`. Follows the dataset's bare-array target, not the tagged form; `docs/WORKER-CONTRACT.md` §3. |
+| `contracts/tool_surface.py` | **Pure** worker-facing tool surface: compacts schemas without losing names/argument keys/required/enums, and narrows a too-large surface by a stable relevance score. A `tool_choice`-named tool is never dropped. `docs/HARNESS-INTEGRATION.md` §13. |
+| `core/context_pack.py` | **Pure** working context for a harness-owned turn: deterministic current-state block (goal, live request, call/result progress, working directory, bounded caller-instruction excerpt), group-aware history dropping, bounded tool results. The live request is never truncated; if it alone does not fit the turn is a 400. Emits `context_compacted`. |
+| `core/tool_plan.py` | **Pure** tool-turn control state machine: `relay` / `borrow` / `nudge` / `strip`. The parser and this decision implement hidden tool-turn delegation; the prompt only teaches the `DELEGATE` token. |
+| `core/task_shape.py` | **Pure** shape heuristic (`looks_complex`): a build verb plus a whole-deliverable noun. Used for one bounded nudge when a worker answers a build task in a few lines; it never escalates by itself. |
 | `contracts/worker_protocol.py` | The worker's wire format: `render_worker_prompt()` / `parse_worker_reply()`, pure. One module for inference *and* the dataset builder — `tests/worker_protocol_test.py` pins the exact bytes. See `docs/WORKER-CONTRACT.md` §3. |
 | `core/policy.py` | **Pure** outbound policy — `maxCost` → hard token cap when pricing exists, `budget_skip` arithmetic, gate warnings. No I/O. |
 | `core/escalation.py` | **Pure** escalation policy — `decide(Signals)` names `answer` / `help` / `delegate` and the rule that won. Consulted by `_relay_guide`; the score is a recorded prior, never an override. |
@@ -133,17 +156,18 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 | `core/quota.py` | Provider quota windows (5h/daily/monthly), atomic file persistence. |
 | `core/cost.py` | Cost tracker per provider tier (pricing `$ per M-token`). |
 | `core/knowledge.py` | Knowledge notes / caching for repeated asks. |
-| `core/request_log.py` | JSONL request log. |
+| `core/request_log.py` | JSONL usage log: one row per model call (`worker` / `remote`) and one per finished turn (`request`, with its outcome). The parser, summariser and archiver live here so `outfall usage` and `/api/usage` cannot disagree. |
 | `core/worker_train.py` | The `outfall train` path: device-aware plan, dataset staging, LoRA training, held-out eval, GGUF export. Needs the `train` extra; the gateway never imports it at runtime. |
 | `core/runners/` | **Dashboard control-plane layer** (not in TS): `setup.py` (first-run setup manager), `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, the smoke gate that proves a binary runs, and the accelerator gate that proves an accelerated build sees its device — fetching the `cudart` companion when CUDA cannot), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
 | `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
 | `providers/catalog.py` | Curated registry of ~28 common remote providers (kind, baseUrl, default models) — "just add an API key". |
+| `providers/model_profiles.py` | **Pure** per-model `strengths` / `weaknesses`. The delegation chain is ordered by fit against the task text; this is router-side only and adds no prompt tokens. Served at `/api/model-profiles` and on each `/v1/models` entry. |
 | `providers/local/` | `base.py` (interface), `completion_host.py` (**the worker host** — a bare completion engine; Outfall renders the prompt and parses the reply), `llama_cpp.py` (optional in-process llama-cpp-python; templates, so not a worker host), `remote_worker.py` (wraps any OpenAI-compatible endpoint as a local worker — it relays native tool calls, but it does not render Outfall's protocol prompt). The worker host is **Ollama** behind `local.provider: "openai"` — it returns native tool calls. llama.cpp behind `local.provider: "completions"` is the legacy/`--llama-cpp` path for a protocol-trained worker (`docs/ARCHITECTURE-LENS.md` D5). |
 | `privacy/` | `detector.py` (12 built-in PII/secret patterns), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `vault.py` (reversible placeholders + stream-safe rehydration of remote answers), `audit.py` (append-only JSONL of gate outcomes), `crossing.py` (**the crossing ledger** — a prepared record with the exact payload before every provider call; an unwritable record blocks the crossing). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
-| `gateway/openai.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/messages` (streaming SSE via async generators). |
+| `gateway/openai.py`, `responses.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/responses`, `/v1/messages` (streaming SSE via async generators). `responses.py` is the stateless Codex/OpenAI surface: function tools, Codex custom tools, typed events. |
 | `gateway/api.py` | Dashboard control-plane endpoints + static dashboard serving (the `site/` SPA, no build step). |
 | `gateway/runners_api.py` | Runner/model operations for the dashboard. |
 | `gateway/providers_api.py` | Provider key management: catalog, add/update key (masked responses), danger-confirmed removal, live test call. |
@@ -153,10 +177,12 @@ Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `ask
 ## Gateway routes (all of them)
 
 Public: `GET /health`, `/healthz`, `GET /dashboard` + `/dashboard/{asset}`.
-LLM: `POST /v1/chat/completions` (OpenAI), `POST /v1/messages` (Anthropic), `GET /v1/models` — all auth-gated; both chat endpoints stream SSE.
+LLM: `POST /v1/chat/completions` (OpenAI Chat), `POST /v1/responses` (OpenAI Responses, stateless), `POST /v1/messages` (Anthropic), `POST /v1/messages/count_tokens` (advisory estimate), `GET /v1/models` — all auth-gated; all chat surfaces stream SSE and relay tools.
 Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|usage|crossings|events(SSE)|setup|providers`,
 `POST /api/models/download|download-url|convert|upload|register`, `/api/runtime/acquire`, `/api/runner/launch|stop`, `/api/runners/boot`, `GET /api/runners/log`,
 `POST /api/worker/connect`, `POST /api/providers/key|test`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
+`POST /api/usage/reset` (archive the usage log and zero the counters; needs `x-confirm-danger: true`),
+`GET /api/model-profiles` (the strengths/weaknesses table used to order a delegation chain),
 `POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only).
 Codespace worker host: `GET /api/codespace`, `POST /api/codespace/up|down`, `GET /api/codespace/log`
 (`up` is a task; `down` stops the codespace unless told otherwise; deleting needs `x-confirm-danger`). 
@@ -194,14 +220,17 @@ external harness's job now. Model text is inert here — see
 
 What the router **does** do is **relay** tools for a harness-owned loop: a
 request carrying `tools` (or tool history) is a tool turn. The definitions go to
-the **local worker** verbatim, `tool_calls` come back verbatim (`finish_reason:
-"tool_calls"`), and `tool`/`assistant.tool_calls` history is preserved. The
-harness's **system prompt is replaced** with Outfall's worker prompt, so the
-worker keeps its identity instead of adopting the calling harness's; nothing is
-executed server-side. The turn never takes
-the remote path, so the privacy gate does not run on it — nothing crosses.
-Remote tool relay was retired; an explicit remote tools target returns 400.
-`contracts/tool_calls.py` is the one place that knows the call shape.
+the **local worker** compacted for its window (`contracts/tool_surface.py`),
+`tool_calls` come back verbatim (`finish_reason: "tool_calls"`), and
+`tool`/`assistant.tool_calls` history is preserved. Both wire formats relay:
+OpenAI `tools` and Anthropic `tool_use` / `tool_result`. The harness's **system
+prompt is kept as a bounded caller-context excerpt** inside Outfall's worker
+prompt, so the worker keeps its identity without losing the project's rules;
+`core/context_pack.py` adds the deterministic current state. Nothing is
+executed server-side. The turn never takes the remote path, so the privacy gate
+does not run on it — nothing crosses. Remote tool relay was retired; an
+explicit remote tools target returns 400. `contracts/tool_calls.py` is the one
+place that knows the call shape.
 
 A legacy `tools` block in an existing config file is **accepted and ignored**, so
 upgrading does not break a working install.
@@ -253,7 +282,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 920 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 995 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
@@ -301,42 +330,44 @@ Run everything under `python/` with `uv` — no pip, no venv fiddling.
 
 ## Docs worth reading
 
-- [`docs/ARCHITECTURE-LENS.md`](docs/ARCHITECTURE-LENS.md) — **read before any
-  architectural change.** The ownership thesis (own your intelligence, data and
-  model), the worker's self-awareness and conscious escalation, the frontier
-  ceiling and the privacy boundary, the decision rules, and the decomposition of
-  the agentic rewrite into small independent problems.
-- `docs/FAILURES.md` — **read this before touching the Kaggle train/publish path.** The
-  ledger of every trap that path has already paid for: the verbatim symptom, what it cost,
-  the cause, and the probe or helper that now stands in front of it — plus the method
-  failures behind them (documenting a cause before measuring it, piping away the one line
-  that mattered, verifying a listing instead of the artifact).
-- `docs/FINE-TUNE-RULES.md` — **read before touching the dataset or queuing a run.**
-  The rules a row and a run must obey, numbered so a review can cite one, and split
-  into the ones code enforces and the ones that decay unless cited.
-- `docs/HARNESS-INTEGRATION.md` — **start here for harness work.** The
-  harness-agnostic contract: `GET /v1/capabilities`, which request fields are
-  honoured, why the others 400 instead of being dropped, and how to prove the
-  privacy gate is still on the path. Pinned by `tests/harness_surface_test.py`.
-- `docs/WORKER-MODES.md` — **the product picture.** The two modes (Guide /
-  Delegated) and the invariant that the worker authors everything that leaves. §5
-  covers delegation authorship: `state.delegate_brief` is what crosses the boundary,
-  and the tests that pin it. Read before changing the delegation path in
-  `core/router.py` — that code was wrong once and every test passed anyway.
-- `docs/DEMO-2026-10-28.md` — **the permission boundary, measured.** Real delegated,
-  worker-only and private runs: what crossed, what stayed, the ledger records, and the
-  cost/latency caveats. Read this before quoting a savings number.
-- `docs/ASK-SPEC.md` — ask/envelope protocol details (Mode 1).
-- `docs/MODEL-RUNNERS.md` — dashboard runner layer (llama.cpp, unsloth, codespace).
-- `docs/PYTHON-MIGRATION.md` — migration status; **M12** (agent-to-agent layer, message bus,
-  MCP) is the planned next milestone. M0–M10 complete.
-- `README.md` — full user-facing docs + design rationale.
+The index is [`docs/README.md`](docs/README.md). The ones that change how you write code:
 
-The full index is [`docs/README.md`](docs/README.md). It also lists the training/setup docs
-(`QUICK-TRAIN.md`, `SETUP-TRAINING.md`), the dataset tooling (`REWRITE-DATASET.md`,
-`COLAB.md`, `WORKER-T4.md`), `PRODUCT.md` (historical: STATUS wins) and `CHANGELOG.md`.
-**Nothing in `docs/` is duplicated elsewhere** — the root keeps only `README.md`,
-`AGENTS.md`, and `python/README.md` (named by `pyproject.toml` as its `readme`).
+- [`docs/WHAT-IS-OUTFALL.md`](docs/WHAT-IS-OUTFALL.md) — **the product in plain
+  language**: what it is, what it does, the outcomes, and the architecture shift
+  behind it. Share this one with non-technical readers.
+- [`docs/ARCHITECTURE-LENS.md`](docs/ARCHITECTURE-LENS.md) — **read before any
+  architectural change**: ownership, the worker's self-awareness and conscious
+  escalation, the frontier ceiling, the privacy boundary, and the decision rules.
+- [`docs/WORKER-MODES.md`](docs/WORKER-MODES.md) — **the two-mode detail.** Guide and
+  Delegated, and the invariant that the worker authors everything that
+  leaves. §5 covers `state.delegate_brief`, the only text that crosses. Read before
+  changing the delegation path in `core/router.py` — that code was wrong once and
+  every test passed anyway.
+- [`docs/HARNESS-ARCHITECTURE.md`](docs/HARNESS-ARCHITECTURE.md) — **the layer
+  stack and the compatibility contract**: three wire surfaces, protocol adapters,
+  the pure tool-turn state machine, transparent tool-turn delegation, and the
+  harness matrix. Read before adding a harness-specific branch.
+- [`docs/HARNESS-INTEGRATION.md`](docs/HARNESS-INTEGRATION.md) — **start here for
+  harness work**: `/v1/capabilities`, which fields are honoured, why the rest 400
+  instead of being dropped, and how to prove the gate is on the path.
+- [`docs/FAILURES.md`](docs/FAILURES.md) — **read before touching the Kaggle
+  train/publish path.** Every trap is already paid for there, with the probe that now
+  guards it.
+- [`docs/FINE-TUNE-RULES.md`](docs/FINE-TUNE-RULES.md) — **read before touching the
+  dataset or queuing a run.** What a row may be, what a run may claim, and which rules
+  are machine-checked.
+
+Also: [`docs/WORKER-CONTRACT.md`](docs/WORKER-CONTRACT.md) (wire format and its
+measurements), [`docs/DEMO.md`](docs/DEMO.md) (run the demo; what the real runs
+proved), [`docs/MODEL-RUNNERS.md`](docs/MODEL-RUNNERS.md) (runner layer),
+[`docs/ASK-SPEC.md`](docs/ASK-SPEC.md) (Mode 1), [`docs/USER-JOURNEY.md`](docs/USER-JOURNEY.md)
+(the install contract). Training: [`docs/REWRITE-DATASET.md`](docs/REWRITE-DATASET.md),
+[`docs/COLAB.md`](docs/COLAB.md), [`docs/QUICK-TRAIN.md`](docs/QUICK-TRAIN.md),
+[`docs/SETUP-TRAINING.md`](docs/SETUP-TRAINING.md).
+
+[`README.md`](README.md) is the user-facing front door. Nothing in `docs/` is duplicated
+elsewhere — the root keeps only `README.md`, `AGENTS.md`, and `python/README.md` (named
+by `pyproject.toml` as its `readme`).
 
 ## graphify
 

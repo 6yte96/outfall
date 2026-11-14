@@ -132,11 +132,12 @@ manages the models after that.
 
 ## Documentation
 
-Everything lives in [`docs/`](docs/README.md) — that file is the index. The three to start
-with: [`STATUS.md`](docs/STATUS.md) (where the product is now),
+Everything lives in [`docs/`](docs/README.md) — that file is the index. The four to start
+with: [`WHAT-IS-OUTFALL.md`](docs/WHAT-IS-OUTFALL.md) (the product in plain language: what
+it is, what it does, and why), [`STATUS.md`](docs/STATUS.md) (where the product is now),
 [`FAILURES.md`](docs/FAILURES.md) (what already went wrong on the training path, and the
-rule that now guards it), and [`WORKER-MODES.md`](docs/WORKER-MODES.md) (the product
-picture).
+rule that now guards it), and [`WORKER-MODES.md`](docs/WORKER-MODES.md) (the two modes in
+detail).
 
 ## Use
 

@@ -106,7 +106,7 @@ Small problems, cracked one at a time. A change is acceptable when it:
 
 - closes **one** question,
 - leaves the next question open rather than pre-empting it,
-- is measured where a number is claimable (see `DEMO-2026-10-28.md` for the standard).
+- is measured where a number is claimable (see [`DEMO.md`](DEMO.md) for the standard).
 
 Nothing here is a hard rule; this is a researched product and the architecture is
 being rewritten to give the user more control. When a commitment is traded away, the
@@ -120,7 +120,7 @@ trade is **written down here**, with the reason.
 |---|---|---|---|
 | **P1** | Worker identity: the worker knows it is a worker, its job, and its boundary | prompt-level today; learned later | **partially shipped** (`systemPrompt`, delegation-aware prompt) |
 | **P2** | Awareness of complexity: the worker can *consciously* judge "this is beyond me" before failing | needs a signal, not a loop | **prose shipped** (declared move); relay turns use the observed failure; a relay declaration is next |
-| **P3** | Escalation policy: help vs delegate vs answer, chosen from that judgement | depends on P2 | **v1 shipped** in `core/escalation.py`, evidence-backed by `MEASURING-DECISIONS.md` |
+| **P3** | Escalation policy: help vs delegate vs answer, chosen from that judgement | depends on P2 | **v1 shipped** in `core/escalation.py`, evidence-backed by `history/MEASURING-DECISIONS.md` |
 | **P4** | Decision record: every escalation/answer decision is logged with provenance and confidence | depends on P2/P3; feeds the flywheel | **shipped** — shadow, per turn, with declared/inferred/outcome/provenance |
 | **P5** | Lessons store: curated, per-user, feeds fine-tune; not everything | depends on P4 | **not started** |
 | **P6** | Frontier ceiling inside a loop: best frontier output without leaking the machine | depends on P3; the invariant decision | **not started** |

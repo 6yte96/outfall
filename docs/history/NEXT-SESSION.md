@@ -1,7 +1,7 @@
 # Pick this up here
 
 **2026-10-29.** The brief for whoever carries this forward — a person or a cold
-session. Read this page, then [`STATUS.md`](STATUS.md) for state and
+session. Read this page, then [`STATUS.md`](../STATUS.md) for state and
 [`ROADMAP.md`](ROADMAP.md) for the plan. The permission-boundary evidence is
 [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md); the history behind it is
 [`HANDOFF.md`](HANDOFF.md) §7o.
@@ -94,7 +94,7 @@ known-good first.
 - **Then** `brew update-python-resources` to finish the formula (needs the sdist on
   PyPI first).
 - **The fine-tune** stays on Kaggle; ten traps are already paid for there with
-  probes in front of each ([`FAILURES.md`](FAILURES.md) §3).
+  probes in front of each ([`FAILURES.md`](../FAILURES.md) §3).
 
 ## The CUDA blocker, in one paragraph
 

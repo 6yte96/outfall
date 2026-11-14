@@ -5,7 +5,7 @@ page.
 
 > **One runner.** The worker is served by **llama.cpp only**, as a bare
 > completion engine (`local.provider: "completions"`) — see
-> [`ROADMAP.md`](ROADMAP.md) §0.1 for why, and
+> [`history/ROADMAP.md`](history/ROADMAP.md) §0.1 for why, and
 > [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 for the measurement. Every
 > launch path writes that provider and nothing else, which
 > `tests/worker_host_conformance_test.py` enforces by scanning the source.
@@ -184,4 +184,4 @@ GGUF (progress 1→100) → launch (CPU probe → ctx 4096, completion probe pas
 → worker loaded → chat via /v1/chat/completions`
 
 The older trace through an Ollama daemon and `ollama pull` is kept in
-[`HANDOFF.md`](HANDOFF.md); that path no longer exists.
+[`history/HANDOFF.md`](history/HANDOFF.md); that path no longer exists.
