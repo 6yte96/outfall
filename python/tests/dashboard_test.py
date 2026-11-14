@@ -76,10 +76,12 @@ async def test_the_chat_renders_remote_markdown(tmp_path) -> None:
         assert 'body.innerHTML = renderMarkdown(m.content)' in js
         assert ".msg-body.md" in css
         assert "pre.md-pre" in css
-        # Usage counts calls (a delegated request writes one local + one remote
-        # entry), so it must not call the sum "requests" or "turns" again.
+        # Usage separates the two units: requests are turns, model calls are
+        # provider invocations (a delegated turn writes one local and one
+        # remote call). The share panel includes the local tier.
         assert "local calls" in js
-        assert "share of calls" in html
+        assert "Model calls" in js
+        assert "Call share" in html
     finally:
         await gw.close()
 
@@ -603,6 +605,90 @@ async def test_usage_summary_is_served_from_the_request_log(tmp_path) -> None:
                 f"{base}/api/usage", headers={"Authorization": "Bearer wrong-key"}
             )
             assert res_missing.status_code == 401
+    finally:
+        await gw.close()
+
+
+async def test_clearing_usage_archives_the_log_and_resets_the_view(tmp_path) -> None:
+    """Clearing stats is two gates and an archive, never a delete.
+
+    The endpoint is destructive on purpose, so it needs `x-confirm-danger` like
+    provider removal, and the log is moved aside rather than removed: the
+    operator gets zeros on screen and keeps the history that produced them.
+    """
+    log_path = tmp_path / "requests.jsonl"
+    log_path.write_text(
+        json.dumps(
+            {
+                "ts": "2026-11-10T10:00:00Z",
+                "kind": "worker",
+                "tokensIn": 10,
+                "tokensOut": 5,
+                "ok": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cfg = {"requestLog": {"enabled": True, "path": str(log_path)}}
+    gw, router, base = await _start(tmp_path, cfg=_cfg_path(tmp_path, extra=cfg), local=FakeLocal(["x"]))
+    headers = {"Authorization": "Bearer opensesame"}
+    try:
+        async with httpx.AsyncClient() as client:
+            refused = await client.post(f"{base}/api/usage/reset", headers=headers)
+            assert refused.status_code == 409
+            assert log_path.exists()
+
+            ok = await client.post(
+                f"{base}/api/usage/reset",
+                headers={**headers, "x-confirm-danger": "true"},
+            )
+            assert ok.status_code == 200
+            body = ok.json()
+            assert body["ok"] is True
+            assert body["archived"] and Path(body["archived"]).exists()
+            assert not log_path.exists()
+
+            summary = await client.get(f"{base}/api/usage", headers=headers)
+            assert summary.json()["totals"]["requests"] == 0
+            assert summary.json()["totals"]["workerCalls"] == 0
+    finally:
+        await gw.close()
+
+
+async def test_model_profiles_are_served_and_annotate_models(tmp_path) -> None:
+    """The strengths table is visible, and /v1/models carries it per model.
+
+    The labels are router-side only; this test pins that they are exposed
+    without changing the model ids or the wire shape a harness already reads.
+    """
+    cfg = {
+        "providers": [
+            {
+                "type": "openai-compat",
+                "name": "openrouter",
+                "apiKey": "k",
+                "baseUrl": "https://openrouter.ai/api/v1",
+                "models": ["cohere/north-mini-code:free"],
+                "defaultModel": "cohere/north-mini-code:free",
+                "enabled": True,
+            }
+        ]
+    }
+    gw, router, base = await _start(
+        tmp_path, cfg=_cfg_path(tmp_path, extra=cfg), local=FakeLocal(["x"]), auth_token="opensesame"
+    )
+    headers = {"Authorization": "Bearer opensesame"}
+    try:
+        async with httpx.AsyncClient() as client:
+            profiles = await client.get(f"{base}/api/model-profiles", headers=headers)
+            assert profiles.status_code == 200
+            assert "cod" in profiles.json()["profiles"]["cohere/north-mini-code:free"]["strengths"]
+
+            models = await client.get(f"{base}/v1/models", headers=headers)
+            entry = next(m for m in models.json()["data"] if m["id"] == "cohere/north-mini-code:free")
+            assert "cod" in entry["strengths"]
+            assert "design" in entry["weaknesses"]
     finally:
         await gw.close()
 

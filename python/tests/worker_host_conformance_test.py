@@ -7,7 +7,7 @@ tools block in OpenAI's `{"type":"function","function":{…}}` shape, the worker
 mimics the wrapper back as prose, and both Ollama and llama.cpp hide generated
 special tokens so a parser on our side has nothing left to read
 (docs/WORKER-CONTRACT.md §3). One runner: llama.cpp behind `completions`
-(docs/ROADMAP.md §0.1).
+(docs/history/ROADMAP.md §0.1).
 
 **Why this file exists.** Nothing used to assert that a launch path *produces*
 such a host, only that each provider worked once it was built. So

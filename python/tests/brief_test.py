@@ -9,7 +9,7 @@ billed, and answered about a document it never saw.
 
 The plan of record was a worker-prompt change validated against a real model,
 which is why it stayed open: that needs a GPU and cannot be eyeballed
-(`HANDOFF.md` §7b). `core/brief.py` takes the route the privacy gate already
+(`docs/history/HANDOFF.md` §7b). `core/brief.py` takes the route the privacy gate already
 took — ask in the prompt, check deterministically, repair without the model —
 and the check is decidable from text, which is what these tests exercise.
 

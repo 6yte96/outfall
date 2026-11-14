@@ -8,7 +8,7 @@ Two things are tested here, and the first makes the second meaningful:
    reads as calls, and that each measured failure mode is *unreachable* rather
    than merely rejected afterwards.
 
-What is still unproven, and `docs/ROADMAP.md` §2 says so: llama.cpp enforces
+What is still unproven, and `docs/history/ROADMAP.md` §2 says so: llama.cpp enforces
 this grammar, and llama.cpp is not in this suite. These tests establish that the
 grammar and the parser agree; they do not establish that llama.cpp reads the
 grammar the same way this recognizer does. That needs a run on real hardware.
@@ -166,6 +166,32 @@ def test_no_tools_means_no_grammar() -> None:
     assert tool_call_grammar([]) is None
     assert tool_call_grammar(None) is None
     assert tool_call_grammar("not a list") is None
+
+
+def test_required_tool_choice_removes_the_prose_branch() -> None:
+    """`tool_choice: required` is the caller's decision, not a grammar guess."""
+    g = parse_grammar(tool_call_grammar(SIX_TOOLS, require_call=True) or "")
+    assert g.accepts(_call("bash", {"command": "ls"})) is True
+    assert g.accepts("Paris.") is False
+
+
+def test_parallel_tool_calls_false_admits_exactly_one_call() -> None:
+    two = '[{"name": "bash", "arguments": {"command": "ls"}}, {"name": "now", "arguments": {}}]'
+    one = _call("bash", {"command": "ls"})
+    allowed = parse_grammar(tool_call_grammar(SIX_TOOLS) or "")
+    single = parse_grammar(tool_call_grammar(SIX_TOOLS, max_calls=1) or "")
+    assert allowed.accepts(two) is True
+    assert single.accepts(one) is True
+    assert single.accepts(two) is False
+
+
+def test_required_and_single_can_be_combined() -> None:
+    g = parse_grammar(tool_call_grammar(SIX_TOOLS, require_call=True, max_calls=1) or "")
+    one = _call("bash", {"command": "ls"})
+    two = '[{"name": "bash", "arguments": {"command": "ls"}}, {"name": "now", "arguments": {}}]'
+    assert g.accepts(one) is True
+    assert g.accepts(two) is False
+    assert g.accepts("Paris.") is False
 
 
 def test_the_grammar_parses_and_every_reference_resolves(grammar) -> None:

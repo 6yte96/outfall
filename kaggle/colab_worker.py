@@ -7,7 +7,7 @@ completion engine (`local.provider: "completions"`), so the router renders the
 prompt bytes itself (`render_worker_prompt()` / `parse_worker_reply()` —
 `contracts/worker_protocol.py`) and the tool grammar, the fine-tune's prompt
 format and the pinned six-tool measurement all hold verbatim over the wire
-(docs/WORKER-CONTRACT.md §3, docs/ROADMAP.md §0.1).
+(docs/WORKER-CONTRACT.md §3, docs/history/ROADMAP.md §0.1).
 
 It is a mirror of the codespace bootstrap (`core/runners/codespace.py`) —
 pinned build, same model URL, same n_ctx, same /props verification — with two
@@ -212,7 +212,7 @@ def _props_status(props_text: str, n_ctx: int) -> tuple[bool, str]:
 
 def _free_port() -> int:
     """The same trick the product's launch paths use — ask the OS for an unused
-    port and take it (COLAB-MEASURE.md: `launch` takes a free ephemeral port;
+    port and take it (docs/history/COLAB-MEASURE.md: `launch` takes a free ephemeral port;
     a fixed 8080 collides with whatever the image already runs)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -408,7 +408,7 @@ def main() -> None:
         env={"LD_LIBRARY_PATH": ":".join(ld_paths), "PATH": "/usr/bin:/bin", "HOME": "/root"},
         stdout=open(log, "ab"),
         stderr=subprocess.STDOUT,
-        # Colab reaps process groups when a cell ends (COLAB-MEASURE.md's three
+        # Colab reaps process groups when a cell ends (docs/history/COLAB-MEASURE.md's three
         # setup attempts): the server has to outlive this exec, so setsid it.
         start_new_session=True,
     )

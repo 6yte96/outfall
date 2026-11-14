@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -13,7 +14,11 @@ from typing import Any, Literal
 @dataclass
 class RequestLogEntry:
     ts: str
-    kind: Literal["worker", "remote"]
+    #: `worker` and `remote` are model calls; `request` is one finished turn,
+    #: written once by the router whatever path it took. Without it the log can
+    #: only answer "how many calls", which is not the number a person means when
+    #: they ask how much they used the thing.
+    kind: Literal["worker", "remote", "request"]
     tokens_in: int = 0
     tokens_out: int = 0
     cost: float = 0.0
@@ -22,6 +27,9 @@ class RequestLogEntry:
     provider: str | None = None
     model: str | None = None
     error: str | None = None
+    #: The route a finished turn took: worker, tool, private, helped, delegated,
+    #: error or cancelled. Only set on `request` rows.
+    outcome: str | None = None
 
 
 class RequestLog:
@@ -35,22 +43,21 @@ class RequestLog:
     def record(self, entry: RequestLogEntry) -> None:
         if not self._path:
             return
-        self._buf.append(
-            json.dumps(
-                {
-                    "ts": entry.ts,
-                    "kind": entry.kind,
-                    "provider": entry.provider,
-                    "model": entry.model,
-                    "tokensIn": entry.tokens_in,
-                    "tokensOut": entry.tokens_out,
-                    "cost": entry.cost,
-                    "latencyMs": entry.latency_ms,
-                    "ok": entry.ok,
-                    "error": entry.error,
-                }
-            )
-        )
+        row: dict[str, Any] = {
+            "ts": entry.ts,
+            "kind": entry.kind,
+            "provider": entry.provider,
+            "model": entry.model,
+            "tokensIn": entry.tokens_in,
+            "tokensOut": entry.tokens_out,
+            "cost": entry.cost,
+            "latencyMs": entry.latency_ms,
+            "ok": entry.ok,
+            "error": entry.error,
+        }
+        if entry.outcome:
+            row["outcome"] = entry.outcome
+        self._buf.append(json.dumps(row))
         if self._scheduled is None or self._scheduled.done():
             with contextlib.suppress(RuntimeError):
                 self._scheduled = asyncio.create_task(self._drain())
@@ -88,6 +95,24 @@ class RequestLog:
             os.replace(path, f"{path}.old")
         except OSError:
             pass
+
+    async def archive(self) -> str | None:
+        """Flush, then move the log aside so a fresh one starts at zero.
+
+        Clearing the numbers is a deliberate operator action, so the old file is
+        kept, not deleted: the summary on screen resets, and the history that
+        used to back it is still on disk for anyone who wants it.
+        """
+        await self.flush()
+        if not self._path:
+            return None
+        path = os.path.expanduser(self._path)
+        if not os.path.exists(path):
+            return None
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = f"{path}.cleared-{stamp}"
+        os.replace(path, target)
+        return target
 
     async def close(self) -> None:
         await self.flush()
@@ -133,6 +158,7 @@ def read_entries(path: str) -> list[dict]:
                 "tokensOut": e.get("tokensOut", e.get("tokens_out", 0)),
                 "cost": e.get("cost", 0),
                 "ok": e.get("ok", True),
+                "outcome": e.get("outcome"),
             }
         )
     return entries
@@ -146,14 +172,19 @@ def summarise_usage(entries: list[dict], days: int = 14) -> dict:
     table describe everything ever logged, which is what "usage to date"
     means for a single-process gateway.
     """
-    remote = [e for e in entries if e["kind"] == "remote"]
-    worker = [e for e in entries if e["kind"] == "worker"]
+    calls = [e for e in entries if e["kind"] in ("worker", "remote")]
+    turns = [e for e in entries if e["kind"] == "request"]
+    remote = [e for e in calls if e["kind"] == "remote"]
+    worker = [e for e in calls if e["kind"] == "worker"]
 
     def total(arr: list[dict], key: str) -> float:
         return float(sum(e[key] for e in arr))
 
     totals = {
-        "requests": len(entries),
+        # A turn is what a person means by "a request"; a delegated turn makes
+        # several model calls. Logs written before turn rows existed have none,
+        # so they keep their old meaning instead of reporting zero.
+        "requests": len(turns) if turns else len(entries),
         "workerCalls": len(worker),
         "remoteCalls": len(remote),
         "workerTokensIn": int(total(worker, "tokensIn")),
@@ -162,7 +193,11 @@ def summarise_usage(entries: list[dict], days: int = 14) -> dict:
         "remoteTokensOut": int(total(remote, "tokensOut")),
         "workerCost": round(total(worker, "cost"), 6),
         "remoteCost": round(total(remote, "cost"), 6),
-        "errors": sum(1 for e in entries if not e["ok"]),
+        # A client that disconnects is a cancelled turn, not a failure of the
+        # gateway; counting it as an error would make aborts look like bugs.
+        "errors": sum(
+            1 for e in (turns or entries) if not e["ok"] and e.get("outcome") != "cancelled"
+        ),
     }
 
     by_provider: dict[str, list[dict]] = {}
@@ -179,8 +214,10 @@ def summarise_usage(entries: list[dict], days: int = 14) -> dict:
         for name, matched in sorted(by_provider.items())
     }
 
+    # The trend is tokens and model calls, so it is built from call rows only:
+    # a turn row repeats the totals its calls already carry.
     bucket: dict[str, list[dict]] = {}
-    for e in entries:
+    for e in (calls or entries):
         key = (e["ts"] or "")[:10]
         bucket.setdefault(key, []).append(e)
     per_day = [

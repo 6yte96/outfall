@@ -332,7 +332,7 @@ def test_the_cuda_runtime_companion_is_found_beside_the_build() -> None:
 
     Upstream publishes the runtime as a separate archive with the same tail and
     expects both unpacked into one directory; without it the CUDA backend cannot
-    load and llama.cpp serves on the CPU without an error (HANDOFF §7m).
+    load and llama.cpp serves on the CPU without an error (docs/history/HANDOFF.md §7m).
     """
     target = Target(os="linux", arch="x64", simd="avx2", gpu=True)
     choice = choose_asset(REAL_B11724_ASSETS, target)

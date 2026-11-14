@@ -1,6 +1,6 @@
 """The escalation policy — pure, and driven by what the eval measured.
 
-`docs/MEASURING-DECISIONS.md` put numbers on the three candidate signals:
+`docs/history/MEASURING-DECISIONS.md` put numbers on the three candidate signals:
 
 * the router's own complexity estimate was **flat** (0.00 on every task, including
   the hard ones), so it cannot be the trigger;

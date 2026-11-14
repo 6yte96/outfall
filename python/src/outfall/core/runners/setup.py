@@ -10,7 +10,7 @@ wizard.
 
 The Ollama entry is gone, with its catalog of library tags and its installer:
 the worker runs on llama.cpp as a bare completion engine and nothing else
-(`docs/ROADMAP.md` §0.1), so a wizard that offered to `curl | sh` the Ollama
+(`docs/history/ROADMAP.md` §0.1), so a wizard that offered to `curl | sh` the Ollama
 installer was offering a host the router then refuses to serve.
 """
 
@@ -260,7 +260,7 @@ class SetupManager:
 
     # Wizard runner id -> LocalModelConfig.provider literal. One runner, so
     # every accepted choice lands on the same worker host: a llama.cpp server
-    # spoken to as a bare completion engine (docs/ROADMAP.md §0.1). `unsloth`
+    # spoken to as a bare completion engine (docs/history/ROADMAP.md §0.1). `unsloth`
     # is a GGUF *builder*, so its output is served the same way.
     _PROVIDER_MAP = {"llama.cpp": "completions", "unsloth": "completions"}
 

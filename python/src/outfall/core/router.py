@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -38,12 +38,14 @@ from outfall.contracts.decision_record import (
 from outfall.contracts.tool_calls import serialize_tool_calls
 from outfall.core.brief import attach_material, brief_nudge, inspect_brief
 from outfall.core.config import ConfigManager
+from outfall.core.context_pack import build_worker_context
 from outfall.core.cost import CallRecord, CostTracker
 from outfall.core.decision import (
     canonical_envelope,
     extract_delegate_reason,
     has_ask_signal,
     has_delegate_signal,
+    is_refusal_or_instruction,
     parse_ask,
     strip_control_tokens,
 )
@@ -59,6 +61,8 @@ from outfall.core.knowledge import KnowledgeStore
 from outfall.core.policy import budget_for, estimate_tokens, pricing_for
 from outfall.core.quota import QuotaTracker
 from outfall.core.request_log import RequestLog, RequestLogEntry
+from outfall.core.task_shape import looks_complex
+from outfall.core.tool_plan import decide_tool_turn
 from outfall.privacy.audit import AuditWriteError
 from outfall.privacy.crossing import (
     CrossingLedger,
@@ -73,8 +77,14 @@ from outfall.protocol import create_event
 from outfall.providers.local.base import GenerateOptions, ILocalProvider, LoadOptions, ModelStats
 from outfall.providers.local.completion_host import CompletionHostProvider
 from outfall.providers.local.remote_worker import RemoteWorkerProvider
+from outfall.providers.model_profiles import score_model
 from outfall.providers.registry import RemoteProviderRegistry
-from outfall.providers.remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
+from outfall.providers.remote.base import (
+    IRemoteProvider,
+    ProviderCallOptions,
+    ProviderCallResult,
+    _run_token_cb,
+)
 from outfall.providers.remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
 
 # A worker turn is a direct answer, an escalation line, or nothing. It is not a
@@ -127,6 +137,29 @@ SOLO_FALLBACK = (
     "configured to take it. Add a provider under PROVIDERS in the dashboard to enable "
     "delegation."
 )
+#: A tool turn whose worker asked for a plan but no plan arrived. The worker gets
+#: one corrective turn; it must make the call itself rather than repeat DELEGATE.
+TOOL_PLAN_FALLBACK = (
+    "A specialist plan was not available for this step. Make the next tool call yourself, "
+    "or answer directly from what you already have. Do not reply DELEGATE again."
+)
+# Bounded, one-shot nudges: they ask the worker to choose DELEGATE, never force a
+# remote call. Each costs about 30 tokens and only on the turn that needs it.
+REFUSAL_NUDGE = (
+    "Your answer says you cannot do this. If that is still true, reply with exactly one\n"
+    "line and nothing else: DELEGATE <the complete task, written for a model that cannot\n"
+    "see this machine>. Otherwise answer it properly now."
+)
+BUILD_NUDGE = (
+    "This is a build task. If you cannot deliver the complete result in one short answer,\n"
+    "reply with exactly one line and nothing else: DELEGATE <the complete task, written\n"
+    "for a model that cannot see this machine>. Otherwise produce it now."
+)
+TOOL_FAILURE_NUDGE = (
+    "The last tool result failed. Do not repeat the same call unchanged. If the offered\n"
+    "tools cannot fix it, reply with exactly one line and nothing else: DELEGATE <the next\n"
+    "step, written for a model that cannot see this machine>."
+)
 
 # A private task never calls the sanitizer or a provider. The worker is told so
 # before its first turn; if it still tries to delegate it gets one corrective
@@ -140,6 +173,15 @@ PRIVATE_FALLBACK = (
     "This task is marked private, so nothing left this machine. The local worker could\n"
     "not complete it by itself. Marking a task private is a promise, not a preference:\n"
     "it is not relaxed because the worker was unsure or a specialist was available."
+)
+# The opt-in readback after a delegated answer (`delegation.handback`). The
+# heading is what makes the two voices distinguishable in a plain-text client.
+HANDBACK_HEADING = "\n\n---\n\n**Worker's read**"
+HANDBACK_PROMPT = (
+    "A specialist model answered the task. You are the local worker reading that answer\n"
+    "back to the person who asked. In at most four sentences, say what the answer means\n"
+    "for this task and anything they must do next. Do not repeat the answer, do not add\n"
+    "facts that are not in it, and do not name the specialist."
 )
 NO_HANDOVER = (
     "Nothing was sent to a specialist: no handover was written, so there was nothing\n"
@@ -385,6 +427,11 @@ class ChatResult:
     # A relay turn can never be both helped and crossed: help keeps the work in.
     helped: bool = False
     crossing: dict[str, Any] | None = None
+    # True when a harness tool turn borrowed a plan from a specialist behind
+    # the scenes: the worker-authored brief crossed, the remote returned a plan,
+    # and the local worker then produced the tool call. The harness sees one
+    # normal turn; this flag keeps the crossing visible in `outfall`.
+    plan_delegated: bool = False
 
 
 # A wire message. Prose turns are `{"role", "content"}`; an agentic turn adds
@@ -402,10 +449,15 @@ class ChatMessagesOptions:
     target: TargetHint | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    stop: list[str] | None = None
+    seed: int | None = None
     # Tool definitions from the calling harness. Their presence turns the
     # request into a local tool-relay turn — see `_is_agentic`.
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
+    parallel_tool_calls: bool | None = None
     # The whole task is private: no part of it may cross. Agentic turns already
     # run locally; this also covers the prose turn and the teacher path.
     private: bool = False
@@ -455,6 +507,9 @@ class WorkerState:
     # Set once a worker on a private task has been told that nothing may leave
     # and given a turn to answer locally. Bounded to once, like `solo`.
     private_nudged: bool = False
+    # Set once the worker has been nudged to delegate (a refusal, or a build
+    # task answered too briefly). The nudge asks; it never delegates by itself.
+    delegation_nudged: bool = False
     # Set once a worker whose brief pointed at material it did not carry has
     # been told which phrase cannot travel and given a turn to rewrite it
     # (`core/brief.py`). Bounded to once, like `asked` and `solo`: a worker that
@@ -464,6 +519,13 @@ class WorkerState:
     # `user` messages because that is where the worker reads, which means they
     # look exactly like material the caller brought — see `brief.payload_of`.
     injected: list[str] = field(default_factory=list)
+    # Sampling controls the harness asked for. They travel with the state so
+    # the corrective turns in `_run_worker` and the remote prose path apply the
+    # same request, instead of silently dropping them at the branch.
+    top_p: float | None = None
+    top_k: int | None = None
+    stop: list[str] | None = None
+    seed: int | None = None
 
 
 @dataclass
@@ -491,6 +553,9 @@ class DelegationRun:
     task_id: str
     private: bool
     vault: PlaceholderVault
+    top_p: float | None = None
+    top_k: int | None = None
+    seed: int | None = None
     sanitized_by_provider: dict[str, list[ChatMessage]] = field(default_factory=dict)
     prev: ChainEntry | None = None
     result: DelegationResult | None = None
@@ -772,13 +837,21 @@ class Outfall:
                         models=[ls.model_path],
                     )
                 )
-                worker = RemoteWorkerProvider(remote, ls.model_path, reasoning_effort=ls.reasoning_effort)
-                await worker.load(ls.model_path)
+                worker = RemoteWorkerProvider(
+                    remote,
+                    ls.model_path,
+                    reasoning_effort=ls.reasoning_effort,
+                    context_max=ls.n_ctx,
+                )
+                # Carry the operator's window into the provider: the status card,
+                # `/v1/capabilities` and the turn-size check all read it, and a
+                # hosted worker is the one host that cannot report its own.
+                await worker.load(ls.model_path, LoadOptions(n_ctx=ls.n_ctx))
                 return worker
             # No silent default. This used to fall through to Ollama, which
             # meant an unrecognised provider quietly became a templating host —
             # the one thing the worker contract cannot survive. One runner:
-            # llama.cpp behind "completions" (docs/ROADMAP.md §0.1).
+            # llama.cpp behind "completions" (docs/history/ROADMAP.md §0.1).
             raise RuntimeError(
                 f"unknown local.provider {ls.provider!r} — the worker host is "
                 '"completions" (a llama.cpp server), or "openai" for a hosted '
@@ -910,6 +983,25 @@ class Outfall:
             opts.task_id = str(uuid.uuid4())
         started = time.monotonic()
         calls_before = self.cost_tracker.count()
+        turn = "tool" if self._is_agentic(messages, opts) else "prose"
+        # Announce the turn before any work happens. The dashboard's request
+        # diagram is driven by this pair, not by a timer: it starts on real
+        # traffic and the matching end event names the path that turn took. The
+        # `taskId` is the router's own, so a late end can never be attributed to
+        # another request.
+        self._emit_event(
+            create_event(
+                "request",
+                {
+                    "phase": "start",
+                    "taskId": opts.task_id,
+                    "turn": turn,
+                    "private": self._private_default(opts.private),
+                    "messages": len(messages),
+                    "tools": len(opts.tools or []),
+                },
+            )
+        )
         try:
             result = await self._chat_messages(messages, opts)
         except asyncio.CancelledError:
@@ -917,18 +1009,126 @@ class Outfall:
             # happened, and leaving it out of the log makes hard turns look like
             # they never ran — which is how a timeout vanished from the first
             # 10-task run.
-            self._note_cancelled(messages, opts, int((time.monotonic() - started) * 1000))
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            self._note_cancelled(messages, opts, elapsed_ms)
+            self._emit_request_end(opts.task_id, "cancelled", None, started, turn=turn)
+            # A worker call may already have run before the client left; the
+            # turn row must carry what it spent, not zero.
+            self._note_turn("cancelled", None, self.cost_tracker.since(calls_before), elapsed_ms)
+            raise
+        except Exception:
+            self._emit_request_end(opts.task_id, "error", None, started, turn=turn)
+            self._note_turn(
+                "error",
+                None,
+                self.cost_tracker.since(calls_before),
+                int((time.monotonic() - started) * 1000),
+            )
             raise
         calls = self.cost_tracker.since(calls_before)
+        path = self._request_path(result, turn)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        self._emit_request_end(opts.task_id, path, result, started, turn=turn, calls=calls)
+        self._note_turn(path, result, calls, elapsed_ms)
         self._note_decision(
             messages,
             opts,
             result,
-            int((time.monotonic() - started) * 1000),
+            elapsed_ms,
             tokens_in=sum(c.tokens_in for c in calls),
             tokens_out=sum(c.tokens_out for c in calls),
         )
         return result
+
+    def _note_turn(
+        self,
+        path: str,
+        result: ChatResult | None,
+        calls: Sequence[Any],
+        elapsed_ms: int,
+    ) -> None:
+        """One row per finished turn, so Usage can count requests, not just calls.
+
+        Best-effort like the decision record: the usage log is observability,
+        never a reason for a turn to fail.
+        """
+        try:
+            crossing = (result.crossing or {}) if result is not None else {}
+            provider = str(crossing.get("provider") or "") or None
+            model = str(crossing.get("model") or "") or (self.local.model_id if self.local else None)
+            self._note_request(
+                RequestLogEntry(
+                    ts=_utc_now(),
+                    kind="request",
+                    provider=provider,
+                    model=model,
+                    tokens_in=sum(int(getattr(c, "tokens_in", 0)) for c in calls),
+                    tokens_out=sum(int(getattr(c, "tokens_out", 0)) for c in calls),
+                    cost=sum(float(getattr(c, "cost", 0.0)) for c in calls),
+                    latency_ms=elapsed_ms,
+                    ok=path not in ("error", "cancelled"),
+                    outcome=path,
+                )
+            )
+        except Exception as err:  # noqa: BLE001 — observability must not break a turn
+            print(f"[outfall] turn log failed: {err}", file=sys.stderr)
+
+    @staticmethod
+    def _request_path(result: ChatResult, turn: str) -> str:
+        """The route this turn actually took, named for the diagrams.
+
+        `crossed` is the only proof that a provider was called, so it wins over
+        everything else; `status` means the turn never produced an answer.
+        """
+        if result.status is not None and result.status >= 400:
+            return "error"
+        # A turn that died before it could answer never sets a status — e.g. no
+        # worker and no remote. Its own event stream is the evidence.
+        if result.events and result.events[-1].type == "error":
+            return "error"
+        # A hidden plan still produced a local tool call; the turn is a tool
+        # turn, not a delegated answer. The crossing is in `outfall`/the ledger.
+        if turn == "tool" and result.tool_calls and result.plan_delegated:
+            return "tool"
+        if result.crossed:
+            return "delegated"
+        if result.private:
+            return "private"
+        if result.helped:
+            return "helped"
+        if turn == "tool":
+            return "tool"
+        return "worker"
+
+    def _emit_request_end(
+        self,
+        task_id: str,
+        path: str,
+        result: ChatResult | None,
+        started: float,
+        *,
+        turn: str,
+        calls: Sequence[Any] = (),
+    ) -> None:
+        """Close the `request` pair. Best-effort, like every other event."""
+        data: dict[str, Any] = {
+            "phase": "end",
+            "taskId": task_id,
+            "turn": turn,
+            "path": path,
+            "elapsedMs": int((time.monotonic() - started) * 1000),
+        }
+        if result is not None:
+            data["status"] = result.status
+            crossing = result.crossing or {}
+            for key in ("provider", "model"):
+                value = crossing.get(key)
+                if value:
+                    data[key] = value
+            data["tokensIn"] = sum(int(getattr(c, "tokens_in", 0)) for c in calls)
+            data["tokensOut"] = sum(int(getattr(c, "tokens_out", 0)) for c in calls)
+            data["answerChars"] = len(result.text or "")
+        self._emit_event(create_event("request", data))
 
     @staticmethod
     def _declared_move(result: ChatResult, tool_turn: bool) -> DeclaredAssessment | None:
@@ -1096,6 +1296,10 @@ class Outfall:
             task=task,
             task_id=task_id,
             private=private,
+            top_p=opts.top_p,
+            top_k=opts.top_k,
+            stop=opts.stop,
+            seed=opts.seed,
         )
 
         if opts.target and opts.target.get("mode") == "ask":
@@ -1161,6 +1365,24 @@ class Outfall:
     # Worker turn
     # ------------------------------------------------------------------
 
+    def _worker_context_max(self) -> int:
+        """The window the worker can actually hold, in tokens.
+
+        The runtime reports its own ceiling. Ollama, for example, reports 8192
+        for a model that can hold more. When the operator explicitly raises
+        `local.nCtx` above 4096, trust that over the runtime's conservative
+        report. Otherwise the runtime's value is authoritative — refusing a
+        turn it cannot hold is safer than silently truncating the prompt.
+        """
+        if self.local is None:
+            return max(1, self.config.local.n_ctx)
+        stats = self.local.stats()
+        runtime_max = stats.context_max if stats.context_max > 0 else 0
+        config_max = self.config.local.n_ctx
+        if config_max > 4096:
+            return max(runtime_max, config_max)
+        return runtime_max if runtime_max > 0 else config_max
+
     async def _run_worker(
         self,
         state: WorkerState,
@@ -1196,10 +1418,41 @@ class Outfall:
 
         state.iteration = 1
 
+        # The same no-silent-truncation rule as the relay path. A prose turn
+        # has no tool schema to compact, but a long conversation can still
+        # overflow the worker: refusing with the numbers is honest, while a
+        # runtime that drops the middle answers from a context with a hole in
+        # it. A delegated prose turn still needs the worker to read enough to
+        # write its brief, so there is no "send it anyway" path.
+        context_max = self._worker_context_max()
+        needed = _estimate_prompt_tokens(state.messages, None)
+        if needed + MIN_OUTPUT_TOKENS > context_max:
+            msg = (
+                f"Worker context is {context_max} tokens; this turn needs about "
+                f"{needed} of prompt and leaves no room to answer. Nothing was sent — "
+                "the runtime would truncate the prompt and the model would answer from "
+                "a damaged context. Shorten the conversation or raise local.nCtx."
+            )
+            track(
+                create_event(
+                    "error", {"error": msg, "contextTokens": context_max, "neededTokens": needed}
+                )
+            )
+            return ChatResult(
+                text=msg, events=events, cost_tracker=self.cost_tracker, status=400
+            )
+        max_tokens = min(MAX_WORKER_TOKENS, max(1, context_max - needed))
         try:
             gen = await self.local.generate(
                 state.messages,
-                GenerateOptions(max_tokens=MAX_WORKER_TOKENS, temperature=0.1),
+                GenerateOptions(
+                    max_tokens=max_tokens,
+                    temperature=0.1,
+                    top_p=state.top_p,
+                    top_k=state.top_k,
+                    stop=state.stop,
+                    seed=state.seed,
+                ),
             )
         except Exception as err:
             detail = str(err) or type(err).__name__
@@ -1404,6 +1657,28 @@ class Outfall:
         if not clean:
             return None
 
+        # One bounded nudge to delegate: a refusal, or a build task answered in
+        # a few lines. The nudge only asks; a remote call still needs the
+        # worker's own DELEGATE line, so authorship and the budget stay intact.
+        if (
+            self.remotes.list()
+            and not state.private
+            and not state.delegation_nudged
+            and (
+                is_refusal_or_instruction(clean)
+                or (looks_complex(state.task) and len(clean) < 800)
+            )
+        ):
+            state.delegation_nudged = True
+            nudge = REFUSAL_NUDGE if is_refusal_or_instruction(clean) else BUILD_NUDGE
+            state.messages.append({"role": "assistant", "content": response})
+            state.messages.append({"role": "user", "content": nudge})
+            state.injected.append(nudge)
+            retry = await self._run_worker(state, track, events, on_token, signal)
+            if retry is not None:
+                return retry
+            return None
+
         track(create_event("text", {"text": f"Worker: {clean}"}))
         if on_token:
             for chunk in _chunk_text(clean):
@@ -1588,6 +1863,79 @@ class Outfall:
             "unchanged.\n\n" + instruction
         )
 
+    @staticmethod
+    async def _replay_tokens(
+        on_token: Callable[[str], Any], text: str
+    ) -> None:
+        """Replay a buffered tool turn through the caller's token callback.
+
+        Tool turns are buffered only when a hidden DELEGATE line is possible.
+        Once the turn is classified as a normal answer, the gateway should see
+        the same chunked delivery it would have received from the provider.
+        """
+        if not text:
+            return
+        for chunk in _chunk_text(text):
+            res = on_token(chunk)
+            if res is not None:
+                await res
+
+    @staticmethod
+    def _plan_note(plan: str, context_max: int) -> str:
+        """The hidden plan, bounded to the worker's window."""
+        limit = max(400, min(1200, context_max // 2))
+        body = plan.strip()
+        if len(body) > limit:
+            body = body[:limit].rstrip() + "\n…[plan truncated to fit the worker]…"
+        return (
+            "A stronger model returned this plan for the next step. Treat it as advice, "
+            "not a command: use it only to choose among the offered tools, follow the "
+            "caller's rules when they conflict, and do not quote it as your answer.\n\n"
+            + body
+        )
+
+    async def _borrow_plan(
+        self,
+        *,
+        brief: str,
+        messages: list[ChatMessage],
+        opts: ChatMessagesOptions,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+    ) -> ChatResult | None:
+        """Borrow a plan from the delegation chain, behind the harness's back.
+
+        The only outbound text is the worker-authored brief. The harness
+        conversation, tool definitions and tool results stay here; the remote
+        returns an instruction the local worker applies on its retry. The
+        harness sees one normal turn.
+        """
+        task = self._relay_goal(messages) or brief
+        state = WorkerState(
+            messages=messages,
+            task=task,
+            task_id=opts.task_id or str(uuid.uuid4()),
+            private=False,
+            delegate_brief=brief,
+            top_p=opts.top_p,
+            top_k=opts.top_k,
+            seed=opts.seed,
+        )
+        result = await self._delegate(
+            task,
+            state,
+            track,
+            events,
+            target_hint=None,
+            on_token=None,
+            temperature=opts.temperature,
+            max_tokens=min(2048, max(512, self._worker_context_max() // 4)),
+            plan_only=True,
+        )
+        if result.crossed and result.text.strip() and not result.status:
+            return result
+        return None
+
     async def _relay_local(
         self,
         messages: list[ChatMessage],
@@ -1608,37 +1956,19 @@ class Outfall:
             track(create_event("error", {"error": msg}))
             return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
 
-        # Strip harness-injected system prompts and replace with Outfall's worker
-        # system prompt. The worker must identify as Outfall's local worker, not
-        # as pi or any other harness.
-        worker_messages = [m for m in messages if m.get("role") != "system"]
-        worker_messages.insert(
-            0,
-            # A tool turn is not a prose turn: the worker is being asked to act
-            # through the harness's tools. The prose worker prompt says "answer
-            # directly", which biases a small model into describing the call
-            # instead of making it.
-            {"role": "system", "content": self._relay_prompt() if opts.tools else self._worker_prompt(None)},
-        )
-
+        # The harness's system prompt is not thrown away: it is folded into a
+        # bounded "caller instructions" excerpt in the working-context pack.
+        # The worker keeps Outfall's identity, but it also knows the task,
+        # where it is in the loop, and what the caller asked it to do.
+        #
         # Refuse to be truncated. A runtime that cannot hold the prompt drops
         # part of it silently, and the model then answers from a damaged context
         # — tools half-rendered, history with a hole in it. That is the
         # `num_ctx` failure class, so it is an error with the numbers in it
-        # rather than something the harness discovers as a weird answer.
-        stats = self.local.stats()
-        # The runtime reports its own context ceiling. Ollama, for example,
-        # reports 8192 for Qwen3-4B even though the model supports far more.
-        # When the operator explicitly raises local.nCtx above the default
-        # (4096), trust that over the runtime's conservative report. Otherwise
-        # the runtime's value is authoritative — refusing a turn it cannot hold
-        # is safer than silently truncating the prompt.
-        runtime_max = stats.context_max if stats.context_max > 0 else 0
-        config_max = self.config.local.n_ctx
-        if config_max > 4096:
-            context_max = max(runtime_max, config_max)
-        else:
-            context_max = runtime_max if runtime_max > 0 else config_max
+        # rather than something the harness discovers as a weird answer. What
+        # changed is that history and schemas are compacted first, so a large
+        # harness loop fits instead of being refused before anything runs.
+        context_max = self._worker_context_max()
         # Mode 1 on a relay turn. The harness owns the loop, so the worker cannot
         # emit ASK here — but a failed tool result is the same wall, observed
         # rather than declared. Borrow instruction, keep the work: the guide is
@@ -1647,85 +1977,197 @@ class Outfall:
         helped = False
         guide = await self._relay_guide(messages, opts, track)
         if guide:
-            worker_messages.append({"role": "system", "content": guide})
             helped = True
 
-        needed = _estimate_prompt_tokens(worker_messages, opts.tools)
-        if needed + MIN_OUTPUT_TOKENS > context_max:
-            tool_note = f" + {len(opts.tools)} tool definition(s)" if opts.tools else ""
-            msg = (
-                f"Worker context is {context_max} tokens; this turn needs about "
-                f"{needed}{tool_note} of prompt and leaves no room to answer. "
-                "Nothing was sent — the runtime would truncate the prompt and the "
-                "model would answer from a damaged context. Narrow the tool set or "
-                "raise local.nCtx; a tool turn always runs on the local worker."
+        can_delegate = bool(self.remotes.list()) and not self._private_default(opts.private)
+        plan_note: str | None = None
+        plan_used = False
+        plan_result: ChatResult | None = None
+
+        for _attempt in range(2):
+            failure_nudge = (
+                TOOL_FAILURE_NUDGE
+                if can_delegate and not plan_used and tool_results_look_failed(messages)
+                else None
             )
-            track(
-                create_event(
-                    "error", {"error": msg, "contextTokens": context_max, "neededTokens": needed}
+            extra_system = "\n\n".join(
+                part for part in (guide, failure_nudge, plan_note) if part and part.strip()
+            )
+            plan = build_worker_context(
+                messages,
+                opts.tools,
+                base_prompt=self._relay_prompt(
+                    parallel_tool_calls=opts.parallel_tool_calls,
+                    tools_offered=bool(opts.tools),
+                    can_delegate=can_delegate,
+                ),
+                context_max=context_max,
+                output_reserve=MIN_OUTPUT_TOKENS,
+                tool_choice=opts.tool_choice,
+                parallel_tool_calls=opts.parallel_tool_calls,
+                extra_system=extra_system or None,
+            )
+            if plan.changed:
+                track(create_event("context_compacted", plan.summary()))
+            if not plan.fits:
+                tool_note = f" + {len(plan.tools)} tool definition(s)" if plan.tools else ""
+                pruned = ""
+                if plan.pruned_tools:
+                    pruned = (
+                        f" The tool surface was already narrowed to "
+                        f"{len(plan.tools)} of {len(opts.tools or [])} definitions; "
+                        "narrow it further at the harness."
+                    )
+                msg = (
+                    f"Worker context is {context_max} tokens; this turn needs about "
+                    f"{plan.estimated_tokens}{tool_note} of prompt and leaves no room to answer. "
+                    "Nothing was sent — the runtime would truncate the prompt and the "
+                    f"model would answer from a damaged context.{pruned} Narrow the live "
+                    "request or the tool set, or raise local.nCtx; a tool turn always runs "
+                    "on the local worker."
+                )
+                track(
+                    create_event(
+                        "error",
+                        {
+                            "error": msg,
+                            "contextTokens": context_max,
+                            "neededTokens": plan.estimated_tokens,
+                        },
+                    )
+                )
+                return ChatResult(
+                    text=msg, events=events, cost_tracker=self.cost_tracker, status=400
+                )
+            # An output request larger than the room left is capped rather than
+            # passed on: a runtime asked for more output than its window holds
+            # degrades in ways the caller cannot see. The cap is reported back
+            # through `finish_reason: length` when it is actually reached.
+            max_tokens = min(
+                opts.max_tokens or MAX_WORKER_TOKENS,
+                max(1, context_max - plan.estimated_tokens),
+            )
+            try:
+                gen = await self.local.generate(
+                    plan.messages,
+                    GenerateOptions(
+                        max_tokens=max_tokens,
+                        temperature=opts.temperature if opts.temperature is not None else 0.1,
+                        top_p=opts.top_p,
+                        top_k=opts.top_k,
+                        stop=opts.stop,
+                        seed=opts.seed,
+                        tools=plan.tools or None,
+                        tool_choice=opts.tool_choice,
+                        parallel_tool_calls=opts.parallel_tool_calls,
+                        # A turn that may first emit a hidden DELEGATE brief is
+                        # buffered: a token stream would put that line in front
+                        # of the harness before the retry could replace it.
+                        on_token=opts.on_token if not can_delegate else None,
+                    ),
+                )
+            except Exception as err:
+                detail = str(err) or type(err).__name__
+                msg = f"Worker error: {detail}"
+                track(create_event("error", {"error": msg}))
+                return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
+            self.cost_tracker.record(
+                CallRecord(
+                    timestamp=_utc_now(),
+                    tier="worker",
+                    model=self.local.model_id,
+                    tokens_in=gen.tokens_in,
+                    tokens_out=gen.tokens_out,
+                    cost=0,
+                    latency_ms=gen.latency_ms,
                 )
             )
+            self._note_request(
+                RequestLogEntry(
+                    ts=_utc_now(),
+                    kind="worker",
+                    model=self.local.model_id,
+                    tokens_in=gen.tokens_in,
+                    tokens_out=gen.tokens_out,
+                    cost=0,
+                    latency_ms=gen.latency_ms,
+                    ok=True,
+                )
+            )
+            track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
+            text = gen.text
+            if text:
+                # Never surface control syntax as worker prose. The DELEGATE
+                # line is a private request for a plan, not an answer.
+                shown = strip_control_tokens(text) if has_delegate_signal(text) else text
+                if shown:
+                    track(create_event("text", {"text": f"Worker: {shown}"}))
+            decision = decide_tool_turn(
+                text,
+                has_tool_calls=bool(gen.tool_calls),
+                can_delegate=can_delegate,
+                plan_used=plan_used,
+                private=self._private_default(opts.private),
+                has_remote=bool(self.remotes.list()),
+            )
+            if decision.action == "borrow":
+                borrowed = await self._borrow_plan(
+                    brief=decision.brief,
+                    messages=messages,
+                    opts=opts,
+                    track=track,
+                    events=events,
+                )
+                if borrowed is not None and borrowed.text.strip():
+                    plan_result = borrowed
+                    plan_note = self._plan_note(borrowed.text, context_max)
+                    plan_used = True
+                    helped = True
+                    continue
+                # The borrow was refused or failed. Give the worker one turn
+                # to act itself rather than returning a bare control line.
+                if self._private_default(opts.private):
+                    plan_note = PRIVATE_NUDGE
+                elif not self.remotes.list():
+                    plan_note = SOLO_NUDGE
+                else:
+                    plan_note = TOOL_PLAN_FALLBACK
+                plan_used = True
+                continue
+            if decision.action == "nudge":
+                plan_note = (
+                    PRIVATE_NUDGE
+                    if decision.nudge == "private"
+                    else SOLO_NUDGE
+                    if decision.nudge == "solo"
+                    else TOOL_PLAN_FALLBACK
+                )
+                plan_used = True
+                continue
+            text = decision.text
+            if not text.strip() and not gen.tool_calls:
+                text = "The worker could not make a tool call for this step."
+            if can_delegate and opts.on_token and text:
+                # The provider was asked not to stream because the first
+                # non-space token might have opened a hidden DELEGATE line.
+                # The turn is now classified: replay the final answer through
+                # the same callback, so the gateway still receives chunks.
+                await self._replay_tokens(opts.on_token, text)
             return ChatResult(
-                text=msg, events=events, cost_tracker=self.cost_tracker, status=400
+                text=text,
+                tool_calls=gen.tool_calls or None,
+                events=events,
+                cost_tracker=self.cost_tracker,
+                finish_reason=gen.finish_reason,
+                helped=helped,
+                crossed=bool(plan_result and plan_result.crossed),
+                crossing=plan_result.crossing if plan_result is not None else None,
+                plan_delegated=bool(plan_result and plan_result.crossed),
             )
-        # An output request larger than the room left is capped rather than
-        # passed on: a runtime asked for more output than its window holds
-        # degrades in ways the caller cannot see. The cap is reported back
-        # through `finish_reason: length` when it is actually reached.
-        max_tokens = min(opts.max_tokens or MAX_WORKER_TOKENS, max(1, context_max - needed))
-        try:
-            gen = await self.local.generate(
-                worker_messages,
-                GenerateOptions(
-                    max_tokens=max_tokens,
-                    temperature=opts.temperature if opts.temperature is not None else 0.1,
-                    tools=opts.tools or None,
-                    # Tokens flow as they are generated when the caller is
-                    # streaming; a provider that cannot stream simply ignores it
-                    # and the gateway emits the whole answer at the end.
-                    on_token=opts.on_token,
-                ),
-            )
-        except Exception as err:
-            detail = str(err) or type(err).__name__
-            msg = f"Worker error: {detail}"
-            track(create_event("error", {"error": msg}))
-            return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
-        self.cost_tracker.record(
-            CallRecord(
-                timestamp=_utc_now(),
-                tier="worker",
-                model=self.local.model_id,
-                tokens_in=gen.tokens_in,
-                tokens_out=gen.tokens_out,
-                cost=0,
-                latency_ms=gen.latency_ms,
-            )
-        )
-        self._note_request(
-            RequestLogEntry(
-                ts=_utc_now(),
-                kind="worker",
-                model=self.local.model_id,
-                tokens_in=gen.tokens_in,
-                tokens_out=gen.tokens_out,
-                cost=0,
-                latency_ms=gen.latency_ms,
-                ok=True,
-            )
-        )
-        track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
-        if gen.text:
-            # The provider streamed to `on_token` when it could; whatever it did
-            # not emit is written by the caller from `result.text`.
-            track(create_event("text", {"text": f"Worker: {gen.text}"}))
         return ChatResult(
-            text=gen.text,
-            tool_calls=gen.tool_calls or None,
+            text="The worker did not produce a response.",
             events=events,
             cost_tracker=self.cost_tracker,
-            finish_reason=gen.finish_reason,
-            helped=helped,
         )
 
     # ------------------------------------------------------------------
@@ -2087,6 +2529,9 @@ class Outfall:
                 timeout_sec=self.config.delegation.defaults.timeout_sec,
                 max_tokens=cap,
                 temperature=temperature,
+                top_p=run.top_p,
+                top_k=run.top_k,
+                seed=run.seed,
                 on_token=tap.push if tap is not None else None,
             )
             elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -2194,6 +2639,7 @@ class Outfall:
         on_token: Callable[[str], None] | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        plan_only: bool = False,
     ) -> ChatResult:
         """Send the worker's handover — never the conversation.
 
@@ -2281,6 +2727,9 @@ class Outfall:
             task_id=task_id,
             private=private,
             vault=PlaceholderVault(),
+            top_p=state.top_p,
+            top_k=state.top_k,
+            seed=state.seed,
         )
         terminal = await self._attempt_chain(
             run, chain, track, events, on_token, temperature, max_tokens
@@ -2354,6 +2803,14 @@ class Outfall:
         # the client sees the answer. The `delegation_result` event above keeps
         # the boundary view on purpose — what actually crossed.
         text = run.vault.rehydrate(run.result.details or run.result.summary)
+        # Opt in (`delegation.handback`): one short worker turn over what the
+        # specialist said, appended as a separate section. The remote answer is
+        # never altered — the worker only reads it back, so the chat keeps one
+        # voice without the specialist's text being rewritten.
+        if self.config.delegation.handback and not plan_only:
+            readback = await self._worker_handback(task, text, on_token, track)
+            if readback:
+                text += readback
         display = text[:300] + "..." if len(text) > 300 else text
         track(create_event("text", {"text": f"Remote: {display}"}))
         crossing = run.won_record.to_dict(include_payload=False) if run.won_record else None
@@ -2367,6 +2824,49 @@ class Outfall:
             crossing=crossing,
         )
 
+    async def _worker_handback(
+        self,
+        task: str,
+        answer: str,
+        on_token: Callable[[str], None] | None,
+        track: Callable[[RouterEvent], None],
+    ) -> str:
+        """One short worker turn over the specialist's answer.
+
+        The worker is the product's voice: after a delegation the person who
+        asked should read what came back in the worker's own terms. This never
+        rewrites the remote text and never decides anything — it is appended
+        under its own heading, and a failure here loses only the summary.
+        """
+        if not self.local:
+            return ""
+        messages = [
+            {"role": "system", "content": HANDBACK_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"Task:\n{task[:2000]}\n\n"
+                    f"The specialist answered:\n{answer[:6000]}\n\n"
+                    "What did we get, in at most four sentences?"
+                ),
+            },
+        ]
+        try:
+            # Not streamed token by token: the heading must not be left hanging
+            # if this turn fails. It lands as one chunk after it completes.
+            gen = await self.local.generate(messages, GenerateOptions(max_tokens=260, temperature=0.2))
+        except Exception as err:  # noqa: BLE001 — the remote answer already landed
+            print(f"[outfall] worker handback failed: {err}", file=sys.stderr)
+            return ""
+        read = (gen.text or "").strip()
+        if not read:
+            return ""
+        block = f"{HANDBACK_HEADING}\n\n{read}"
+        if on_token:
+            await _run_token_cb(on_token, block)
+        track(create_event("text", {"text": f"Worker read: {read[:200]}"}))
+        return block
+
     async def _call_remote(
         self,
         provider_name: str,
@@ -2377,6 +2877,9 @@ class Outfall:
         timeout_sec: int,
         max_tokens: int,
         temperature: float | None = None,
+        top_p: float | None = None,
+        top_k: int | None = None,
+        seed: int | None = None,
         on_token: Callable[[str], None] | None = None,
     ) -> DelegationResult:
         """Call one provider with exactly `messages`.
@@ -2395,6 +2898,9 @@ class Outfall:
                     ProviderCallOptions(
                         max_tokens=max_tokens,
                         temperature=temperature,
+                        top_p=top_p,
+                        top_k=top_k,
+                        seed=seed,
                         stream=on_token is not None,
                         on_token=on_token,
                     ),
@@ -3031,7 +3537,13 @@ class Outfall:
             )
         return ""
 
-    def _relay_prompt(self) -> str:
+    def _relay_prompt(
+        self,
+        *,
+        parallel_tool_calls: bool | None = None,
+        tools_offered: bool = True,
+        can_delegate: bool = False,
+    ) -> str:
         """The system prompt for a harness-owned tool turn.
 
         It still identifies the worker, but unlike the prose prompt it tells the
@@ -3039,18 +3551,49 @@ class Outfall:
         calls a tool and the harness runs it; the result comes back as a tool
         message. A model told only to "answer directly" describes a call in
         prose, which the parser correctly refuses as not-a-call.
+
+        A continuation turn can carry tool *history* without re-offering the
+        definitions. That is still a harness turn, but the prose prompt's
+        DELEGATE paragraph would be a move the relay never honours, so it gets
+        a direct-answer prompt instead.
         """
         model_id = self.local.model_id if self.local else "the local model"
-        return (
+        if not tools_offered:
+            return (
+                f"You are the local worker inside Outfall, running as {model_id} on the user's own\n"
+                "machine. This is a harness-owned turn and no tools are offered right now.\n"
+                "Answer directly from the conversation and what the previous tool results show.\n"
+                "Do not emit DELEGATE, do not invent a tool call, and do not claim you ran or\n"
+                "changed anything you did not."
+            )
+        move = (
+            "call exactly one of the offered tools"
+            if parallel_tool_calls is False
+            else "call the offered tool that does the step (if the step genuinely needs "
+            "several, call those)"
+        )
+        prompt = (
             f"You are the local worker inside Outfall, running as {model_id} on the user's own\n"
             "machine. A coding harness owns this loop and has offered you tools.\n"
             "\n"
-            "When the request asks you to read, run, create, edit, or inspect anything, call\n"
-            "exactly one of the offered tools with arguments that match its schema. The\n"
-            "harness executes the call and sends the result back to you. Do not describe a\n"
+            f"When the request asks you to read, run, create, edit, or inspect anything, {move}\n"
+            "with arguments that match its schema. The offered tools are the only ones you\n"
+            "may use. The harness executes the call and sends the result back to you. Do not describe a\n"
             "call in prose, do not invent a result, and do not claim you ran or changed\n"
             "anything you did not. When no tool is needed, answer directly and briefly."
         )
+        if can_delegate:
+            prompt += (
+                "\n\nIf you cannot make the next call with the offered tools — the needed tool is\n"
+                "absent, a tool result is an error you cannot fix, the request is to build a\n"
+                "whole feature, or the step is beyond you — reply with\n"
+                "exactly one line and nothing else:\n"
+                "DELEGATE <the next step, written for a model that cannot see this machine>\n"
+                "The router may borrow a plan from a stronger model and bring it back to you.\n"
+                "The line is never shown to the harness; it sees only the call or answer you\n"
+                "produce next."
+            )
+        return prompt
 
     def _worker_prompt(self, goal: str | None = None, *, private: bool = False) -> str:
         if self.worker_prompt_override is not None:
@@ -3136,9 +3679,9 @@ class Outfall:
         return (
             system_block
             + head
-            + "When the task genuinely needs a stronger model — deep analysis, research, long or\n"
-            "important output, or anything you cannot do well yourself — reply with exactly one\n"
-            "line and nothing else:\n"
+            + "Delegate when the request needs a whole component, page or app, more than about\n"
+            "20 lines of code, a long document, research, or a decision you are not sure of.\n"
+            "Reply with exactly one line and nothing else:\n"
             "\n"
             "DELEGATE <the task, written for someone who cannot see this machine>\n"
             "\n"
@@ -3152,7 +3695,7 @@ class Outfall:
             "authentication module that sends full card numbers to a payments API'. The second\n"
             "is fully actionable; the first only describes the user's setup.\n"
             "\n"
-            "Answering well yourself is always preferred over delegating.\n"
+            "Short answers you are confident in stay here.\n"
             "\n"
             "Anything you write here stays on this machine. Sensitive values (keys, emails,\n"
             "personal data) are removed before anything is sent.\n"
@@ -3260,6 +3803,12 @@ class Outfall:
         if fallback_list:
             for f in fallback_list:
                 push(f.provider, f.model)
+
+        if chain and not matched and not (target_hint and target_hint.get("mode") == "remote"):
+            # Fit ordering, router-side only: a profile is scored against the
+            # task text, so this costs no prompt tokens. Ties keep the
+            # configured order; an unknown model scores zero and stays put.
+            chain.sort(key=lambda entry: -score_model(entry.model, task))
         return chain
 
     # ------------------------------------------------------------------

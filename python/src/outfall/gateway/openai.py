@@ -56,14 +56,32 @@ SUPPORTED_PARAMS = frozenset(
         "stream",
         "max_tokens",
         "temperature",
+        "top_p",
+        "stop",
+        "seed",
         "max_completion_tokens",
         "tools",
         "tool_choice",
+        "parallel_tool_calls",
         "store",
         "stream_options",
+        "response_format",
         "outfall",
+        # Accepted for client compatibility; neither changes routing, and
+        # neither is persisted. Listed in `NOOP_PARAMS` so the capability
+        # document can say that out loud.
+        "user",
+        "service_tier",
     }
 )
+
+#: Fields accepted because rejecting them would break a harness for no safety
+#: gain, but with no effect here. The capability document reports them
+#: separately from the honoured fields so "accepted" cannot read as "applied".
+NOOP_PARAMS: dict[str, str] = {
+    "user": "no per-client accounting; the router keeps no identity",
+    "service_tier": "one local worker and one provider chain; no tier selection",
+}
 
 # Header spelling of the private marker. `x-outfall-private: true` is the
 # harness-facing switch; the body form is `{"outfall": {"private": true}}`.
@@ -101,17 +119,11 @@ def parse_private(body: dict[str, Any], request: Any) -> tuple[bool, str | None]
 # the error message is actionable instead of just "unsupported".
 IGNORED_FIELD_NOTES: dict[str, str] = {
     "function_call": "the legacy function_call spelling is not honoured; use tools/tool_choice",
-    "parallel_tool_calls": "not forwarded; the model decides how many calls it emits",
-    "stop": "the local worker has no stop-sequence support; generation ends at the turn boundary",
-    "seed": "generation is not seeded-deterministic",
-    "top_p": "the worker runs at a fixed low temperature for predictable routing",
     "n": "only one completion is ever produced",
     "presence_penalty": "not applied",
     "frequency_penalty": "not applied",
     "logprobs": "not available from the local worker",
     "top_logprobs": "not available from the local worker",
-    "response_format": "the worker answers in prose; it does not emit structured output",
-    "user": "no per-client accounting",
 }
 
 
@@ -160,6 +172,34 @@ def flatten_openai_messages(messages: list[Any]) -> list[dict[str, str]]:
     return out
 
 
+def validate_content_parts(messages: Any) -> str | None:
+    """Refuse content the local worker cannot read instead of dropping it.
+
+    Chat Completions permits image/audio/file parts. The worker is text-only, so
+    silently keeping only the text would let it answer a question about an image
+    it never saw. Anthropic and Responses already refuse these; this makes the
+    Chat surface honest too.
+    """
+    if not isinstance(messages, list):
+        return "messages must be an array"
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part_index, part in enumerate(content):
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("type")
+            if kind not in (None, "text", "input_text", "output_text"):
+                return (
+                    f"messages[{index}].content[{part_index}] type {kind!r} is not "
+                    "supported: the local worker reads text content only"
+                )
+    return None
+
+
 def validate_tools(tools: Any) -> str | None:
     """None when the tool array is usable, else the problem, named."""
     if not isinstance(tools, list):
@@ -173,6 +213,96 @@ def validate_tools(tools: Any) -> str | None:
         if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn.get("name"):
             return f"tools[{i}].function.name must be a non-empty string"
     return None
+
+
+def _offered_names(tools: Any) -> set[str]:
+    names: set[str] = set()
+    if isinstance(tools, list):
+        for item in tools:
+            if not isinstance(item, dict):
+                continue
+            fn = item.get("function")
+            fn = fn if isinstance(fn, dict) else item
+            name = fn.get("name")
+            if isinstance(name, str) and name:
+                names.add(name)
+    return names
+
+
+def validate_tool_choice(value: Any, tools: Any) -> str | None:
+    """A choice the router can actually enforce, or the reason it cannot.
+
+    `required` with no tools is a contradiction, not a request; a named tool
+    the caller did not offer is a typo that would otherwise become a silent
+    "answer in prose" turn. Both are refused with the field named.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value not in ("auto", "none", "required"):
+            return f'tool_choice must be "auto", "none" or "required", got {value!r}'
+        if value == "required" and not _offered_names(tools):
+            return 'tool_choice is "required" but no tools were offered'
+        return None
+    if not isinstance(value, dict):
+        return "tool_choice must be a string or object"
+    if value.get("type") != "function":
+        return 'tool_choice.type must be "function"'
+    fn = value.get("function")
+    if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"]:
+        return "tool_choice.function.name must be a non-empty string"
+    if fn["name"] not in _offered_names(tools):
+        return f"tool_choice names {fn['name']!r}, which is not in tools"
+    return None
+
+
+def validate_stop(value: Any) -> str | None:
+    """OpenAI's `stop`: one string or up to four of them."""
+    if value is None:
+        return None
+    values = [value] if isinstance(value, str) else value
+    if not isinstance(values, list):
+        return "stop must be a string or an array of strings"
+    if len(values) > 4:
+        return "stop accepts at most 4 sequences"
+    if any(not isinstance(item, str) or not item for item in values):
+        return "stop must contain non-empty strings"
+    return None
+
+
+def validate_top_p(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "top_p must be a number between 0 and 1"
+    if not 0 <= float(value) <= 1:
+        return "top_p must be a number between 0 and 1"
+    return None
+
+
+def validate_seed(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "seed must be an integer"
+    return None
+
+
+def validate_response_format(value: Any) -> str | None:
+    """`{"type": "text"}` is a no-op, not a promise the worker cannot keep.
+
+    A harness that sends the OpenAI default explicitly should not be refused.
+    `json_object` / `json_schema` ask for constrained structured output the
+    worker does not guarantee, so they stay a 400 with the field named.
+    """
+    if value is None:
+        return None
+    if isinstance(value, dict) and value.get("type") == "text":
+        return None
+    return (
+        'response_format only supports {"type": "text"}; the worker answers in prose '
+        "and does not guarantee a structured schema"
+    )
 
 
 def validate_stream_options(value: Any) -> str | None:
@@ -275,6 +405,12 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     messages_raw = body.get("messages")
     if not isinstance(messages_raw, list) or len(messages_raw) == 0:
         return JSONResponse(oai_error(400, "messages must be a non-empty array"), status_code=400)
+    problem = validate_content_parts(messages_raw)
+    if problem:
+        return JSONResponse(
+            oai_error(400, f"Invalid request body: {problem}", "invalid_request_error", param="messages"),
+            status_code=400,
+        )
     if not gw.authorized(request):
         return JSONResponse(oai_error(401, "Invalid API key provided", "authentication_error"), status_code=401)
 
@@ -287,14 +423,48 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                 status_code=400,
             )
     tool_choice = body.get("tool_choice")
-    if tool_choice is not None and not isinstance(tool_choice, (str, dict)):
+    problem = validate_tool_choice(tool_choice, tools_raw)
+    if problem:
         return JSONResponse(
             oai_error(
                 400,
-                "Invalid request body: tool_choice must be a string or object",
+                f"Invalid request body: {problem}",
                 "invalid_request_error",
                 param="tool_choice",
             ),
+            status_code=400,
+        )
+    parallel_tool_calls = body.get("parallel_tool_calls")
+    if parallel_tool_calls is not None and not isinstance(parallel_tool_calls, bool):
+        return JSONResponse(
+            oai_error(
+                400,
+                "Invalid request body: parallel_tool_calls must be a boolean",
+                "invalid_request_error",
+                param="parallel_tool_calls",
+            ),
+            status_code=400,
+        )
+    stop_value = body.get("stop")
+    problem = validate_stop(stop_value)
+    if problem:
+        return JSONResponse(
+            oai_error(400, f"Invalid request body: {problem}", "invalid_request_error", param="stop"),
+            status_code=400,
+        )
+    stop = ([stop_value] if isinstance(stop_value, str) else stop_value) if stop_value else None
+    top_p = body.get("top_p")
+    problem = validate_top_p(top_p)
+    if problem:
+        return JSONResponse(
+            oai_error(400, f"Invalid request body: {problem}", "invalid_request_error", param="top_p"),
+            status_code=400,
+        )
+    seed = body.get("seed")
+    problem = validate_seed(seed)
+    if problem:
+        return JSONResponse(
+            oai_error(400, f"Invalid request body: {problem}", "invalid_request_error", param="seed"),
             status_code=400,
         )
     # `store: false` is honoured by construction — outfall persists no
@@ -307,6 +477,17 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                 "Invalid request body: store is always false — outfall never persists a completion",
                 "invalid_request_error",
                 param="store",
+            ),
+            status_code=400,
+        )
+    problem = validate_response_format(body.get("response_format"))
+    if problem:
+        return JSONResponse(
+            oai_error(
+                400,
+                f"Invalid request body: {problem}",
+                "invalid_request_error",
+                param="response_format",
             ),
             status_code=400,
         )
@@ -358,8 +539,12 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                 target,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
                 tools=tools,
                 tool_choice=tool_choice,
+                parallel_tool_calls=parallel_tool_calls,
                 private=private,
             ),
         )
@@ -420,9 +605,13 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
                     target,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    top_p=top_p,
+                    stop=stop,
+                    seed=seed,
                     on_token=write,
                     tools=tools,
                     tool_choice=tool_choice,
+                    parallel_tool_calls=parallel_tool_calls,
                     private=private,
                 ),
             )
@@ -498,6 +687,7 @@ __all__ = [
     "handle_openai_chat",
     "relay_messages_from_openai",
     "unsupported_params",
+    "validate_content_parts",
     "validate_stream_options",
     "validate_tools",
 ]

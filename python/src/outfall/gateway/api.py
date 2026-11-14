@@ -900,6 +900,47 @@ def handle_api_usage(gw: Any, request: Request) -> Any:
     return JSONResponse({"path": path, "days": days, **summarise_usage(read_entries(path), days)})
 
 
+async def handle_api_usage_reset(gw: Any, request: Request) -> Any:
+    """Clear the usage history: archive the log, reset the session counters.
+
+    Destructive by request, so it sits behind the same `x-confirm-danger` gate as
+    provider removal. The log is archived rather than deleted, so the numbers on
+    screen start from zero while the history that produced them still exists on
+    disk.
+    """
+    if gw.read_only:
+        return JSONResponse(
+            oai_error(403, "Config is read-only on this gateway", "read_only_error"), status_code=403
+        )
+    if request.headers.get("x-confirm-danger") != "true":
+        return JSONResponse(
+            oai_error(
+                409,
+                "clearing usage history requires x-confirm-danger: true",
+                "danger_zone_required",
+            ),
+            status_code=409,
+        )
+    archived = await gw.router.request_log.archive()
+    gw.router.cost_tracker.reset()
+    path = log_path_for(gw.router.config.source_path, gw.router.config.request_log)
+    return JSONResponse({"ok": True, "path": path, "archived": archived})
+
+
+def handle_api_model_profiles(gw: Any) -> Any:
+    """The strengths/weaknesses table the router uses to order a chain.
+
+    Read-only and prompt-free: these labels never enter a prompt, they only
+    break ties between configured remote models. Keeping the table visible makes
+    the routing decision explainable without reading the source.
+    """
+    from outfall.providers.model_profiles import PROFILES
+
+    return JSONResponse(
+        {"profiles": {model: profile.to_dict() for model, profile in sorted(PROFILES.items())}}
+    )
+
+
 def handle_api_connect(gw: Any) -> Any:
     """The commands a person needs to point a harness at this gateway.
 

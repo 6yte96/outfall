@@ -50,12 +50,19 @@ class LlamaCppProvider(ILocalProvider):
         start = time.perf_counter()
 
         def _run() -> Any:
-            return self._llm.create_chat_completion(
-                messages=messages,
-                max_tokens=opts.max_tokens or 2048,
-                temperature=opts.temperature if opts.temperature is not None else 0.1,
-                stop=opts.stop or [],
-            )
+            kwargs: dict[str, object] = {
+                "messages": messages,
+                "max_tokens": opts.max_tokens or 2048,
+                "temperature": opts.temperature if opts.temperature is not None else 0.1,
+                "stop": opts.stop or [],
+            }
+            if opts.top_p is not None:
+                kwargs["top_p"] = opts.top_p
+            if opts.top_k is not None:
+                kwargs["top_k"] = opts.top_k
+            if opts.seed is not None:
+                kwargs["seed"] = opts.seed
+            return self._llm.create_chat_completion(**kwargs)
 
         data = await __import__("asyncio").to_thread(_run)
         content = ""

@@ -100,6 +100,10 @@ def tokens_delta(router: Any, before: dict[str, int]) -> dict[str, int]:
 
 
 def actual_model(result: Any, router: Any) -> str:
+    # A tool turn is answered by the local worker even when a hidden plan
+    # crossed; the harness should not see the planner as the tool-call author.
+    if getattr(result, "tool_calls", None):
+        return router.local.model_id if router.local else "router"
     for ev in reversed(result.events):
         if ev.type == "delegation_sent":
             d = ev.data
@@ -163,12 +167,18 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
     cost = 0.0
     rehydrated: list[dict[str, Any]] = []
     withheld: list[dict[str, Any]] = []
+    context: dict[str, Any] | None = None
     for ev in result.events:
         d = ev.data if isinstance(ev.data, dict) else {}
         if ev.type == "delegation_sent" and d.get("provider"):
             route = "remote"
             provider = str(d["provider"])
             model = str(d.get("model") or "")
+        elif ev.type == "context_compacted":
+            # Counts and the budget only; the conversation itself never rides
+            # in an event. A harness can see that its turn was compacted and
+            # how much room the worker had.
+            context = dict(d)
         elif ev.type == "privacy_sanitized" and privacy is None:
             privacy = {
                 "outcome": str(d.get("outcome") or "clean"),
@@ -186,6 +196,12 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         elif ev.type == "error":
             route = "error"
             reason = str(d.get("error") or "")
+    # A tool call is a tool turn even when a hidden plan crossed first. The
+    # crossing is still reported below; the route names what answered the
+    # harness, not what helped the worker.
+    if getattr(result, "tool_calls", None):
+        route = "tool"
+        model = router.local.model_id if router.local else model
     gated = bool(router.sanitizer is not None and not getattr(router.config, "legacy_delegation", False))
     summary: dict[str, Any] = {
         "route": route,
@@ -203,6 +219,8 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         "private": bool(result.private),
         "crossed": bool(result.crossed),
     }
+    if getattr(result, "plan_delegated", False):
+        summary["planDelegated"] = True
     crossing = result.crossing
     if isinstance(crossing, dict):
         summary["handover"] = {
@@ -219,6 +237,8 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
             )
             if crossing.get(key) is not None
         }
+    if context is not None:
+        summary["context"] = context
     if rehydrated:
         summary["rehydratedToolArgs"] = rehydrated
     if withheld:

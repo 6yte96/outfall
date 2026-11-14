@@ -78,6 +78,16 @@ class CostTracker:
     def record(self, call: CallRecord) -> None:
         self._calls.append(call)
 
+    def reset(self) -> None:
+        """Drop the in-memory calls and restart the session clock.
+
+        Used only when the operator clears the usage history: the durable log is
+        archived, so the session view must start from the same zero or the two
+        numbers disagree again.
+        """
+        self._calls.clear()
+        self._start = time.time()
+
     def count(self) -> int:
         """Number of calls recorded so far — a cursor for per-turn slicing."""
         return len(self._calls)

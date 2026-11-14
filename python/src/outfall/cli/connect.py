@@ -54,14 +54,18 @@ PI_CONTEXT_HEADROOM = 8192
 #: project prompt cannot eat the answer. The router remains the real ceiling.
 PI_MIN_WINDOW = 32768
 
-#: pi reads these compat switches per provider. Each one is a field the router
-#: refuses, so the block turns it off at the source instead of letting pi learn
-#: the 400 one field at a time.
+#: pi reads these compat switches per provider.
+#:
+#: `developer` is now mapped to `system` and kept as bounded caller context, and
+#: `stream_options.include_usage` is honoured — so those two stay on. The rest
+#: would be a 400: `store: true` is refused (only false is accepted),
+#: `reasoning_effort` is not honoured, and pi's `max_tokens` field is the
+#: supported spelling.
 PI_COMPAT: dict[str, Any] = {
     "supportsStore": False,
-    "supportsDeveloperRole": False,
+    "supportsDeveloperRole": True,
     "supportsReasoningEffort": False,
-    "supportsUsageInStreaming": False,
+    "supportsUsageInStreaming": True,
     "maxTokensField": "max_tokens",
     "supportsFinishReason": True,
 }

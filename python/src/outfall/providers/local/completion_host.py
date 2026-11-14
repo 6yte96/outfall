@@ -20,6 +20,7 @@ from typing import Any, Literal
 import httpx
 
 from outfall.contracts.tool_grammar import tool_call_grammar
+from outfall.contracts.tool_surface import forced_tool_name, tools_for_choice
 from outfall.contracts.worker_protocol import (
     history_tool_names,
     parse_worker_reply,
@@ -53,7 +54,7 @@ class CompletionHostProvider(ILocalProvider):
     ) -> None:
         self.model_id = model_id
         #: Send a GBNF grammar with a tools turn, so a malformed call cannot be
-        #: sampled at all (docs/ROADMAP.md §2). Off is the baseline arm: the
+        #: sampled at all (docs/history/ROADMAP.md §2). Off is the baseline arm: the
         #: release bar is measured both ways, and a host that rejects an unknown
         #: `grammar` field needs a way out that is not a code change.
         self.grammar = grammar
@@ -116,21 +117,43 @@ class CompletionHostProvider(ILocalProvider):
     ) -> GenerateResult:
         opts = options or GenerateOptions()
         start = time.perf_counter()
-        prompt = render_worker_prompt(messages, opts.tools)
+        # The surface the turn actually offers. `tool_choice: "none"` removes
+        # it, a named tool narrows it, and the compact form keeps a small
+        # worker's context for the conversation instead of the schemas.
+        tools = tools_for_choice(opts.tools, opts.tool_choice) or None
+        prompt = render_worker_prompt(messages, tools)
         body: dict[str, Any] = {
             "model": self.model_id,
             "prompt": prompt,
             "max_tokens": opts.max_tokens or DEFAULT_MAX_TOKENS,
             "temperature": opts.temperature if opts.temperature is not None else 0.1,
-            "stop": STOP_SEQUENCES,
+            # The protocol terminator is never optional; the caller's stops ride
+            # alongside it rather than replacing it.
+            "stop": [*STOP_SEQUENCES, *(opts.stop or [])],
             "cache_prompt": True,
         }
+        if opts.top_p is not None:
+            body["top_p"] = opts.top_p
+        if opts.top_k is not None:
+            body["top_k"] = opts.top_k
+        if opts.seed is not None:
+            body["seed"] = opts.seed
         # llama.cpp constrains sampling to this grammar, which makes the
         # measured shape failures unsamplable rather than merely rejected
         # afterwards: a call cannot carry a fabricated result, name a tool
         # nobody offered, or invent an argument key. Prose stays reachable, so
-        # whether to call at all remains the model's decision.
-        grammar = tool_call_grammar(opts.tools) if self.grammar else None
+        # whether to call at all remains the model's decision — unless the
+        # caller used `tool_choice: "required"`, which is their decision, not
+        # the router's.
+        grammar = (
+            tool_call_grammar(
+                tools,
+                require_call=bool(opts.tool_choice == "required" or forced_tool_name(opts.tool_choice)),
+                max_calls=1 if opts.parallel_tool_calls is False else None,
+            )
+            if self.grammar
+            else None
+        )
         if grammar is not None:
             body["grammar"] = grammar
         # A call is the *whole* reply, so a streamed prefix could be call text:
@@ -142,7 +165,7 @@ class CompletionHostProvider(ILocalProvider):
         else:
             text, tokens_in, tokens_out, finish = await self._once(body)
 
-        reply = parse_worker_reply(text, opts.tools, extra_names=history_tool_names(messages))
+        reply = parse_worker_reply(text, tools, extra_names=history_tool_names(messages))
         latency_ms = _elapsed(start)
         self._calls += 1
         self._total_tokens += tokens_out

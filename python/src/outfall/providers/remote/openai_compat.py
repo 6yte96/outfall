@@ -103,12 +103,24 @@ class OpenAICompatProvider(IRemoteProvider):
             "max_tokens": opts.max_tokens or MAX_TOKENS,
             "temperature": opts.temperature if opts.temperature is not None else TEMPERATURE,
         }
+        # OpenAI's chat schema has no top_k; sending it to a strict
+        # OpenAI-compatible provider is a 400, not a hint. Anthropic and the
+        # local llama.cpp host apply it where their wire supports it.
+        for key, value in (
+            ("top_p", opts.top_p),
+            ("stop", opts.stop),
+            ("seed", opts.seed),
+        ):
+            if value is not None:
+                base[key] = value
         if opts.tools:
             # Forwarded verbatim. The provider upstream decides whether to call
             # one; the router relays whatever comes back and executes nothing.
             base["tools"] = opts.tools
             if opts.tool_choice is not None:
                 base["tool_choice"] = opts.tool_choice
+            if opts.parallel_tool_calls is not None:
+                base["parallel_tool_calls"] = opts.parallel_tool_calls
         effort: str | None = (
             opts.reasoning_effort if opts.reasoning_effort is not None else self._config.reasoning_effort
         )

@@ -110,7 +110,7 @@ async def test_a_tools_turn_carries_a_grammar_the_parser_agrees_with() -> None:
 
     llama.cpp constrains sampling to this grammar, so the measured shape
     failure — a correct call followed by a fabricated tool result — cannot be
-    produced at all (docs/ROADMAP.md §2).
+    produced at all (docs/history/ROADMAP.md §2).
     """
     route = respx.post(f"{BASE}/completions").mock(
         return_value=httpx.Response(200, json=_completion(CALL_TEXT))

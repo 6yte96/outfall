@@ -163,6 +163,11 @@ class DelegationConfig(BaseModel):
     targets: list[DelegationTarget] = Field(default_factory=list)
     fallback: list[FallbackRef] = Field(default_factory=list)
     defaults: DelegationDefaults
+    #: After a specialist answers, give the worker one short turn to say what
+    #: the answer means for the task. Off by default: the remote's answer is
+    #: the deliverable, and a second local pass costs latency. On, a delegated
+    #: turn reads as brief → remote result → what the worker understood.
+    handback: bool = False
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
@@ -188,7 +193,7 @@ class LocalModelConfig(BaseModel):
     base_url: str | None = Field(default=None, alias="baseUrl")
     api_key: str | None = Field(default=None, alias="apiKey")
     #: Constrain a tools turn with a GBNF grammar so a malformed call cannot be
-    #: sampled (docs/ROADMAP.md §2). On by default. The off switch exists for
+    #: sampled (docs/history/ROADMAP.md §2). On by default. The off switch exists for
     #: two real reasons: the release bar is measured both ways, and a completion
     #: host that rejects an unknown `grammar` field must be usable without
     #: editing the product.
@@ -409,6 +414,12 @@ class RouterConfig(BaseModel):
 # ---------------------------------------------------------------------------
 
 EventType = Literal[
+    # One request's lifecycle, emitted in pairs sharing a `taskId`: `phase:
+    # "start"` before any work, `phase: "end"` with the path the turn actually
+    # took (`worker`, `tool`, `private`, `helped`, `delegated`, `error`,
+    # `cancelled`). Observability only — the dashboard's request diagram is
+    # driven by this pair so it runs on real traffic rather than a timer.
+    "request",
     "delegation_sent",
     "delegation_result",
     # A brief that pointed at material still on this machine: the worker was
@@ -433,6 +444,11 @@ EventType = Literal[
     "ask_rejected",
     "knowledge_hit",
     "tool_args_rehydrated",
+    # A harness-owned worker turn that did not fit the worker's window was
+    # compacted deterministically instead of being refused: old turns dropped,
+    # tool results head/tailed, schemas shortened or narrowed. The event carries
+    # counts and the budget, never conversation text.
+    "context_compacted",
 ]
 
 

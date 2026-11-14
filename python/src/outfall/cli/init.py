@@ -1,6 +1,6 @@
 """`outfall init` — turn a bare machine into one with a working worker.
 
-Phase 1's acceptance test (docs/ROADMAP.md §1): on a machine with no llama.cpp
+Phase 1's acceptance test (docs/history/ROADMAP.md §1): on a machine with no llama.cpp
 and no model, this produces a worker the router can use, and a binary that does
 not run here is *rejected* rather than adopted.
 
