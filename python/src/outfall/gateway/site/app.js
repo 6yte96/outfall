@@ -9,6 +9,9 @@
 
 const TOKEN_KEY = "ar_dash_token";
 const THEME_KEY = "outfall-theme";
+// Shown in the sidebar foot so "did the new build load?" is answerable at a
+// glance instead of by guesswork about caches. Bump it with any visible change.
+const UI_BUILD = "2026.11.10h";
 
 const state = {
   token: null,
@@ -237,7 +240,7 @@ function initShell() {
 /* ------------------------------------------------------------- helpers */
 
 function fmtSize(b) {
-  if (!b) return "—";
+  if (!b) return "none";
   const gb = b / 1024 ** 3;
   if (gb >= 1) return gb.toFixed(1) + " GB";
   const mb = b / 1024 ** 2;
@@ -265,7 +268,7 @@ function fmtDur(ms) {
 }
 
 function fmtTime(ts) {
-  if (!ts) return "—";
+  if (!ts) return "none";
   const t = new Date(ts);
   return t.toLocaleTimeString([], { hour12: false }) + ":" +
     String(t.getMilliseconds()).padStart(3, "0");
@@ -274,7 +277,7 @@ function fmtTime(ts) {
 // Audit timestamps are stored in UTC. Show them in the viewer's local zone so
 // an entry written seconds ago does not look hours old on a demo screen.
 function fmtDateTime(ts) {
-  if (!ts) return "—";
+  if (!ts) return "none";
   const t = new Date(ts);
   const p = (n) => String(n).padStart(2, "0");
   return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ` +
@@ -283,7 +286,7 @@ function fmtDateTime(ts) {
 
 function fmtAgo(ts) {
   const t = new Date(ts).getTime();
-  if (!t) return "—";
+  if (!t) return "none";
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
   if (s < 60) return s + "s ago";
   if (s < 3600) return Math.round(s / 60) + "m ago";
@@ -318,7 +321,7 @@ async function api(path, opts = {}) {
   if (state.token) headers["Authorization"] = "Bearer " + state.token;
   const res = await fetch(path, { ...opts, headers });
   if (res.status === 401) {
-    showTokenModal("token rejected — try again");
+    showTokenModal("token rejected. try again");
     return null;
   }
   const ct = res.headers.get("content-type") || "";
@@ -466,6 +469,7 @@ async function flushDirty() {
   if (want.has("providers")) jobs.push(loadProviders());
   if (want.has("config")) jobs.push(loadConfig());
   if (want.has("audit")) jobs.push(loadAudit());
+  if (want.has("usage")) jobs.push(loadUsage(true));
   if (want.has("models")) jobs.push(loadModelsCatalog());
   await Promise.all(jobs);
 }
@@ -484,7 +488,10 @@ async function loadProviders() {
     ]);
     if (!data) return;
     state.providers = data;
-    if (usage) state.usage = usage;
+    if (usage) {
+      state.usage = usage;
+      state.usageSig = JSON.stringify(usage);
+    }
     renderProviders();
   } catch (err) {
     toast(String(err.message || err));
@@ -540,7 +547,7 @@ function renderProviders() {
   const data = state.providers;
   const wrap = $("providers-grid");
   if (!data) {
-    if (wrap) wrap.innerHTML = '<div class="empty">no registry — check the gateway token</div>';
+    if (wrap) wrap.innerHTML = '<div class="empty">no registry. Check the gateway token.</div>';
     return;
   }
   const readOnly = !!data.readOnly;
@@ -596,7 +603,7 @@ function providerRowHtml(a, readOnly) {
     ? `<span>quota <b>${esc(String(a.quota.window))}</b> · ${fmtNum(a.quota.tokenLimit)}</span>`
     : "";
   const actions = readOnly
-    ? `<button class="btn ghost sm" data-prov-test>test</button><span class="pv-ro">read-only</span>`
+    ? `<button class="btn ghost sm" data-prov-test>test</button><span class="pv-ro">read only</span>`
     : `<button class="btn ghost sm" data-prov-test>test</button>
        <button class="btn ghost sm" data-prov-edit>edit</button>
        <button class="btn ghost sm" data-prov-toggle>${a.enabled ? "disable" : "enable"}</button>
@@ -610,7 +617,7 @@ function providerRowHtml(a, readOnly) {
         ${a.enabled ? "" : '<span class="badge">disabled</span>'}
         <span class="provider-state"><i class="dot ${health.dot}"></i>${esc(health.label)}</span>
       </div>
-      <div class="provider-sub"><code>${esc(a.baseUrl || "—")}</code> · key ${esc(a.apiKeyMasked || "not set")}</div>
+      <div class="provider-sub"><code>${esc(a.baseUrl || "none")}</code> · key ${esc(a.apiKeyMasked || "not set")}</div>
       <div class="provider-tags">${tagList}${routes}</div>
       <div class="provider-stats">
         <span>calls <b>${fmtNum(usage.calls || 0)}</b></span>
@@ -629,7 +636,7 @@ function catalogTileHtml(c, readOnly) {
   const acc = provAccount(c.id);
   const configured = !!acc;
   const right = readOnly
-    ? `<span class="pv-ro">read-only</span>`
+    ? `<span class="pv-ro">read only</span>`
     : configured
       ? `<span class="badge on-badge">configured</span>`
       : `<span class="prov-add-hint">add key →</span>`;
@@ -637,7 +644,7 @@ function catalogTileHtml(c, readOnly) {
     <span class="prov-logo" style="--hue:${provHue(c.id)}">${esc(provInitials(c.name))}</span>
     <div class="prov-tile-main">
       <b>${esc(c.name)}</b>
-      <span>${esc(c.type === "anthropic" ? "Anthropic" : "OpenAI-compatible")} · ${(c.models || []).length} models</span>
+      <span>${esc(c.type === "anthropic" ? "Anthropic" : "OpenAI compatible")} · ${(c.models || []).length} models</span>
       ${c.note ? `<p>${esc(c.note)}</p>` : ""}
     </div>
     <div class="prov-tile-side">${right}</div>
@@ -647,7 +654,7 @@ function catalogTileHtml(c, readOnly) {
 function openProvModal(id, mode) {
   const data = state.providers;
   if (!data || data.readOnly) {
-    toast("read-only gateway — provider keys are locked");
+    toast("read only gateway: provider keys are locked");
     return;
   }
   const spec = provSpec(id);
@@ -663,7 +670,7 @@ function openProvModal(id, mode) {
   $("prov-modal-title").textContent = (spec && spec.name) || id;
   $("prov-modal-kicker").textContent = editing ? "edit provider" : "add provider";
   $("prov-modal-note").textContent =
-    (spec && spec.note) || "Any OpenAI-compatible or Anthropic endpoint can be used as a remote provider.";
+    (spec && spec.note) || "Any OpenAI compatible or Anthropic endpoint can be used as a remote provider.";
   const logo = $("prov-modal-logo");
   logo.textContent = provInitials((spec && spec.name) || id);
   logo.style.setProperty("--hue", String(provHue(id)));
@@ -675,7 +682,7 @@ function openProvModal(id, mode) {
   $("prov-edit-model-list").innerHTML = models.map((m) => `<option value="${esc(m)}"></option>`).join("");
   const key = $("prov-edit-key");
   key.value = "";
-  key.placeholder = acc && acc.apiKeySet ? "set — leave blank to keep" : "sk-…";
+  key.placeholder = acc && acc.apiKeySet ? "set, leave blank to keep" : "sk-…";
   $("prov-edit-in").value = acc && acc.pricing ? acc.pricing.inputPerMtok : "";
   $("prov-edit-out").value = acc && acc.pricing ? acc.pricing.outputPerMtok : "";
   $("prov-edit-enabled").checked = acc ? !!acc.enabled : true;
@@ -882,6 +889,12 @@ async function loadSnapshot(quiet) {
   try {
     const snap = await api("/api/runners");
     if (!snap) return;
+    // Polling exists to catch changes, not to repaint the page. Rebuilding the
+    // document on identical data is what made a background refresh look like a
+    // flicker; a signature makes an unchanged poll a no-op.
+    const sig = JSON.stringify(snap);
+    if (sig === state.snapSig) return;
+    state.snapSig = sig;
     state.snap = snap;
     renderAll();
   } catch (err) {
@@ -894,6 +907,14 @@ async function loadStatus(quiet) {
   try {
     const s = await api("/api/status");
     if (!s) return;
+    // `sessionDurationMs` advances on every poll, so it is neutralised before
+    // comparing; otherwise every tick would look like a change.
+    const sig = JSON.stringify({
+      ...s,
+      cost: s.cost ? { ...s.cost, sessionDurationMs: 0 } : s.cost,
+    });
+    if (sig === state.statusSig) return;
+    state.statusSig = sig;
     state.status = s;
     renderAllStatus();
   } catch (err) {
@@ -914,48 +935,154 @@ async function loadModelsCatalog() {
   }
 }
 
-const flowPulseTimers = {};
-const FLOW_PATHS = {
-  harness: { nodes: ["harness"], edges: ["gateway"], label: "request entered the gateway" },
-  gateway: { nodes: ["gateway"], edges: ["worker"], label: "gateway routed the turn" },
-  worker: { nodes: ["worker"], edges: ["worker"], label: "local worker answered" },
-  gate: { nodes: ["gate"], edges: ["gate"], label: "privacy gate checked the brief" },
-  remote: { nodes: ["remote"], edges: ["remote"], label: "remote answered" },
-  delegation: { nodes: ["gate", "remote"], edges: ["gate", "remote"], label: "a worker-authored brief crossed" },
+/* How a request moves — driven by the router's `request` events, not a timer.
+   `phase: "start"` lights the hop into the gateway and worker and stays lit
+   while the turn runs; the matching `end` (same taskId) settles the path that
+   turn actually took: worker, tool relay, private, or a worker-authored brief
+   that crossed the gate. With no traffic, nothing on this card moves. */
+
+const flowView = {
+  // Set once a `request` event arrives. Until then the legacy per-event pulse
+  // keeps an older gateway's card alive instead of leaving it dead.
+  native: false,
+  inFlight: null,
+  timers: [],
+  tally: { local: 0, delegated: 0, failed: 0 },
 };
 
-// Light the path an event just took through the diagram. Only one path is hot
-// at a time: the point is to show where this request is, not leave every node
-// glowing. The reset is shared so a burst of events cannot leave it stuck.
-function pulseFlow(kind, label) {
-  const flow = $("flow");
-  if (!flow) return;
-  const spec = FLOW_PATHS[kind];
-  if (!spec) return;
-  flow.querySelectorAll(".flow-node.hot, .flow-edge.hot").forEach((el) => el.classList.remove("hot"));
-  for (const node of spec.nodes) {
-    const el = flow.querySelector(`[data-flow="${node}"]`);
-    if (el) el.classList.add("hot");
-  }
-  for (const edge of spec.edges) {
-    const el = flow.querySelector(`[data-edge="${edge}"]`);
-    if (el) el.classList.add("hot");
-  }
-  const st = $("flow-state");
-  if (st) st.textContent = label || spec.label;
-  clearTimeout(flowPulseTimers.reset);
-  flowPulseTimers.reset = setTimeout(() => {
-    flow.querySelectorAll(".flow-node.hot, .flow-edge.hot").forEach((el) => el.classList.remove("hot"));
-    if (st) st.textContent = "idle · local worker";
-  }, 2400);
-}
+const FLOW_PATHS = {
+  worker: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "worker answered · stayed local", kind: "local" },
+  tool: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "tool relay · stayed local", kind: "local" },
+  private: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "private · nothing left the machine", kind: "local" },
+  helped: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "borrowed instruction applied locally", kind: "local" },
+  delegated: { nodes: ["harness", "gateway", "worker", "gate", "remote"], edges: ["gateway", "worker", "gate", "remote"], label: "brief written by the worker crossed", kind: "delegated" },
+  error: { nodes: ["harness", "gateway"], edges: ["gateway"], label: "request failed", kind: "failed" },
+  cancelled: { nodes: ["harness", "gateway"], edges: ["gateway"], label: "client disconnected", kind: "failed" },
+};
 
-const FLOW_ON_EVENT = {
+// Only for a gateway that predates `request` events (an older wheel on the
+// same machine). The current path never consults this table.
+const LEGACY_FLOW = {
   text: "worker", ask_sent: "worker", ask_result: "worker", ask_rejected: "worker",
   knowledge_hit: "worker", privacy_sanitized: "gate", delegation_sent: "delegation",
   delegation_result: "remote", fallback: "worker", error: "gateway",
   quota_skip: "remote", budget_skip: "remote",
 };
+const LEGACY_PATHS = {
+  worker: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "local worker answered", kind: "local" },
+  gate: { nodes: ["worker", "gate"], edges: ["gate"], label: "privacy gate checked the brief", kind: "delegated" },
+  remote: { nodes: ["remote"], edges: ["remote"], label: "remote answered", kind: "delegated" },
+  delegation: { nodes: ["gate", "remote"], edges: ["gate", "remote"], label: "a brief written by the worker crossed", kind: "delegated" },
+  gateway: { nodes: ["harness", "gateway"], edges: ["gateway"], label: "request failed", kind: "failed" },
+};
+
+function flowEl() { return $("flow"); }
+
+function flowClear() {
+  const el = flowEl();
+  if (!el) return;
+  el.querySelectorAll(".flow-node.hot, .flow-edge.hot, .flow-node.lit, .flow-edge.lit")
+    .forEach((node) => node.classList.remove("hot", "lit"));
+}
+
+function flowPaint(spec, cls) {
+  const el = flowEl();
+  if (!el) return;
+  for (const name of spec.nodes) {
+    const node = el.querySelector(`[data-flow="${name}"]`);
+    if (node) node.classList.add(cls);
+  }
+  for (const edge of spec.edges) {
+    const node = el.querySelector(`[data-edge="${edge}"]`);
+    if (node) node.classList.add(cls);
+  }
+}
+
+function flowLabel(text) {
+  const el = $("flow-state");
+  if (el) el.textContent = text;
+}
+
+function flowTally(key) {
+  if (key && flowView.tally[key] !== undefined) flowView.tally[key] += 1;
+  const el = $("flow-tally");
+  if (!el) return;
+  const t = flowView.tally;
+  const total = t.local + t.delegated + t.failed;
+  el.textContent = total === 0
+    ? "no requests yet this session"
+    : `${t.local} local · ${t.delegated} delegated · ${t.failed} failed`;
+}
+
+function flowStop() {
+  flowView.timers.forEach(clearTimeout);
+  flowView.timers = [];
+}
+
+function flowLater(fn, ms) {
+  flowView.timers.push(setTimeout(fn, ms));
+}
+
+function fmtMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return "";
+  return n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(1)} s`;
+}
+
+// A real request arrived: it is in flight until its own end event lands.
+function flowStart(d) {
+  flowView.native = true;
+  flowView.inFlight = d.taskId || null;
+  flowStop();
+  flowClear();
+  flowPaint({ nodes: ["harness", "gateway"], edges: ["gateway"] }, "hot");
+  const what = d.turn === "tool" ? "tool relay" : d.private ? "the private turn" : "one worker turn";
+  flowLabel(`processing · ${what}`);
+}
+
+// The same request finished: show exactly where it went, then go quiet.
+function flowEnd(d) {
+  flowView.native = true;
+  flowView.inFlight = null;
+  const spec = FLOW_PATHS[d.path] || FLOW_PATHS.worker;
+  flowStop();
+  flowClear();
+  flowPaint(spec, "hot");
+  let text = spec.label;
+  if (d.path === "delegated") {
+    const who = [d.provider, d.model].filter(Boolean).join("/");
+    text = `delegated → ${who || "remote"}${d.elapsedMs ? " · " + fmtMs(d.elapsedMs) : ""}`;
+  } else if (d.path === "worker" || d.path === "tool") {
+    const tok = d.tokensOut ? ` · ${d.tokensOut} tok out` : "";
+    text = `${d.path === "tool" ? "tool relay" : "worker answered"} · ${fmtMs(d.elapsedMs) || "0 ms"}${tok}`;
+  } else if (d.path === "error") {
+    text = `failed${d.status ? " · HTTP " + d.status : ""}`;
+  }
+  flowLabel(text);
+  flowTally(spec.kind);
+  // Settle: motion stops, the path stays readable for a few seconds, then dims.
+  flowLater(() => {
+    const el = flowEl();
+    if (!el) return;
+    el.querySelectorAll(".flow-node.hot, .flow-edge.hot").forEach((node) => {
+      node.classList.remove("hot");
+      node.classList.add("lit");
+    });
+  }, 1400);
+  flowLater(() => { flowClear(); flowLabel("idle · waiting for traffic"); }, 7000);
+}
+
+function flowLegacy(ev) {
+  if (flowView.native) return;
+  const spec = LEGACY_PATHS[LEGACY_FLOW[ev.type]];
+  if (!spec) return;
+  flowStop();
+  flowClear();
+  flowPaint(spec, "hot");
+  flowLabel(spec.label);
+  flowTally(spec.kind);
+  flowLater(() => { flowClear(); flowLabel("idle · waiting for traffic"); }, 2400);
+}
 
 // Every SSE frame goes through here. Events are not just console decoration:
 // cost summaries patch the KPIs immediately, privacy events mark the audit log
@@ -964,10 +1091,24 @@ function handleEvent(ev) {
   state.lastEvent = ev;
   if (chat.evWindow) chat.evWindow.push(ev);
   pushEvent(ev);
-  if (FLOW_ON_EVENT[ev.type]) pulseFlow(FLOW_ON_EVENT[ev.type]);
+  if (ev.type === "request") {
+    const d = ev.data || {};
+    if (d.phase === "start") {
+      flowStart(d);
+    } else {
+      flowEnd(d);
+      // A turn that logged calls moved the durable totals.
+      markDirty("usage");
+    }
+  } else {
+    flowLegacy(ev);
+  }
   const d = ev.data || {};
   switch (ev.type) {
     case "cost_update":
+      // One entry per model call lands in the request log, so the durable
+      // totals the Usage tab reads have moved too.
+      markDirty("usage");
       if (state.status && d.total) {
         state.status.cost = d;
         renderKpis();
@@ -1011,22 +1152,31 @@ function renderKpis() {
   const w = activeWorker();
   const loaded = w.status === "loaded";
   const worker = (st && st.worker) || {};
-  const cost = (st && st.cost) || {};
-  const total = cost.total || {};
-  const tIn = total.tokensIn || 0;
-  const tOut = total.tokensOut || 0;
+  // Two scopes, and they used to be shown as if they were one: the in-memory
+  // tracker is this process only (every restart zeroed it), while the request
+  // log is the durable record the Usage tab reads. The card now leads with the
+  // log — the number a person expects "Calls" to mean — and names the session
+  // beside it so a restart does not look like lost traffic.
+  const session = (st && st.cost) || {};
+  const sessionTotal = session.total || {};
+  const log = (state.usage && state.usage.totals) || null;
+  const calls = log ? (log.workerCalls || 0) + (log.remoteCalls || 0) : (sessionTotal.calls || 0);
+  const tIn = log ? (log.workerTokensIn || 0) + (log.remoteTokensIn || 0) : sessionTotal.tokensIn || 0;
+  const tOut = log ? (log.workerTokensOut || 0) + (log.remoteTokensOut || 0) : sessionTotal.tokensOut || 0;
+  const spend = log ? log.remoteCost || 0 : sessionTotal.cost || 0;
+  const since = log ? ` · session ${fmtNum(sessionTotal.calls)}` : "";
   const ws = wstate(w);
   const title = workerTitle(w);
   wrap.innerHTML = `
     <div class="kpi">
       <span class="k">Worker</span>
       <span class="v"><span class="dot ${ws.cls}" style="display:inline-block;vertical-align:middle;margin-right:8px"></span>${esc(shortModel(title))}<small>${loaded ? "" : " · " + ws.label}</small></span>
-      <span class="s">${esc(w.provider || "local")} · ctx ${w.nCtx ?? w.contextMax ?? "—"}</span>
+      <span class="s">${esc(w.provider || "local")} · ctx ${w.nCtx ?? w.contextMax ?? "none"}</span>
     </div>
     <div class="kpi">
-      <span class="k">Calls</span>
-      <span class="v">${fmtNum(total.calls)}</span>
-      <span class="s">local ${fmtNum((cost.worker || {}).calls)} · remote ${fmtNum((cost.remote || {}).calls)}</span>
+      <span class="k">Requests</span>
+      <span class="v">${fmtNum(log && Number.isFinite(log.requests) ? log.requests : calls)}</span>
+      <span class="s">${fmtNum(calls)} model calls${since}</span>
     </div>
     <div class="kpi">
       <span class="k">Tokens</span>
@@ -1035,8 +1185,8 @@ function renderKpis() {
     </div>
     <div class="kpi">
       <span class="k">Spend</span>
-      <span class="v">${fmtMoney(total.cost)}</span>
-      <span class="s">${fmtDur((worker.avgLatencyMs) || ((cost.worker || {}).avgLatencyMs) || 0)} avg worker</span>
+      <span class="v">${fmtMoney(spend)}</span>
+      <span class="s">${fmtDur((worker.avgLatencyMs) || ((session.worker || {}).avgLatencyMs) || 0)} avg worker</span>
     </div>`;
 }
 
@@ -1117,12 +1267,12 @@ function renderOverview() {
   $("ov-worker-sub").innerHTML = `<span class="dot ${ws.cls}" style="display:inline-block;vertical-align:middle;margin-right:6px"></span>${ws.label}`;
   $("ov-worker").innerHTML = kvHtml([
     ["state", esc(w.status || "not-loaded") + (!w.alive && !["ready", "loaded", "not-loaded"].includes(String(w.status)) ? " · endpoint unreachable" : "")],
-    ["provider", esc(w.provider || "—")],
-    ["configured model", esc(w.modelPath || "—")],
-    ["active model", esc(w.activeModel || "—")],
-    ["ctx", esc(w.nCtx ?? "—")],
-    ["gpu layers", esc(w.nGpuLayers ?? "—")],
-    ["base url", esc(w.baseUrl || "—")],
+    ["provider", esc(w.provider || "none")],
+    ["configured model", esc(w.modelPath || "none")],
+    ["active model", esc(w.activeModel || "none")],
+    ["ctx", esc(w.nCtx ?? "none")],
+    ["gpu layers", esc(w.nGpuLayers ?? "none")],
+    ["base url", esc(w.baseUrl || "none")],
   ]);
 
   const hw = s.hardware || {};
@@ -1131,7 +1281,7 @@ function renderOverview() {
     ["memory", `${hw.memGb || "?"} GB`],
   ];
   if (hw.gpu) hwRows.push(["gpu", `${esc(hw.gpuName || "?")} · ${hw.gpuMemoryGb}GB vram`]);
-  hwRows.push(["models dir", esc(s.modelsDir || "—")]);
+  hwRows.push(["models dir", esc(s.modelsDir || "none")]);
   $("ov-hw").innerHTML = kvHtml(hwRows);
 }
 
@@ -1139,12 +1289,12 @@ function renderRemotes() {
   const st = state.status;
   const wrap = $("ov-remotes");
   if (!st || !st.providers || !st.providers.length) {
-    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>pool</span><b>— none configured</b></div></div>`;
+    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>pool</span><b>none configured</b></div></div>`;
     return;
   }
   wrap.innerHTML = `<div class="kv-grid">` + st.providers.map((p) =>
     `<div class="kv"><span>${esc(p.name)} <span class="badge">${esc(p.type || "?")}</span></span>` +
-    `<b>${p.models && p.models.length ? fmtNum(p.models.length) + " models · default " + esc((p.defaultModel || "—").split("/").pop()) : "no models"}</b></div>`
+    `<b>${p.models && p.models.length ? fmtNum(p.models.length) + " models · default " + esc((p.defaultModel || "none").split("/").pop()) : "no models"}</b></div>`
   ).join("") + `</div>`;
 }
 
@@ -1167,7 +1317,7 @@ function renderDelegation() {
 
   const targets = st.delegationTargets || [];
   if (!targets.length) {
-    rows.push(`<div class="kv"><span>targets</span><b>none — all local</b></div>`);
+    rows.push(`<div class="kv"><span>targets</span><b>none, all local</b></div>`);
   } else {
     for (const t of targets) {
       rows.push(`<div class="kv"><span>${esc(t.taskPattern || "*")}</span><b>${esc(t.provider)}/${esc(t.model)}</b></div>`);
@@ -1213,7 +1363,7 @@ function renderRoutingEditor() {
     .join("");
   wrap.innerHTML = `<div class="kv-grid">
     <div class="kv"><span>route</span><b>${draft.length} target(s)</b></div>
-    ${rows || '<div class="note">No targets yet — add one.</div>'}
+    ${rows || '<div class="note">No targets yet. Add one.</div>'}
     <div class="row gap" style="margin-top:10px">
       <button class="btn sm ghost" id="routing-add">+ target</button>
       <button class="btn sm" id="routing-save">save</button>
@@ -1251,7 +1401,7 @@ async function saveRouting() {
     });
     state.routingEditing = false;
     state.routingDraft = null;
-    toastOnce("routing", targets.length ? "routing saved (" + targets.length + ")" : "routing saved — all local");
+    toastOnce("routing", targets.length ? "routing saved (" + targets.length + ")" : "routing saved, all local");
     loadStatus(true);
     loadSnapshot(true);
   } catch (err) {
@@ -1285,7 +1435,7 @@ function renderBudget() {
       return `<div style="margin-top:8px">
         <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px">
           <span>${esc(q.provider)} · ${esc(q.window)}</span>
-          <span>${fmtNum(q.used)} / ${fmtNum(q.limit)} · resets ${esc(q.resetsAt || "—")}</span>
+          <span>${fmtNum(q.used)} / ${fmtNum(q.limit)} · resets ${esc(q.resetsAt || "none")}</span>
         </div>
         <div class="task-bar"><i class="${cls}" style="width:${pct}%"></i></div>
       </div>`;
@@ -1345,7 +1495,7 @@ function renderHeader() {
   );
   const remotes = (st.providers || []).length;
   chips.push(
-    `<span class="hchip" title="${remotes ? "remote providers configured" : "no remote providers — the worker handles everything"}">remotes <b>${remotes}</b></span>`
+    `<span class="hchip" title="${remotes ? "remote providers configured" : "no remote providers, the worker handles everything"}">remotes <b>${remotes}</b></span>`
   );
   const p = st.privacy || {};
   const g = st.gate || {};
@@ -1374,9 +1524,9 @@ function renderBottom() {
   const parts = [];
   if (hw.gpu) parts.push(`gpu <b>${esc(hw.gpuName || "?")}</b> · ${hw.gpuMemoryGb}GB vram`);
   parts.push(`cpu <b>${hw.cpuCores || "?"}</b> · ${hw.memGb || "?"}GB ram`);
-  parts.push(`models dir <b>${esc(s.modelsDir || "—")}</b>`);
+  parts.push(`models dir <b>${esc(s.modelsDir || "none")}</b>`);
   $("hw").innerHTML = `hw · ${parts.join(" · ")}`;
-  $("ro").textContent = s.readOnly ? "read-only gateway — config and model ops disabled" : "";
+  $("ro").textContent = s.readOnly ? "read only gateway: config and model ops disabled" : "";
 }
 
 /* ------------------------------------------------------------- models tab */
@@ -1456,7 +1606,7 @@ function renderModels() {
     tr.innerHTML = `
       <td class="model-id">${esc(m.id)}${isActive ? ' <span class="badge on-badge">worker</span>' : ""}</td>
       <td>${runnerBadge(m.runner)}</td>
-      <td>${esc(m.quant || "—")}</td>
+      <td>${esc(m.quant || "none")}</td>
       <td>${fmtSize(m.sizeBytes)}</td>
       <td class="model-acts">
         <button class="btn ${isActive ? "ghost" : "primary"} sm" data-launch="${esc(m.id)}" data-runner="${esc(m.runner || "")}">${isActive ? "reload" : "load"}</button>
@@ -1482,7 +1632,7 @@ async function deleteModel(btn) {
   const id = btn.dataset.del;
   const runner = btn.dataset.runner || "llama.cpp";
   if (state.snap && state.snap.worker && state.snap.worker.activeModel === id) {
-    toast("that model is the loaded worker — load a different one first");
+    toast("that model is the loaded worker. Load a different one first.");
     return;
   }
   const now = Date.now();
@@ -1547,7 +1697,7 @@ function renderTasks() {
   const tasks = s.tasks || {};
   const keys = Object.keys(tasks);
   if (!keys.length) {
-    wrap.innerHTML = `<span class="task" style="color:var(--faint)">Idle — no downloads in progress</span>`;
+    wrap.innerHTML = `<span class="task" style="color:var(--faint)">Idle. No downloads in progress.</span>`;
     renderTaskPill();
     return;
   }
@@ -1594,11 +1744,11 @@ function renderRunnerCards() {
     const dot = r.running ? "live" : r.detected ? "up" : "down";
     const rows = [
       ["binary", r.binary ? `<code>${esc(r.binary)}</code>` : "not detected"],
-      ["endpoint", r.endpoint ? `<code>${esc(r.endpoint)}</code>` : "—"],
+      ["endpoint", r.endpoint ? `<code>${esc(r.endpoint)}</code>` : "none"],
       ["models", String(r.modelCount || 0) + " on disk"],
     ];
     if (r.version) rows.push(["version", esc(r.version)]);
-    if (r.latencyMs != null) rows.push(["probe", r.latencyMs + " ms round-trip"]);
+    if (r.latencyMs != null) rows.push(["probe", r.latencyMs + " ms round trip"]);
     if (r.probeError) rows.push(["probe error", `<span class="bad">${esc(r.probeError)}</span>`]);
     if (r.loadedModels && r.loadedModels.length) {
       rows.push(["loaded", r.loadedModels.map((m) => esc(typeof m === "string" ? m : m.name || m.id || "")).join(", ")]);
@@ -1658,7 +1808,7 @@ async function loadLog() {
     const lines = out.lines || [];
     body.textContent = lines.length
       ? lines.join("\n")
-      : out.note || "no log yet — it is written when a worker is launched from here";
+      : out.note || "no log yet. It is written when a worker is launched from here";
     body.scrollTop = body.scrollHeight;
   } catch (err) {
     body.textContent = String(err.message || err);
@@ -1751,7 +1901,7 @@ $("worker-host-pull").addEventListener("click", async () => {
   if (!model) return;
   try {
     await api("/api/worker/pull", { method: "POST", body: JSON.stringify({ model }) });
-    toastOnce("worker-host-pull", "pulling " + model + " — this can take a few minutes");
+    toastOnce("worker-host-pull", "pulling " + model + ". This can take a few minutes");
     $("worker-host-pull-input").value = "";
   } catch (err) {
     toastOnce("worker-host-pull", "pull failed: " + String(err.message || err));
@@ -1799,16 +1949,16 @@ function renderWorkerStats() {
   }
   const w = st.worker;
   const ws = wstate(sw);
-  let stateRow = sw ? esc(sw.status) : esc(w.status || "—");
-  if (w.error) stateRow = "unreachable — " + esc(String(w.error).slice(0, 80));
+  let stateRow = sw ? esc(sw.status) : esc(w.status || "none");
+  if (w.error) stateRow = "unreachable: " + esc(String(w.error).slice(0, 80));
   else if (sw && !sw.alive && !["ready", "loaded"].includes(String(sw.status))) stateRow += " · endpoint unreachable";
   wrap.innerHTML = kvHtml([
     ["state", stateRow],
     ["memory", (w.memoryUsageMb || 0) + " MB"],
-    ["context", `${w.contextUsed || 0} / ${w.contextMax || "—"}`],
+    ["context", `${w.contextUsed || 0} / ${w.contextMax || "none"}`],
     ["tokens out", fmtNum(w.totalTokensGenerated)],
     ["avg latency", fmtDur(w.avgLatencyMs)],
-    ["model", esc(w.modelId || "—")],
+    ["model", esc(w.modelId || "none")],
   ]);
 }
 
@@ -1866,6 +2016,10 @@ const chat = {
   streaming: false,
   abort: null,
   lastMdRender: 0,
+  //: Follow the tail while tokens stream, until the reader scrolls away. A
+  //: remote answer can be thousands of tokens; pinning the view to the bottom
+  //: makes reading an earlier part impossible while it is still arriving.
+  follow: true,
 };
 
 // The select is rebuilt from the catalog /v1/models serves to clients, so the
@@ -1875,9 +2029,9 @@ function renderChatModels() {
   const sel = $("chat-model");
   if (!sel) return;
   const prev = sel.value;
-  const entries = [{ id: "router", label: "router (auto — worker first)" }];
+  const entries = [{ id: "router", label: "router (auto, worker first)" }];
   const w = (state.snap && state.snap.worker) || {};
-  if (w.activeModel) entries.push({ id: "local", label: "local worker — " + w.activeModel });
+  if (w.activeModel) entries.push({ id: "local", label: "local worker: " + w.activeModel });
   for (const m of state.models || []) {
     if (m.owned_by === "router") continue;
     const isLocal = m.owned_by === "local";
@@ -1902,8 +2056,8 @@ function routeHtml(r) {
   const modelName = r.model ? String(r.model).split("/").pop() : "worker";
   if (r.route === "remote") bits.push(`<span class="rchip remote">remote · ${esc(r.provider || "?")}/${esc(modelName)}</span>`);
   else if (r.route === "worker") bits.push(`<span class="rchip worker">worker · ${esc(modelName)}</span>`);
-  else if (r.route === "fallback") bits.push(`<span class="rchip fallback">stayed local${r.reason ? " — " + esc(r.reason) : ""}</span>`);
-  else if (r.route === "error") bits.push(`<span class="rchip error">failed${r.reason ? " — " + esc(r.reason) : ""}</span>`);
+  else if (r.route === "fallback") bits.push(`<span class="rchip fallback">stayed local${r.reason ? ": " + esc(r.reason) : ""}</span>`);
+  else if (r.route === "error") bits.push(`<span class="rchip error">failed${r.reason ? ": " + esc(r.reason) : ""}</span>`);
   const p = r.privacy;
   if (p) {
     const gen = Object.entries(p.generalised || {}).map(([k, n]) => `${k}×${n}`).join(", ");
@@ -1926,6 +2080,10 @@ function routeFromEvents(evs) {
       out.route = "remote";
       out.provider = d.provider;
       out.model = d.model || "";
+      // The brief is the question the worker wrote for the specialist. Shown
+      // with the answer so a delegated turn reads as a conversation, not an
+      // unexplained jump.
+      if (d.reason) out.brief = d.reason;
     } else if (ev.type === "privacy_sanitized" && !out.privacy) {
       out.privacy = { outcome: d.outcome, hits: d.hits || [], generalised: d.generalised || {} };
     } else if (ev.type === "delegation_result" && typeof d.cost === "number") {
@@ -1943,11 +2101,15 @@ function routeFromEvents(evs) {
 
 function renderChatLog() {
   const box = $("chat-log");
+  // A rebuild must not move the reader. If they are following the tail, land at
+  // the newest message; otherwise keep the viewport where it was.
+  const follow = chat.follow;
+  const previousTop = box.scrollTop;
   box.innerHTML = "";
   if (!chat.msgs.length) {
     const empty = document.createElement("div");
     empty.className = "chat-empty";
-    empty.textContent = "No messages yet. Send a request — each answer shows the route it took.";
+    empty.textContent = "No messages yet. Send a request. Each answer shows the route it took.";
     box.appendChild(empty);
     return;
   }
@@ -1974,10 +2136,20 @@ function renderChatLog() {
       line.className = "msg-route";
       line.innerHTML = routeHtml(m.route);
       el.appendChild(line);
+      if (m.route.brief) {
+        const brief = document.createElement("details");
+        brief.className = "msg-brief";
+        const head = document.createElement("summary");
+        head.textContent = "delegation query";
+        const body = document.createElement("p");
+        body.textContent = m.route.brief;
+        brief.append(head, body);
+        el.appendChild(brief);
+      }
     }
     box.appendChild(el);
   }
-  box.scrollTop = box.scrollHeight;
+  box.scrollTop = follow ? box.scrollHeight : previousTop;
 }
 
 function renderChatSendBtn() {
@@ -1999,6 +2171,9 @@ async function sendChat() {
   input.value = "";
   chat.lastMdRender = 0;
   chat.thread.push({ role: "user", content: text });
+  // Sending a message means the reader wants the answer: re-arm the tail
+  // follow, even if they had scrolled back into history.
+  chat.follow = true;
   chat.msgs.push({ role: "user", content: text, meta: null });
   chat.msgs.push({ role: "asst", content: "", meta: "thinking…" });
   renderChatLog();
@@ -2027,7 +2202,7 @@ async function sendChat() {
       signal: ab.signal,
     });
     if (res.status === 401) {
-      showTokenModal("token rejected — try again");
+      showTokenModal("token rejected. try again");
       throw new Error("auth");
     }
     if (!res.ok) {
@@ -2075,7 +2250,7 @@ async function sendChat() {
           }
         }
         if (metaEl) metaEl.textContent = "streaming…";
-        box.scrollTop = box.scrollHeight;
+        if (chat.follow) box.scrollTop = box.scrollHeight;
         if (obj.outfall) outfall = obj.outfall;
         if (obj.usage) {
           const u = obj.usage;
@@ -2094,7 +2269,12 @@ async function sendChat() {
       chat.msgs[chat.msgs.length - 1].meta = model + " · " + Math.round(performance.now() - t0) + "ms";
     }
     chat.msgs[chat.msgs.length - 1].content = answer;
-    chat.msgs[chat.msgs.length - 1].route = outfall || routeFromEvents(evWindow);
+    // The final chunk's route summary is authoritative; the event window fills
+    // in the brief if this gateway's summary did not carry it.
+    const eventRoute = routeFromEvents(evWindow);
+    const route = outfall ? { ...(eventRoute || {}), ...outfall } : eventRoute;
+    if (route && !route.brief && eventRoute && eventRoute.brief) route.brief = eventRoute.brief;
+    chat.msgs[chat.msgs.length - 1].route = route;
     chat.thread.push({ role: "assistant", content: answer });
     renderChatLog();
   } catch (err) {
@@ -2127,9 +2307,20 @@ $("chat-clear").addEventListener("click", () => {
   if (chat.abort) chat.abort.abort();
   chat.thread = [];
   chat.msgs = [];
+  chat.follow = true;
   renderChatLog();
   renderChatSendBtn();
 });
+// Follow the tail only while the reader is at the tail. Scrolling up during a
+// long remote answer has to stay where the reader put it.
+$("chat-log").addEventListener(
+  "scroll",
+  () => {
+    const box = $("chat-log");
+    chat.follow = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  },
+  { passive: true }
+);
 $("chat-input").addEventListener("input", () => {
   const el = $("chat-input");
   el.style.height = "auto";
@@ -2143,7 +2334,8 @@ const EV_LABEL = {
   knowledge_hit: "knowledge", delegation_sent: "delegate", delegation_result: "remote",
   privacy_sanitized: "privacy", tool_args_rehydrated: "tools",
   fallback: "fallback", quota_skip: "quota", budget_skip: "budget",
-  brief_incomplete: "brief",
+  brief_incomplete: "brief", request: "request",
+  context_compacted: "context",
   cost_update: "cost", error: "error", text: "worker",
 };
 
@@ -2168,7 +2360,16 @@ function evText(t, d) {
     case "ask_rejected": return `<b>${esc(d.goal || "ask")}</b> rejected: ${esc(d.reason || "")}`;
     case "knowledge_hit": return `note <b>${esc(d.signature)}</b> (uses ${d.uses})`;
     case "delegation_sent": return esc(d.reason || "delegated");
-    case "delegation_result": return `${esc(d.summary || "done")}${d.success ? "" : " — FAILED"}`;
+    case "delegation_result": return `${esc(d.summary || "done")}${d.success ? "" : ": FAILED"}`;
+    case "context_compacted": {
+      const bits = [];
+      if (d.droppedMessages) bits.push(`${d.droppedMessages} msg dropped`);
+      if (d.compactedResults) bits.push(`${d.compactedResults} result${d.compactedResults === 1 ? "" : "s"} bounded`);
+      if (d.compactedTools) bits.push("schemas shortened");
+      if ((d.prunedTools || []).length) bits.push(`${d.prunedTools.length} tool(s) narrowed`);
+      const what = bits.join(" · ") || "state prepared";
+      return `worker context ${d.estimatedTokens}/${d.budgetTokens} tokens · ${esc(what)}`;
+    }
     case "privacy_sanitized": {
       const gen = Object.entries(d.generalised || {}).map(([k, n]) => `${k}×${n}`).join(", ");
       const hits = (d.hits || []).map((h) => `${h.label || h.kind || "hit"}×${h.count || 1}`).join(", ");
@@ -2186,9 +2387,18 @@ function evText(t, d) {
       const what = d.phrase ? `brief refers to <b>${esc(d.phrase)}</b>` : "brief points outward";
       if (d.action === "attached") {
         const cut = d.omittedChars ? `, ${d.omittedChars} omitted` : "";
-        return `${what} — attached ${d.attachedChars || 0} chars of material${cut}`;
+        return `${what}: attached ${d.attachedChars || 0} chars of material${cut}`;
       }
-      return `${what} — worker asked to rewrite it`;
+      return `${what}: worker asked to rewrite it`;
+    }
+    case "request": {
+      if (d.phase === "start") {
+        const what = d.turn === "tool" ? "tool relay" : d.private ? "private turn" : "one worker turn";
+        return `started · ${what}`;
+      }
+      const who = [d.provider, d.model].filter(Boolean).join("/");
+      const ms = fmtMs(d.elapsedMs);
+      return `${esc(d.path || "end")}${who ? " → " + esc(who) : ""}${ms ? " · " + esc(ms) : ""}`;
     }
     case "error": return esc(d.error || "error");
     case "text": return esc((d.text || "").slice(0, 220));
@@ -2216,8 +2426,8 @@ function renderConsole() {
   const visible = state.events.filter((ev) => evFilter(ev.type));
   if (!visible.length) {
     box.innerHTML = state.events.length
-      ? `<div class="empty">Nothing matches this filter — <button class="btn ghost sm" id="ev-reset">show all ${state.events.length}</button></div>`
-      : `<div class="empty">Waiting for traffic. Chat or hit the API — events show up here.</div>`;
+      ? `<div class="empty">Nothing matches this filter. <button class="btn ghost sm" id="ev-reset">show all ${state.events.length}</button></div>`
+      : `<div class="empty">Waiting for traffic. Chat or hit the API. Events show up here.</div>`;
     const reset = $("ev-reset");
     if (reset) reset.addEventListener("click", () => setEvFilter("all"));
     return;
@@ -2252,7 +2462,7 @@ async function connectEvents() {
   try {
     const res = await fetch("/api/events", { headers });
     if (res.status === 401) {
-      showTokenModal("token rejected — try again");
+      showTokenModal("token rejected. try again");
       reconnect = false;
     } else if (!res.ok || !res.body) {
       throw new Error("events " + res.status);
@@ -2345,10 +2555,10 @@ function renderAudit() {
     tr.innerHTML = `
       <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(e.timestamp))}</td>
       <td>${esc(e.kind || "privacy")}</td>
-      <td class="model-id">${esc(e.taskId || "—")}</td>
-      <td>${esc(e.targetProvider || "—")}<span style="color:var(--faint)">/${esc(e.targetModel || "?")}</span></td>
-      <td><span class="outcome ${outcomeClass(e.outcome)}">${esc(e.outcome || "—")}</span></td>
-      <td>${hits ? `<span class="badge">${esc(hits)}</span>` : "—"}</td>
+      <td class="model-id">${esc(e.taskId || "none")}</td>
+      <td>${esc(e.targetProvider || "none")}<span style="color:var(--faint)">/${esc(e.targetModel || "?")}</span></td>
+      <td><span class="outcome ${outcomeClass(e.outcome)}">${esc(e.outcome || "none")}</span></td>
+      <td>${hits ? `<span class="badge">${esc(hits)}</span>` : "none"}</td>
       <td style="white-space:nowrap">${e.messagesIn || 0} in / ${e.messagesOut || 0} out · ${fmtSize(e.charsIn || 0)} → ${fmtSize(e.charsOut || 0)}</td>`;
     rows.appendChild(tr);
   }
@@ -2398,7 +2608,7 @@ function renderDecisions() {
   const modes = s.byMode || {};
   $("decisions-summary").textContent =
     (modes.answer || 0) + " answer · " + (modes.help || 0) + " help · " + (modes.delegate || 0) +
-    " delegate · avg complexity " + (typeof s.avgComplexity === "number" ? s.avgComplexity.toFixed(2) : "—") +
+    " delegate · avg complexity " + (typeof s.avgComplexity === "number" ? s.avgComplexity.toFixed(2) : "none") +
     " · " + (s.lessonCandidates || 0) + " lesson candidates";
   $("decisions-empty").classList.toggle("hidden", records.length > 0);
   for (const r of records) {
@@ -2412,13 +2622,13 @@ function renderDecisions() {
     tr.innerHTML = `
       <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(r.ts))}</td>
       <td>${esc((r.turn || {}).kind || "?")}${(r.turn || {}).tools ? " · " + (r.turn || {}).tools + " tools" : ""}</td>
-      <td style="white-space:nowrap">${typeof inferred.score === "number" ? inferred.score.toFixed(2) : "—"}${declared ? " · declared" : ""}</td>
-      <td class="model-id">${esc((inferred.signals || []).join(", ") || "—")}</td>
+      <td style="white-space:nowrap">${typeof inferred.score === "number" ? inferred.score.toFixed(2) : "none"}${declared ? " · declared" : ""}</td>
+      <td class="model-id">${esc((inferred.signals || []).join(", ") || "none")}</td>
       <td><span class="badge">${esc(d.mode || "?")}</span></td>
-      <td>${esc(d.reason || "—")}</td>
-      <td>${esc(o.kind || "—")}${o.recovered ? " · after failure" : ""}${o.latencyMs != null ? " · " + o.latencyMs + " ms" : ""}</td>
-      <td style="white-space:nowrap">${x.tier ? esc(x.tier) + " · " + (x.chars || 0) + " chars · " + pct(x.keptFraction) : "—"}</td>
-      <td>${lesson.candidate ? '<span class="badge">' + esc(lesson.state || "candidate") + "</span>" : "—"}</td>`;
+      <td>${esc(d.reason || "none")}</td>
+      <td>${esc(o.kind || "none")}${o.recovered ? " · after failure" : ""}${o.latencyMs != null ? " · " + o.latencyMs + " ms" : ""}</td>
+      <td style="white-space:nowrap">${x.tier ? esc(x.tier) + " · " + (x.chars || 0) + " chars · " + pct(x.keptFraction) : "none"}</td>
+      <td>${lesson.candidate ? '<span class="badge">' + esc(lesson.state || "candidate") + "</span>" : "none"}</td>`;
     rows.appendChild(tr);
   }
 }
@@ -2429,19 +2639,27 @@ $("decisions-refresh").addEventListener("click", loadDecisions);
 
 /* ------------------------------------------------------------- usage tab */
 
-async function loadUsage() {
+async function loadUsage(quiet, force) {
   try {
     const out = await api("/api/usage?days=14");
     if (!out) return;
+    // Same rule as the other pollers: identical totals do not need a repaint.
+    // `force` is for the refresh button, where a click must visibly do something.
+    const sig = JSON.stringify(out);
+    if (!force && sig === state.usageSig) return;
+    state.usageSig = sig;
     state.usage = out;
     renderUsage();
+    // The overview's Calls/Tokens/Spend read these durable totals, so a
+    // refresh here has to repaint them too.
+    renderKpis();
   } catch (err) {
-    toastOnce("usage", "usage: " + String(err.message || err));
+    if (!quiet) toastOnce("usage", "usage: " + String(err.message || err));
   }
 }
 
 function fmtMoney(v) {
-  if (typeof v !== "number") return "—";
+  if (typeof v !== "number") return "none";
   if (v && Math.abs(v) < 1) return "$" + v.toFixed(4);
   return "$" + v.toFixed(2);
 }
@@ -2451,17 +2669,27 @@ function renderUsage() {
   const t = u.totals || {};
   const providers = Object.entries(u.providers || {});
   // KPIs read like the overview's: one row, the four numbers a person asks first.
+  // Requests first: that is the number a person means when they ask how much
+  // they used it. Model calls are the second row, because one delegated turn
+  // can make several.
+  const callCount = (t.workerCalls ?? 0) + (t.remoteCalls ?? 0);
+  const turnCount = Number.isFinite(t.requests) ? t.requests : callCount;
   $("usage-kpis").innerHTML = `
-    <div class="kpi"><span class="k">Calls</span><span class="v">${fmtNum((t.workerCalls ?? 0) + (t.remoteCalls ?? 0))}</span><span class="s">${fmtNum(t.workerCalls ?? 0)} local · ${fmtNum(t.remoteCalls ?? 0)} remote</span></div>
+    <div class="kpi"><span class="k">Requests</span><span class="v">${fmtNum(turnCount)}</span><span class="s">turns served · ${fmtNum(t.errors ?? 0)} failed</span></div>
+    <div class="kpi"><span class="k">Model calls</span><span class="v">${fmtNum(callCount)}</span><span class="s">${fmtNum(t.workerCalls ?? 0)} local · ${fmtNum(t.remoteCalls ?? 0)} remote</span></div>
     <div class="kpi"><span class="k">Tokens</span><span class="v">${fmtNum((t.workerTokensIn ?? 0) + (t.workerTokensOut ?? 0) + (t.remoteTokensIn ?? 0) + (t.remoteTokensOut ?? 0))}</span><span class="s">in/out across both tiers</span></div>
-    <div class="kpi"><span class="k">Remote cost</span><span class="v">${esc(fmtMoney(t.remoteCost ?? 0))}</span><span class="s">local turns are free by design</span></div>
-    <div class="kpi"><span class="k">Errors</span><span class="v">${fmtNum(t.errors ?? 0)}</span><span class="s">failed turns in the log</span></div>`;
+    <div class="kpi"><span class="k">Remote cost</span><span class="v">${esc(fmtMoney(t.remoteCost ?? 0))}</span><span class="s">local turns are free by design</span></div>`;
   $("usage-range").textContent = "last " + (u.days || 14) + " days";
   renderUsageChart(u);
   renderUsageDonut(u);
   renderUsageProviderBars(u);
+  // Name the scope: the tab's totals span the log's window, the overview's
+  // session number is this process. Saying both stops them reading as a
+  // contradiction after a restart.
+  const sessionCalls = (((state.status || {}).cost || {}).total || {}).calls || 0;
+  const scope = sessionCalls ? ` · this session: ${fmtNum(sessionCalls)} calls` : "";
   $("usage-summary").textContent =
-    u.path && u.path !== "null.requests.jsonl" ? "log: " + esc(u.path) : "no request log configured";
+    (u.path && u.path !== "null.requests.jsonl" ? "log: " + u.path : "no request log configured") + scope;
   $("usage-count").textContent = providers.length + " provider" + (providers.length === 1 ? "" : "s");
   $("usage-empty").classList.toggle("hidden", providers.length > 0);
   const rows = $("usage-rows");
@@ -2471,7 +2699,7 @@ function renderUsage() {
     tr.innerHTML = `
       <td class="model-id">${esc(name)}</td>
       <td>${fmtNum(p.calls ?? 0)}</td>
-      <td>${(p.failed ?? 0) > 0 ? `<span class="badge">${fmtNum(p.failed)}</span>` : "—"}</td>
+      <td>${(p.failed ?? 0) > 0 ? `<span class="badge">${fmtNum(p.failed)}</span>` : "none"}</td>
       <td>${fmtNum(p.tokensIn ?? 0)}</td>
       <td>${fmtNum(p.tokensOut ?? 0)}</td>
       <td>${esc(fmtMoney(p.cost ?? 0))}</td>`;
@@ -2486,7 +2714,7 @@ function renderUsage() {
     const tr = document.createElement("tr");
     const width = Math.max((point.share ?? 0) * 100, point.tokens ? 2 : 0);
     tr.innerHTML = `
-      <td class="model-id" style="white-space:nowrap">${esc(point.day || "—")}</td>
+      <td class="model-id" style="white-space:nowrap">${esc(point.day || "none")}</td>
       <td>${fmtNum(point.calls ?? 0)}</td>
       <td style="white-space:nowrap">${fmtNum(point.tokens ?? 0)}</td>
       <td style="width:42%">
@@ -2577,28 +2805,90 @@ function renderUsageDonut(u) {
 function renderUsageProviderBars(u) {
   const el = $("usage-provider-bars");
   if (!el) return;
-  const providers = Object.entries(u.providers || {});
-  if (!providers.length) {
-    el.innerHTML = '<div class="chart-empty" style="min-height:90px">No remote provider has crossed yet — local turns are free by design.</div>';
+  const t = u.totals || {};
+  // The local worker is a tier, not an absence of one. Leaving it out made this
+  // panel empty on the one machine that had done the most work.
+  const rows = [];
+  const workerCalls = Number(t.workerCalls || 0);
+  if (workerCalls) {
+    rows.push({
+      name: "local worker",
+      calls: workerCalls,
+      tokensIn: Number(t.workerTokensIn || 0),
+      tokensOut: Number(t.workerTokensOut || 0),
+      cost: 0,
+      failed: 0,
+      local: true,
+    });
+  }
+  for (const [name, p] of Object.entries(u.providers || {})) {
+    rows.push({
+      name,
+      calls: Number(p.calls || 0),
+      tokensIn: Number(p.tokensIn || 0),
+      tokensOut: Number(p.tokensOut || 0),
+      cost: Number(p.cost || 0),
+      failed: Number(p.failed || 0),
+      local: false,
+    });
+  }
+  if (!rows.length) {
+    el.innerHTML = '<div class="chart-empty" style="min-height:90px">No calls recorded yet. The first request appears here as it finishes.</div>';
     return;
   }
-  const totalCalls = Math.max(1, providers.reduce((n, [, p]) => n + Number(p.calls || 0), 0));
-  el.innerHTML = providers
-    .map(([name, p]) => {
-      const calls = Number(p.calls || 0);
-      const share = calls / totalCalls;
+  const totalCalls = Math.max(1, rows.reduce((n, r) => n + r.calls, 0));
+  el.innerHTML = rows
+    .map((r) => {
+      const share = r.calls / totalCalls;
       const width = Math.max(2, share * 100);
-      const failed = Number(p.failed || 0);
       return `<div class="pbar-row">
-        <div class="pbar-head"><b>${esc(name)}</b><span>${fmtNum(p.tokensIn || 0)} in · ${fmtNum(p.tokensOut || 0)} out</span>
-          <span class="pbar-num">${fmtNum(calls)} calls · ${(share * 100).toFixed(0)}%${failed ? " · " + failed + " failed" : ""} · ${esc(fmtMoney(p.cost || 0))}</span></div>
-        <div class="pbar-track"><div class="pbar-fill${failed ? " bad" : ""}" style="width:${width.toFixed(1)}%"></div></div>
+        <div class="pbar-head"><b>${esc(r.name)}</b><span>${fmtNum(r.tokensIn)} in · ${fmtNum(r.tokensOut)} out</span>
+          <span class="pbar-num">${fmtNum(r.calls)} calls · ${(share * 100).toFixed(0)}%${r.failed ? " · " + r.failed + " failed" : ""} · ${r.local ? "free" : esc(fmtMoney(r.cost))}</span></div>
+        <div class="pbar-track"><div class="pbar-fill${r.failed ? " bad" : ""}" style="width:${width.toFixed(1)}%"></div></div>
       </div>`;
     })
     .join("");
 }
 
-$("usage-refresh").addEventListener("click", loadUsage);
+$("usage-refresh").addEventListener("click", () => loadUsage(false, true));
+
+// Clearing the history is destructive, so it takes two clicks within five
+// seconds. The endpoint behind it also requires x-confirm-danger, which means a
+// stray form post cannot wipe the numbers even if this button is bypassed.
+const usageClear = { armed: false, timer: null };
+function armUsageClear(on) {
+  const btn = $("usage-clear");
+  if (!btn) return;
+  usageClear.armed = on;
+  btn.textContent = on ? "click again to clear" : "clear stats";
+  btn.classList.toggle("danger", on);
+  if (usageClear.timer) clearTimeout(usageClear.timer);
+  if (on) usageClear.timer = setTimeout(() => armUsageClear(false), 5000);
+}
+
+$("usage-clear").addEventListener("click", async () => {
+  if (state.snap && state.snap.readOnly) {
+    toast("read only gateway: usage is view only");
+    return;
+  }
+  if (!usageClear.armed) {
+    armUsageClear(true);
+    return;
+  }
+  armUsageClear(false);
+  try {
+    const out = await api("/api/usage/reset", {
+      method: "POST",
+      headers: { "x-confirm-danger": "true" },
+    });
+    state.usage = null;
+    state.usageSig = null;
+    await loadUsage(false, true);
+    toast(out && out.archived ? "usage cleared. Previous log archived." : "usage cleared.");
+  } catch (err) {
+    toast("clear failed: " + String(err.message || err));
+  }
+});
 
 async function loadCrossings() {
   try {
@@ -2614,7 +2904,7 @@ async function loadCrossings() {
 }
 
 function pct(v) {
-  return typeof v === "number" ? (v * 100).toFixed(1) + "%" : "—";
+  return typeof v === "number" ? (v * 100).toFixed(1) + "%" : "none";
 }
 
 function renderCrossings() {
@@ -2632,17 +2922,17 @@ function renderCrossings() {
     const tr = document.createElement("tr");
     const cost = typeof r.costCrossed === "number"
       ? "$" + r.costCrossed.toFixed(6) + " vs $" + Number(r.costFull || 0).toFixed(6)
-      : "—";
+      : "none";
     tr.innerHTML = `
       <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(r.timestamp))}</td>
       <td><span class="badge">${esc(r.event || "?")}</span></td>
-      <td class="model-id">${esc(r.taskId || "—")}</td>
-      <td>${esc(r.provider || "—")}<span style="color:var(--faint)">/${esc(r.model || "?")}</span></td>
+      <td class="model-id">${esc(r.taskId || "none")}</td>
+      <td>${esc(r.provider || "none")}<span style="color:var(--faint)">/${esc(r.model || "?")}</span></td>
       <td>${esc(pct(r.keptFraction))}</td>
       <td style="white-space:nowrap">${r.crossedChars || 0} / ${r.payloadChars || 0}</td>
       <td style="white-space:nowrap">${r.tokensCrossed || 0} vs ${r.tokensFull || 0}</td>
       <td style="white-space:nowrap">${esc(cost)}</td>
-      <td>${r.ok === true ? "ok" : r.ok === false ? "failed" : "—"}${r.latencyMs != null ? " · " + r.latencyMs + " ms" : ""}</td>`;
+      <td>${r.ok === true ? "ok" : r.ok === false ? "failed" : "none"}${r.latencyMs != null ? " · " + r.latencyMs + " ms" : ""}</td>`;
     if (r.payload) {
       tr.style.cursor = "pointer";
       tr.addEventListener("click", () => {
@@ -2761,7 +3051,7 @@ function renderSettings(cfg) {
     "Worker",
     "The model that answers first. It takes one turn; the harness owns the loop.",
     `<div class="set-grid">
-      ${setField("Provider", `<select id="set-local-provider">${setOptions([["completions", "llama.cpp / completions"], ["openai", "OpenAI-compatible (Guide only)"]], local.provider)}</select>`, "A templating host cannot relay tool calls.")}
+      ${setField("Provider", `<select id="set-local-provider">${setOptions([["completions", "llama.cpp / completions"], ["openai", "OpenAI compatible (Guide only)"]], local.provider)}</select>`, "A templating host cannot relay tool calls.")}
       ${setField("Model path", setInput("set-local-model", local.modelPath, "text", "phi4-mini-instruct-q4_k_m.gguf"))}
       ${setField("Base URL", setInput("set-local-base", local.baseUrl, "text", "http://127.0.0.1:8899/v1"))}
       ${setField("Context size", setInput("set-local-ctx", local.nCtx, "number"))}
@@ -2776,13 +3066,13 @@ function renderSettings(cfg) {
           (p, i) => `<div class="set-provider">
         <div class="set-provider-head"><b>${esc(p.name)}</b><span class="badge">${esc(p.type)}</span>${p.enabled ? '<span class="badge">enabled</span>' : ""}</div>
         <div class="set-grid">
-          ${setField("Type", `<select id="set-prov-${i}-type">${setOptions([["openai-compat", "OpenAI-compatible"], ["anthropic", "Anthropic"]], p.type)}</select>`)}
+          ${setField("Type", `<select id="set-prov-${i}-type">${setOptions([["openai-compat", "OpenAI compatible"], ["anthropic", "Anthropic"]], p.type)}</select>`)}
           ${setField("Base URL", setInput(`set-prov-${i}-base`, p.baseUrl, "text", "https://api.example.com/v1"))}
           ${setField("Models (comma separated)", setInput(`set-prov-${i}-models`, (p.models || []).join(", ")))}
           ${setField("Default model", setInput(`set-prov-${i}-default`, p.defaultModel))}
           ${setField("Input $ / Mtok", setInput(`set-prov-${i}-in`, p.pricing?.inputPerMtok ?? 0, "number"))}
           ${setField("Output $ / Mtok", setInput(`set-prov-${i}-out`, p.pricing?.outputPerMtok ?? 0, "number"))}
-          ${setField("API key", setInput(`set-prov-${i}-key`, "", "password", p.apiKeySet ? "set — leave blank to keep" : "not set"))}
+          ${setField("API key", setInput(`set-prov-${i}-key`, "", "password", p.apiKeySet ? "set, leave blank to keep" : "not set"))}
           ${setField("State", setSwitch(`set-prov-${i}-enabled`, p.enabled, "Enabled", "Off keeps the row but routes nothing to it."))}
         </div>
       </div>`
@@ -2792,13 +3082,13 @@ function renderSettings(cfg) {
 
   const delegationSection = setSection(
     "Delegation",
-    "Where a worker-authored brief goes, and the bounds on one call.",
+    "Where a brief written by the worker goes, and the bounds on one call.",
     `<div class="set-grid">
       ${setField("Max cost ($/call)", setInput("set-delegation-cost", delegation.defaults?.maxCost ?? 0.1, "number", "0.10"))}
       ${setField("Max iterations", setInput("set-delegation-iters", delegation.defaults?.maxIterations ?? 3, "number"))}
       ${setField("Timeout (seconds)", setInput("set-delegation-timeout", delegation.defaults?.timeoutSec ?? 120, "number"))}
     </div>
-    <div style="margin-top:12px"><div class="set-field"><span>Targets — task pattern → provider / model</span>${targetList("delegation", delegation.targets || [])}</div></div>
+    <div style="margin-top:12px"><div class="set-field"><span>Targets: task pattern → provider / model</span>${targetList("delegation", delegation.targets || [])}</div></div>
     <div style="margin-top:12px"><div class="set-field"><span>Fallbacks</span>${targetList("fallback", delegation.fallback || [])}</div></div>`
   );
 
@@ -2809,7 +3099,7 @@ function renderSettings(cfg) {
       ${setSwitch("set-privacy-enabled", privacy.enabled !== false, "Privacy gate enabled", "Deterministic generalise → redact → rescan → block.")}
       ${setSwitch("set-privacy-block", privacy.blockOnCritical !== false, "Block on critical", "Refuse the crossing if critical information survives redaction.")}
       ${setSwitch("set-privacy-private", !!privacy.defaultPrivate, "Default private", "Every request stays local unless it says otherwise.")}
-      ${setSwitch("set-privacy-raw", !!privacy.auditRawMatches, "Store raw matches", "Owner-only audit values; the API still masks them when read.")}
+      ${setSwitch("set-privacy-raw", !!privacy.auditRawMatches, "Store raw matches", "Owner only audit values; the API still masks them when read.")}
     </div>
     <div class="set-grid" style="margin-top:12px">
       ${setField("Rehydrate tool args", `<select id="set-privacy-rehydrate">${setOptions([["always", "always"], ["never", "never"], ["safe-tools", "safe tools only"]], privacy.rehydrateToolArgs || "always")}</select>`)}
@@ -2824,7 +3114,7 @@ function renderSettings(cfg) {
     "Teacher (ASK / guide)",
     "Mode 1: the worker borrows instruction instead of sending the work away.",
     `<div class="set-grid">
-      ${setField("Auto ask", `<select id="set-teacher-auto">${setOptions([["off", "off — user-triggered only"], ["on-tool-error", "on a failed tool"]], teacher.autoAsk || "off")}</select>`)}
+      ${setField("Auto ask", `<select id="set-teacher-auto">${setOptions([["off", "off, user triggered only"], ["on-tool-error", "on a failed tool"]], teacher.autoAsk || "off")}</select>`)}
       ${setField("Max asks per task", setInput("set-teacher-asks", teacher.maxAsksPerTask ?? 2, "number"))}
       ${setField("Max instruction tokens", setInput("set-teacher-tokens", teacher.maxOutputTokens ?? 800, "number"))}
     </div>
@@ -2864,7 +3154,7 @@ function renderSettings(cfg) {
 
   const promptSection = setSection(
     "Worker system prompt",
-    "Prepended to the built-in worker instructions. Leave empty to use the product prompt.",
+    "Prepended to the built in worker instructions. Leave empty to use the product prompt.",
     `<div class="set-field"><textarea id="set-system-prompt" spellcheck="false" placeholder="You are the local worker inside Outfall…">${esc(cfg.systemPrompt || "")}</textarea></div>`
   );
 
@@ -3135,7 +3425,7 @@ async function applySettingsPatch(patch, force, errorId) {
     renderSettings(out);
     renderPolicy(out);
     const ro = state.snap ? state.snap.readOnly : false;
-    $("cfg-status").textContent = ro ? "read-only gateway — settings are view-only" : "saved · provider keys are masked";
+    $("cfg-status").textContent = ro ? "read only gateway, settings are view only" : "saved · provider keys are masked";
     toast("settings saved");
     refreshAll("providers");
   } catch (err) {
@@ -3163,7 +3453,7 @@ async function loadConfig() {
     renderSettings(cfg);
     renderPolicy(cfg);
     const ro = state.snap ? state.snap.readOnly : false;
-    $("cfg-status").textContent = ro ? "read-only gateway — settings are view-only" : "loaded from disk · provider keys are masked";
+    $("cfg-status").textContent = ro ? "read only gateway, settings are view only" : "loaded from disk · provider keys are masked";
   } catch (err) {
     toast(String(err.message || err));
   }
@@ -3178,7 +3468,7 @@ function renderPolicy(cfg) {
   const d = cfg.delegation || {};
   items.push(["delegation", `${(d.targets || []).length} targets · ${(d.fallback || []).length} fallbacks`]);
   const l = cfg.local || {};
-  items.push(["worker", `${esc(l.provider || "—")} · ${esc(l.modelPath || "—")}${l.apiKeySet ? " · key set" : ""}`]);
+  items.push(["worker", `${esc(l.provider || "none")} · ${esc(l.modelPath || "none")}${l.apiKeySet ? " · key set" : ""}`]);
   items.push(["remotes", `${(cfg.providers || []).filter((x) => x.enabled).length} enabled / ${(cfg.providers || []).length}`]);
   const teacher = cfg.teacher || {};
   items.push(["teacher", `${(teacher.targets || []).length} targets · ${esc(teacher.autoAsk || "off")}`]);
@@ -3346,7 +3636,7 @@ async function wizSkip() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ skipped: true }),
     });
-    toast("setup skipped — the command center is fully unlocked");
+    toast("setup skipped. The command center is fully unlocked.");
     wizClose();
   } catch (err) {
     toast(String(err.message || err));
@@ -3372,7 +3662,7 @@ function renderWiz() {
   $("sw-next").classList.toggle("hidden", wiz.step !== 2);
   $("sw-next").textContent = wiz.model ? "finish →" : "pick a model first";
   if (wiz.step === 1) {
-    $("sw-step-label").textContent = "1 of 3 — pick a local runner";
+    $("sw-step-label").textContent = "Step 1 of 3: pick a local runner";
     $("sw-bar-fill").style.width = "33%";
     body.innerHTML = renderWizRunners();
     const cards = body.querySelectorAll(".sw-provider[data-id]");
@@ -3418,7 +3708,7 @@ function renderWiz() {
     return;
   }
   if (wiz.step === 2) {
-    $("sw-step-label").textContent = "2 of 3 — pick a model";
+    $("sw-step-label").textContent = "Step 2 of 3: pick a model";
     $("sw-bar-fill").style.width = "66%";
     body.innerHTML = renderWizModels();
     const rows = body.querySelectorAll(".sw-model[data-model]");
@@ -3441,7 +3731,7 @@ function renderWiz() {
     }
     return;
   }
-  $("sw-step-label").textContent = "3 of 3 — start the worker";
+  $("sw-step-label").textContent = "Step 3 of 3: start the worker";
   $("sw-bar-fill").style.width = "100%";
   body.innerHTML = renderWizRun();
   const go = $("sw-run");
@@ -3461,7 +3751,7 @@ function renderWizRunners() {
   const prov = state.setup ? state.setup.providers || [] : [];
   const readOnly = state.setup ? state.setup.readOnly : false;
   if (!prov.length) {
-    return `<div class="empty">no runner information — check the gateway token</div>`;
+    return `<div class="empty">no runner information. Check the gateway token.</div>`;
   }
   const html = prov.map((p) => {
     const t = wizTaskStatus(p.id);
@@ -3493,7 +3783,7 @@ function renderWizRunners() {
       <div class="sw-p-acts">${btns.join("")}</div>
     </div>`;
   }).join("");
-  return `<div class="sw-hint">everything the router needs to run local is one of these. Already installed? Just pick it — installing from here is optional.</div>
+  return `<div class="sw-hint">everything the router needs to run local is one of these. Already installed? Just pick it. Installing from here is optional.</div>
           <div class="sw-runners">${html}</div>`;
 }
 
@@ -3531,7 +3821,7 @@ function renderWizModels() {
         <span class="sw-m-size">${runnerBadge(m.runner)} · ${fmtSize(m.size)}</span>
       </div>`).join("");
   }
-  return `<div class="sw-hint">these run on <b>${esc(wiz.provider)}</b> — all open-source. Pick one and the wizard will fetch + launch it.</div>
+  return `<div class="sw-hint">these run on <b>${esc(wiz.provider)}</b> . All open source. Pick one and the wizard will fetch + launch it.</div>
           <input id="sw-model-search" class="search" style="width:100%" placeholder="filter models…" spellcheck="false">
           <div class="sw-models">${rows.join("")}</div>
           ${existingHtml}`;
@@ -3651,7 +3941,7 @@ $("sw-skip").addEventListener("click", wizSkip);
 $("setup-btn").addEventListener("click", () => {
   loadSetup().then(() => {
     if (state.setup && state.setup.readOnly) {
-      toast("this gateway is read-only — setup is disabled");
+      toast("this gateway is read only, setup is disabled");
       return;
     }
     wizOpen();
@@ -3726,14 +4016,14 @@ function init() {
   loadConnect();
   renderEventsTabBadge();
   renderAuditTabBadge();
-  setInterval(() => loadSnapshot(true), 4000);
-  setInterval(() => loadStatus(true), 10000);
-  // Usage reads the request log, which changes on every turn — poll it while
-  // the tab is open instead of only on the tab switch, or the provider share
-  // looks frozen after the first load.
-  setInterval(() => {
-    if (state.tab === "usage" && !document.hidden && !state.quitted) loadUsage();
-  }, 5000);
+  const build = $("ui-build");
+  if (build) build.textContent = UI_BUILD;
+  // Live traffic arrives over SSE and marks what it invalidated. These slow
+  // polls only catch state that emits no event (worker health, a runner
+  // finishing), and both no-op when the payload is unchanged, so a background
+  // refresh no longer repaints the page under the cursor.
+  setInterval(() => loadSnapshot(true), 20000);
+  setInterval(() => loadStatus(true), 30000);
   // Keep the audit table current while it is open even with no traffic.
   setInterval(() => {
     if (state.tab === "audit" && !document.hidden && !state.quitted) loadAudit();

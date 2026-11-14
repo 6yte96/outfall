@@ -951,39 +951,77 @@ tr.row-active .model-id { font-weight: 600; }
 
 /* ------------------------------------------------------------- chat */
 
-.chat-card { display: flex; flex-direction: column; height: calc(100vh - 220px); min-height: 420px; }
+/* Chat is a reading surface, not a card: no border, no panel background, no
+   bubbles. The conversation is a centred column and the composer sits on the
+   bottom edge, the way a chat with a model is normally read. */
+#tab-chat .chat-card {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 208px);
+  min-height: 460px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+#tab-chat .page-head { max-width: 900px; margin: 0 auto 10px; }
 .chat-card .card-head { flex: none; }
 .chat-log {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 20px;
-  background: var(--bg-alt);
+  gap: 0;
+  /* One reading column: messages and composer share the same 880px measure,
+     with no panel around either of them. */
+  padding: 4px max(16px, calc((100% - 880px) / 2)) 18px;
+  background: transparent;
+  border: 0;
 }
-.chat-empty { align-self: center; margin: auto; color: var(--subtle); font-size: 12.5px; text-align: center; }
-.msg { max-width: 78%; padding: 10px 14px; white-space: pre-wrap; word-break: break-word; }
+.chat-empty {
+  align-self: center;
+  margin: auto;
+  max-width: 420px;
+  color: var(--subtle);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}
+.msg {
+  width: 100%;
+  margin: 0;
+  padding: 16px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg + .msg { padding-top: 8px; }
 .msg.user {
-  align-self: flex-end;
-  background: var(--brand);
-  color: #fff;
-  border-radius: 14px 14px 4px 14px;
-  box-shadow: var(--shadow-warm);
+  max-width: 82%;
+  margin-left: auto;
+  color: var(--muted);
+  text-align: right;
 }
+.msg.user .msg-body { white-space: pre-wrap; }
 .msg.asst {
-  align-self: flex-start;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 4px 14px 14px 14px;
-  box-shadow: var(--shadow-soft);
+  color: var(--text);
+  text-align: left;
 }
-.msg.asst::before { content: ""; display: inline-block; width: 3px; height: 1em; margin-right: 7px; border-radius: 2px; background: var(--brand); vertical-align: -2px; }
 .msg.streaming .msg-body::after { content: "▍"; color: var(--brand); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .msg-meta { margin-top: 6px; font-family: var(--mono); font-size: 10px; color: var(--subtle); }
 .msg.user .msg-meta { color: rgba(255, 255, 255, 0.68); }
 .msg-route { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+/* The worker-authored question the specialist was asked, beside the answer. */
+.msg-brief {
+  margin-top: 7px;
+  padding-left: 9px;
+  border-left: 2px solid var(--border);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.msg-brief summary { cursor: pointer; color: var(--subtle); }
+.msg-brief p { margin: 4px 0 0; white-space: pre-wrap; }
 
 /* Markdown in an assistant answer. The body is block content now, so it must
    not inherit the message bubble's pre-wrap; code blocks opt back in. */
@@ -1053,11 +1091,23 @@ tr.row-active .model-id { font-weight: 600; }
   display: flex;
   align-items: flex-end;
   gap: 10px;
-  padding: 14px 18px;
-  border-top: 1px solid var(--border-subtle);
+  width: 100%;
+  max-width: 936px;
+  margin: 0 auto;
+  padding: 10px 28px 26px;
+  border-top: 0;
+  background: transparent;
+}
+.chat-composer textarea {
+  flex: 1;
+  resize: none;
+  max-height: 200px;
+  padding: 14px 16px;
+  line-height: 1.55;
+  border-radius: 16px;
   background: var(--surface);
 }
-.chat-composer textarea { flex: 1; resize: none; max-height: 160px; line-height: 1.5; }
+.chat-composer .btn { border-radius: 12px; padding: 12px 16px; }
 
 /* ------------------------------------------------------------- console / events */
 
@@ -1671,7 +1721,9 @@ tr.row-active .model-id { font-weight: 600; }
   border-radius: 50%;
   background: var(--subtle);
   opacity: 0;
-  animation: flowDot 2.6s linear infinite;
+  /* Nothing moves unless a real request is on this edge: `.hot` is the only
+     thing that starts the dot, and it is set by `request` events. */
+  transition: opacity 0.15s ease;
 }
 /* The edge's text is available to a screen reader / hover title; drawing it in
    the narrow gap between nodes collided with the node labels at every width. */
@@ -1688,9 +1740,24 @@ tr.row-active .model-id { font-weight: 600; }
 }
 .flow-edge[data-edge="gate"] i, .flow-edge[data-edge="remote"] i { animation-delay: 1.3s; }
 .flow-edge.hot { background: rgba(229, 106, 74, 0.6); }
-.flow-edge.hot i { background: var(--brand); opacity: 1; animation-duration: 1.3s; }
+.flow-edge.hot i { background: var(--brand); opacity: 1; animation: flowDot 0.9s linear infinite; }
 .flow-edge.hot span { color: var(--brand-700); }
 .dark .flow-edge.hot span { color: var(--brand-300); }
+/* Settled: the path this turn took, no motion. Cleared when the next request
+   starts, and after a few seconds of quiet. */
+.flow-node.lit {
+  border-color: rgba(229, 106, 74, 0.3);
+  background: rgba(229, 106, 74, 0.05);
+}
+.flow-node.lit .flow-icon { color: var(--brand); }
+.flow-node.lit b { color: var(--brand-700); }
+.dark .flow-node.lit b { color: var(--brand-300); }
+.flow-edge.lit { background: rgba(229, 106, 74, 0.35); }
+.flow-edge.lit[data-edge="gate"],
+.flow-edge.lit[data-edge="remote"] {
+  background: repeating-linear-gradient(90deg, rgba(229, 106, 74, 0.4) 0 4px, transparent 4px 8px);
+}
+.flow-edge.lit i { opacity: 0; animation: none; }
 @keyframes flowDot {
   0% { left: 0; opacity: 0; }
   15% { opacity: 1; }
@@ -1716,6 +1783,11 @@ tr.row-active .model-id { font-weight: 600; }
 }
 .flow-key.worker { background: var(--brand); }
 .flow-key.remote { background: repeating-linear-gradient(90deg, var(--brand) 0 4px, transparent 4px 8px); }
+.flow-tally {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 /* ------------------------------------------------------------- usage charts */
 
@@ -2081,7 +2153,8 @@ tr.row-active .model-id { font-weight: 600; }
   .pv-toolbar { flex-direction: column; align-items: stretch; }
   .pv-filters { justify-content: center; }
   .bottom { flex-direction: column; align-items: flex-start; gap: 6px; }
-  .msg { max-width: 88%; }
+  .msg, .msg.user { padding-left: 16px; padding-right: 16px; }
+  .chat-composer { padding-left: 16px; padding-right: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
