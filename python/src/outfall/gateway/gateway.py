@@ -52,6 +52,7 @@ from .providers_api import (
     handle_providers_get,
     handle_providers_key,
     handle_providers_key_delete,
+    handle_providers_models,
     handle_providers_test,
 )
 from .responses import RESPONSES_NOOP, RESPONSES_SUPPORTED, handle_responses
@@ -683,6 +684,10 @@ class LlmGateway:
         @app.delete("/api/providers/key")
         async def api_providers_key_delete(request: Request) -> Any:
             return await handle_providers_key_delete(self, request)
+
+        @app.post("/api/providers/models")
+        async def api_providers_models(request: Request) -> Any:
+            return await handle_providers_models(self, request)
 
         @app.post("/api/providers/test")
         async def api_providers_test(request: Request) -> Any:

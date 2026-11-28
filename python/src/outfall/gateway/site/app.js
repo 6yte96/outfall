@@ -1,9 +1,9 @@
-/* outfall command center — warm rail-and-card SPA.
+/* outfall dashboard — Swiss instrument-panel SPA.
    Sections: status · chat · models · runtimes · worker · provider keys ·
    events · usage · audit · crossings · decisions · config.
    Polls /api/runners + /api/status; streams router events over SSE.
    The rail is plain buttons wired through the same #tabs .tab selectors, so the
-   redesign changed markup and CSS only; every data loader is untouched. */
+   theme changed markup and CSS only; every data loader is untouched. */
 
 "use strict";
 
@@ -11,7 +11,7 @@ const TOKEN_KEY = "ar_dash_token";
 const THEME_KEY = "outfall-theme";
 // Shown in the sidebar foot so "did the new build load?" is answerable at a
 // glance instead of by guesswork about caches. Bump it with any visible change.
-const UI_BUILD = "2026.11.10h";
+const UI_BUILD = "2026.11.14a";
 
 const state = {
   token: null,
@@ -379,7 +379,7 @@ function switchTab(tab, silent) {
   const activeTab = document.querySelector(`#tabs .tab[data-tab="${tab}"]`);
   const label = (activeTab && activeTab.dataset.label) || tab;
   if ($("page-crumb")) $("page-crumb").textContent = label;
-  document.title = label + " · outfall";
+  document.title = "outfall";
   for (const p of PANELS) {
     $("tab-" + p).classList.toggle("on", p === tab);
   }
@@ -693,6 +693,11 @@ function openProvModal(id, mode) {
   $("prov-modal-test").classList.toggle("hidden", !editing);
   $("prov-modal").classList.remove("hidden");
   document.body.style.overflow = "hidden";
+  // Editing an account with a stored key knows enough to ask for the model
+  // list right away; adding one waits for the key to be entered.
+  const hasStoredKey = editing && !!acc && !!acc.apiKeySet;
+  resetProvDiscovery(hasStoredKey ? "using the saved key" : "");
+  if (hasStoredKey) setTimeout(() => fetchProviderModels(true), 60);
   setTimeout(() => (editing ? $("prov-edit-model") : $("prov-edit-key")).focus(), 40);
 }
 
@@ -858,6 +863,131 @@ $("prov-modal-test").addEventListener("click", () => {
   if (provModal.mode === "add") return;
   testProvider(provModal.id, $("prov-modal-test-result"), $("prov-edit-model").value.trim());
 });
+
+/* ------------------------------------------------------------- model discovery */
+
+// The catalog lists models from the day it was curated; the provider knows
+// today's. Pasting a key asks the provider, and the answer becomes chips you
+// click instead of ids you recall. The text field stays the source of truth, so
+// manual entry (and every existing config) keeps working unchanged.
+const provDiscovery = { seq: 0, items: [] };
+
+function provModelsList() {
+  return $("prov-edit-models").value.split(",").map((m) => m.trim()).filter(Boolean);
+}
+
+function setProvModelsStatus(text) {
+  $("prov-models-status").textContent = text || "";
+}
+
+function syncProvModelChips() {
+  const selected = new Set(provModelsList());
+  for (const chip of document.querySelectorAll("#prov-model-chips [data-model]")) {
+    chip.classList.toggle("on", selected.has(chip.dataset.model));
+  }
+  $("prov-models-acts").classList.toggle("hidden", !provDiscovery.items.length);
+  $("prov-edit-model-list").innerHTML = provDiscovery.items
+    .map((m) => `<option value="${esc(m)}"></option>`)
+    .join("");
+}
+
+function addProvModel(id) {
+  const list = provModelsList();
+  if (!list.includes(id)) list.push(id);
+  $("prov-edit-models").value = list.join(", ");
+  if (!$("prov-edit-model").value.trim()) $("prov-edit-model").value = id;
+  syncProvModelChips();
+}
+
+function removeProvModel(id) {
+  $("prov-edit-models").value = provModelsList().filter((m) => m !== id).join(", ");
+  syncProvModelChips();
+}
+
+function renderProvModelChips() {
+  const wrap = $("prov-model-chips");
+  wrap.innerHTML = provDiscovery.items
+    .map((m) => `<button type="button" class="prov-model-chip" data-model="${esc(m)}">${esc(m)}</button>`)
+    .join("");
+  wrap.classList.toggle("hidden", !provDiscovery.items.length);
+  syncProvModelChips();
+}
+
+function resetProvDiscovery(status) {
+  provDiscovery.seq += 1; // invalidate any in-flight answer
+  provDiscovery.items = [];
+  renderProvModelChips();
+  setProvModelsStatus(status || "");
+}
+
+async function fetchProviderModels(auto) {
+  const key = $("prov-edit-key").value.trim();
+  const stored = provModal.mode === "edit" && provModal.account && provModal.account.apiKeySet;
+  if (!key && !stored) {
+    if (!auto) setProvModelsStatus("enter a key first");
+    return;
+  }
+  const seq = ++provDiscovery.seq;
+  setProvModelsStatus("asking the provider…");
+  try {
+    const out = await api("/api/providers/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerId: provModal.id,
+        type: $("prov-edit-type").value,
+        baseUrl: $("prov-edit-base").value.trim(),
+        ...(key ? { apiKey: key } : {}),
+      }),
+    });
+    if (seq !== provDiscovery.seq || !out) return;
+    if (!out.ok) {
+      provDiscovery.items = [];
+      renderProvModelChips();
+      setProvModelsStatus(out.error || "could not list models");
+      return;
+    }
+    provDiscovery.items = out.models || [];
+    if (!provDiscovery.items.length) {
+      setProvModelsStatus("the provider returned no models");
+      return;
+    }
+    renderProvModelChips();
+    setProvModelsStatus(`${out.count} models · click to include`);
+  } catch (err) {
+    if (seq !== provDiscovery.seq) return;
+    setProvModelsStatus(String(err.message || err));
+  }
+}
+
+$("prov-models-fetch").addEventListener("click", () => fetchProviderModels(false));
+$("prov-model-chips").addEventListener("click", (e) => {
+  const chip = e.target.closest("[data-model]");
+  if (!chip) return;
+  if (chip.classList.contains("on")) removeProvModel(chip.dataset.model);
+  else addProvModel(chip.dataset.model);
+});
+$("prov-models-all").addEventListener("click", () => {
+  const list = provModelsList();
+  for (const m of provDiscovery.items) if (!list.includes(m)) list.push(m);
+  $("prov-edit-models").value = list.join(", ");
+  syncProvModelChips();
+});
+$("prov-models-none").addEventListener("click", () => {
+  $("prov-edit-models").value = "";
+  syncProvModelChips();
+});
+$("prov-edit-models").addEventListener("input", syncProvModelChips);
+$("prov-edit-key").addEventListener("change", () => {
+  if (($("prov-edit-key").value || "").trim().length >= 8) fetchProviderModels(true);
+});
+$("prov-edit-base").addEventListener("change", () => {
+  const key = $("prov-edit-key").value.trim();
+  if (key || (provModal.mode === "edit" && provModal.account && provModal.account.apiKeySet)) {
+    fetchProviderModels(true);
+  }
+});
+$("prov-edit-type").addEventListener("change", () => resetProvDiscovery());
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("prov-modal").classList.contains("hidden")) closeProvModal();
 });
@@ -1487,11 +1617,17 @@ function renderHeader() {
   if (!s) return;
   const worker = activeWorker();
   const ws = wstate(worker);
+  // "loaded" means the host answered, not that it can serve: a reachable Ollama
+  // with no model picked is idle, and saying "live" would overclaim.
+  const hasModel = !!(worker.activeModel || worker.modelPath || worker.modelId);
+  const workerLabel = hasModel ? shortModel(workerTitle(worker)) : "no model";
+  const workerState = hasModel ? ws.label : "idle";
+  const workerDot = hasModel ? ws.cls : "down";
   const hw = s.hardware || {};
   const st = state.status || {};
   const chips = [];
   chips.push(
-    `<span class="hchip big"><span class="dot ${ws.cls}"></span><b>${esc(shortModel(workerTitle(worker)))}</b><i>${ws.label}</i></span>`
+    `<span class="hchip big"><span class="dot ${workerDot}"></span><b>${esc(workerLabel)}</b><i>${workerState}</i></span>`
   );
   const remotes = (st.providers || []).length;
   chips.push(
@@ -1512,9 +1648,9 @@ function renderHeader() {
   // The rail's footer is the always-visible version of the worker state; the
   // header chips are the first thing to disappear on a narrow screen.
   const sideDot = $("side-dot");
-  if (sideDot) sideDot.className = "dot " + ws.cls;
+  if (sideDot) sideDot.className = "dot " + workerDot;
   const sideText = $("side-status-text");
-  if (sideText) sideText.textContent = "worker " + ws.label;
+  if (sideText) sideText.textContent = "worker " + workerState;
 }
 
 function renderBottom() {
@@ -1873,10 +2009,16 @@ async function loadWorkerHost() {
     $("worker-host-note").textContent = out.switchable
       ? "Switching reloads the worker; nothing else changes. Pull by name if the list is empty."
       : "This host is configured by file; switch it from Config or `outfall init`.";
+    // Host data arrives after the snapshot: repaint the hero so "Now" never
+    // contradicts which host it is describing.
+    renderWorker();
+    renderWorkerStats();
   } catch (err) {
     toastOnce("worker-host", "worker host: " + String(err.message || err));
   }
 }
+
+$("worker-empty-setup").addEventListener("click", () => $("setup-btn").click());
 
 $("worker-host-use").addEventListener("click", async () => {
   const host = state.workerHost || {};
@@ -1914,6 +2056,10 @@ function renderWorker() {
   const w = s.worker || {};
 
   const host = state.workerHost || {};
+  // The host card only exists to switch models on a host that accepts it
+  // (Ollama); on a fixed host it is dead controls, so it stays out of the way.
+  const hostBlock = $("worker-host-block");
+  if (hostBlock) hostBlock.classList.toggle("hidden", !host.switchable);
   const loadBlock = $("worker-load-block");
   if (loadBlock) loadBlock.classList.toggle("hidden", host.host === "ollama");
 
@@ -1937,6 +2083,31 @@ function renderWorker() {
   if (preferred) sel.value = preferred;
   $("worker-ctx").value = w.nCtx ?? 8192;
   $("worker-gpu").value = w.nGpuLayers ?? -1;
+
+  // Who is answering, where, and whether it can answer at all. `status` can be
+  // "loaded" while no model is selected (a reachable host with nothing to
+  // serve), so model presence — not status — decides what the tab claims.
+  const model = w.activeModel || w.modelPath || "";
+  const ws = wstate(w);
+  const hostName = host.host || w.provider || "local";
+  $("worker-hero-model").textContent = model || "No model selected";
+  $("worker-hero-meta").textContent = [
+    hostName + " host",
+    host.baseUrl || w.baseUrl || "",
+    "ctx " + (w.nCtx ?? w.contextMax ?? "none"),
+  ].filter(Boolean).join(" · ");
+  $("worker-hero-host").textContent = hostName;
+  $("worker-hero-dot").className = "dot " + (model ? ws.cls : "down");
+  $("worker-hero-state").textContent = model ? ws.label : "no model";
+  $("worker-live-chip").innerHTML =
+    `<span class="dot ${model ? ws.cls : "down"}"></span>` +
+    `<b>${esc(model ? ws.label : "no model")}</b>` +
+    `<i>${esc(hostName)}</i>`;
+
+  // Guidance replaces a grid of empty controls; it disappears the moment a
+  // model is selected, because at that point the tab has something to say.
+  const empty = $("worker-empty");
+  if (empty) empty.classList.toggle("hidden", !!model);
 }
 
 function renderWorkerStats() {
@@ -1944,13 +2115,22 @@ function renderWorkerStats() {
   const wrap = $("worker-stats");
   const sw = state.snap && state.snap.worker ? state.snap.worker : null;
   if (!st || !st.worker) {
-    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>status</span><b>no worker loaded</b></div></div>`;
+    wrap.innerHTML = kvHtml([
+      ["state", "no worker"],
+      ["model", "none"],
+      ["memory", "—"],
+      ["context", "—"],
+      ["tokens out", "—"],
+      ["avg latency", "—"],
+    ]);
     return;
   }
   const w = st.worker;
   const ws = wstate(sw);
+  const noModel = !w.modelId && !(sw && (sw.activeModel || sw.modelPath));
   let stateRow = sw ? esc(sw.status) : esc(w.status || "none");
   if (w.error) stateRow = "unreachable: " + esc(String(w.error).slice(0, 80));
+  else if (noModel) stateRow = "no model";
   else if (sw && !sw.alive && !["ready", "loaded"].includes(String(sw.status))) stateRow += " · endpoint unreachable";
   wrap.innerHTML = kvHtml([
     ["state", stateRow],
@@ -1958,7 +2138,7 @@ function renderWorkerStats() {
     ["context", `${w.contextUsed || 0} / ${w.contextMax || "none"}`],
     ["tokens out", fmtNum(w.totalTokensGenerated)],
     ["avg latency", fmtDur(w.avgLatencyMs)],
-    ["model", esc(w.modelId || "none")],
+    ["model", esc(w.modelId || (sw && (sw.activeModel || sw.modelPath)) || "none")],
   ]);
 }
 

@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from outfall.contracts import ProviderConfig, ProviderPricing
 from outfall.gateway.util import oai_error
 from outfall.providers.catalog import CATALOG, TypeKind, catalog_dicts, spec_for
+from outfall.providers.discovery import DiscoveryError, list_models
 from outfall.providers.registry import build_provider
 from outfall.providers.remote.base import ProviderCallOptions
 
@@ -257,6 +258,54 @@ async def handle_providers_key_delete(gw: Any, request: Request) -> Any:
     return JSONResponse({"ok": True, "removed": pid})
 
 
+async def handle_providers_models(gw: Any, request: Request) -> Any:
+    """List the models a provider key can use — the add-key form's picker.
+
+    Accepts either a configured account (`providerId`, whose stored key and
+    baseUrl are the defaults) or an ad-hoc triple (`type` + `baseUrl` + `apiKey`)
+    so a key can be checked before it is saved. This mutates nothing, so it is
+    allowed on a read-only gateway; failures are `200 {"ok": false}` like the
+    test endpoint, because "the provider said no" is an answer, not a crash.
+    """
+    body = await _body_json(request)
+    if body is None:
+        return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
+
+    pid = body.get("providerId")
+    cfg = None
+    spec = None
+    if isinstance(pid, str) and pid.strip():
+        pid = pid.strip()
+        cfg = next((p for p in gw.router.config.providers if p.name == pid), None)
+        spec = spec_for(pid)
+
+    kind = body.get("type")
+    if kind not in ("openai-compat", "anthropic"):
+        kind = cfg.type if cfg else (spec.type if spec else None)
+    if kind not in ("openai-compat", "anthropic"):
+        return JSONResponse(
+            oai_error(400, "type must be 'openai-compat' or 'anthropic'"),
+            status_code=400,
+        )
+
+    base_in = body.get("baseUrl")
+    base_url = (
+        base_in.strip()
+        if isinstance(base_in, str) and base_in.strip()
+        else (cfg.base_url if cfg and cfg.base_url else (spec.baseUrl if spec else ""))
+    )
+    key_in = body.get("apiKey")
+    api_key = key_in.strip() if isinstance(key_in, str) and key_in.strip() else (cfg.api_key if cfg else "")
+    if not api_key:
+        return JSONResponse({"ok": False, "error": "enter this provider's API key first"})
+
+    try:
+        models = await list_models(kind, base_url, api_key)
+    except DiscoveryError as err:
+        return JSONResponse({"ok": False, "error": str(err)})
+    return JSONResponse({"ok": True, "models": models, "count": len(models)})
+
+
 async def handle_providers_test(gw: Any, request: Request) -> Any:
     body = await _body_json(request)
     if body is None:
@@ -306,5 +355,6 @@ __all__ = [
     "handle_providers_get",
     "handle_providers_key",
     "handle_providers_key_delete",
+    "handle_providers_models",
     "handle_providers_test",
 ]

@@ -164,6 +164,7 @@ itself, so the worker still authors the brief.
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
 | `providers/catalog.py` | Curated registry of ~28 common remote providers (kind, baseUrl, default models) — "just add an API key". |
 | `providers/model_profiles.py` | **Pure** per-model `strengths` / `weaknesses`. The delegation chain is ordered by fit against the task text; this is router-side only and adds no prompt tokens. Served at `/api/model-profiles` and on each `/v1/models` entry. |
+| `providers/discovery.py` | **Model discovery** — asks a provider's `/models` for the ids a key can use (OpenAI-compatible and Anthropic shapes, paginated where the protocol is). Backs the dashboard's add-key picker via `POST /api/providers/models`; changes no config and is not on any request path. |
 | `providers/local/` | `base.py` (interface), `completion_host.py` (**the worker host** — a bare completion engine; Outfall renders the prompt and parses the reply), `llama_cpp.py` (optional in-process llama-cpp-python; templates, so not a worker host), `remote_worker.py` (wraps any OpenAI-compatible endpoint as a local worker — it relays native tool calls, but it does not render Outfall's protocol prompt). The worker host is **Ollama** behind `local.provider: "openai"` — it returns native tool calls. llama.cpp behind `local.provider: "completions"` is the legacy/`--llama-cpp` path for a protocol-trained worker (`docs/ARCHITECTURE-LENS.md` D5). |
 | `privacy/` | `detector.py` (12 built-in PII/secret patterns), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `vault.py` (reversible placeholders + stream-safe rehydration of remote answers), `audit.py` (append-only JSONL of gate outcomes), `crossing.py` (**the crossing ledger** — a prepared record with the exact payload before every provider call; an unwritable record blocks the crossing). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
@@ -180,7 +181,7 @@ Public: `GET /health`, `/healthz`, `GET /dashboard` + `/dashboard/{asset}`.
 LLM: `POST /v1/chat/completions` (OpenAI Chat), `POST /v1/responses` (OpenAI Responses, stateless), `POST /v1/messages` (Anthropic), `POST /v1/messages/count_tokens` (advisory estimate), `GET /v1/models` — all auth-gated; all chat surfaces stream SSE and relay tools.
 Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|usage|crossings|events(SSE)|setup|providers`,
 `POST /api/models/download|download-url|convert|upload|register`, `/api/runtime/acquire`, `/api/runner/launch|stop`, `/api/runners/boot`, `GET /api/runners/log`,
-`POST /api/worker/connect`, `POST /api/providers/key|test`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
+`POST /api/worker/connect`, `POST /api/providers/key|test|models`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
 `POST /api/usage/reset` (archive the usage log and zero the counters; needs `x-confirm-danger: true`),
 `GET /api/model-profiles` (the strengths/weaknesses table used to order a delegation chain),
 `POST /api/config`, `POST /api/quit` (400 unless started by `serve`; allowed even read-only).

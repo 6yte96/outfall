@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>outfall ▍ local model command center</title>
+<title>outfall</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/dashboard/styles.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23E56A4A'/%3E%3Cpath d='M8 3v7m-3-3 3 3 3-3' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <script>
@@ -121,7 +121,19 @@
           </select>
         </div>
         <div class="set-field"><span>Base URL</span><input id="prov-edit-base" spellcheck="false"></div>
-        <div class="set-field span2"><span>Models (comma separated)</span><input id="prov-edit-models" spellcheck="false"></div>
+        <div class="set-field span2">
+          <span>Models</span>
+          <input id="prov-edit-models" placeholder="comma separated — or fetch the provider's list" spellcheck="false">
+          <div class="prov-models-bar">
+            <button type="button" class="btn ghost sm" id="prov-models-fetch">fetch models</button>
+            <span class="prov-models-status" id="prov-models-status"></span>
+            <span class="prov-models-acts hidden" id="prov-models-acts">
+              <button type="button" class="link-mini" id="prov-models-all">all</button>
+              <button type="button" class="link-mini" id="prov-models-none">none</button>
+            </span>
+          </div>
+          <div class="prov-model-chips hidden" id="prov-model-chips"></div>
+        </div>
         <div class="set-field"><span>Default model</span><input id="prov-edit-model" spellcheck="false" list="prov-edit-model-list"><datalist id="prov-edit-model-list"></datalist></div>
         <div class="set-field"><span>API key</span><input id="prov-edit-key" type="password" autocomplete="off" placeholder="sk-…"></div>
         <div class="set-field"><span>Input $ / Mtok</span><input id="prov-edit-in" type="number" min="0" step="0.01" placeholder="0"></div>
@@ -146,16 +158,8 @@
   </div>
 </div>
 
-<div class="landing-grid" aria-hidden="true"></div>
-
 <div class="app-shell">
   <aside class="sidebar" id="sidebar">
-    <div class="traffic-lights" aria-hidden="true">
-      <span class="traffic-light red"></span>
-      <span class="traffic-light yellow"></span>
-      <span class="traffic-light green"></span>
-    </div>
-
     <a class="brand" href="#overview" aria-label="outfall status">
       <span class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-brand"/></svg></span>
       <span class="brand-text">
@@ -486,84 +490,111 @@
         <h1>Worker</h1>
         <p class="page-sub">The local model that answers first. Everything else is optional.</p>
       </div>
+      <div class="row gap">
+        <span class="worker-chip" id="worker-live-chip"><span class="dot"></span><b>no model</b><i>local</i></span>
+      </div>
     </div>
-    <div class="split">
-      <section class="block grow" id="worker-host-block">
-        <div class="block-head">
-          <h2>Host &amp; model</h2>
-          <span class="micro-label" id="worker-host-label">none</span>
+
+    <section class="block worker-hero">
+      <div class="block-head">
+        <h2>Now</h2>
+        <span class="micro-label" id="worker-hero-host">local</span>
+      </div>
+      <div class="worker-id">
+        <span class="worker-id-badge"><svg viewBox="0 0 24 24"><use href="#i-cpu"/></svg></span>
+        <div class="worker-id-text">
+          <div class="worker-name" id="worker-hero-model">No model selected</div>
+          <div class="micro-label" id="worker-hero-meta">pick a model below</div>
         </div>
-        <div class="worker-body">
-          <div class="field-row">
-            <label class="field grow">
-              <span class="micro-label">Model</span>
-              <select id="worker-host-model"></select>
-            </label>
-            <div class="field">
-              <span class="micro-label">&nbsp;</span>
-              <button class="btn" id="worker-host-use">use this model</button>
-            </div>
-            <label class="field grow">
-              <span class="micro-label">Pull a model by name</span>
-              <input id="worker-host-pull-input" placeholder="qwen3:4b" autocomplete="off">
-            </label>
-            <div class="field">
-              <span class="micro-label">&nbsp;</span>
-              <button class="btn ghost" id="worker-host-pull">pull</button>
-            </div>
+        <div class="worker-id-state"><span class="dot" id="worker-hero-dot"></span><span id="worker-hero-state">no worker</span></div>
+      </div>
+      <div class="kv-grid worker-stats" id="worker-stats"></div>
+    </section>
+
+    <section class="block worker-empty hidden" id="worker-empty">
+      <div class="worker-empty-main">
+        <h3>No model selected</h3>
+        <p>The worker answers first, locally. Choose a model below — or run setup once and it stays chosen.</p>
+      </div>
+      <div class="row gap wrap">
+        <button type="button" class="btn" id="worker-empty-setup">run setup</button>
+        <button type="button" class="btn ghost" data-goto="models">browse models</button>
+      </div>
+    </section>
+
+    <section class="block" id="worker-host-block">
+      <div class="block-head">
+        <h2>Model on this host</h2>
+        <span class="micro-label" id="worker-host-label">none</span>
+      </div>
+      <div class="worker-body">
+        <div class="worker-control">
+          <select id="worker-host-model"></select>
+          <button class="btn primary" id="worker-host-use">use model</button>
+        </div>
+        <div class="worker-or"><span>or pull a model by name</span></div>
+        <div class="worker-control">
+          <input id="worker-host-pull-input" placeholder="qwen3:4b" autocomplete="off">
+          <button class="btn" id="worker-host-pull">pull</button>
+        </div>
+        <p class="note" id="worker-host-note">Switching reloads the worker; nothing else changes.</p>
+      </div>
+    </section>
+
+    <section class="block" id="worker-load-block">
+      <div class="block-head">
+        <h2>Load from disk</h2>
+        <span class="micro-label">llama.cpp · context · GPU offload</span>
+      </div>
+      <div class="worker-body">
+        <label class="field">
+          <span class="micro-label">Model</span>
+          <select id="worker-model"></select>
+        </label>
+        <div class="worker-load-row">
+          <label class="field">
+            <span class="micro-label">Context size</span>
+            <input id="worker-ctx" type="number" value="8192" min="512" step="512">
+          </label>
+          <label class="field">
+            <span class="micro-label">GPU layers</span>
+            <input id="worker-gpu" type="number" value="-1" min="-1">
+          </label>
+          <div class="worker-load-actions">
+            <button id="worker-reload" class="btn primary">reload</button>
+            <button id="worker-stop" class="btn danger">stop</button>
           </div>
-          <p class="note" id="worker-host-note">Switching reloads the worker; nothing else changes.</p>
         </div>
-      </section>
-    </div>
-    <div class="split" id="worker-load-block">
-      <section class="block grow">
-        <div class="block-head">
-          <h2>Load</h2>
-          <span class="micro-label">model · context · GPU offload</span>
-        </div>
-        <div class="worker-body">
-          <div class="field-row">
-            <label class="field">
-              <span class="micro-label">Model</span>
-              <select id="worker-model"></select>
-            </label>
-            <label class="field">
-              <span class="micro-label">Context size</span>
-              <input id="worker-ctx" type="number" value="8192" min="512" step="512">
-            </label>
-            <label class="field">
-              <span class="micro-label">GPU layers</span>
-              <input id="worker-gpu" type="number" value="-1" min="-1">
-            </label>
-            <div class="field">
-              <span class="micro-label">&nbsp;</span>
-              <div class="row gap">
-                <button id="worker-reload" class="btn primary grow">reload</button>
-                <button id="worker-stop" class="btn danger">stop</button>
-              </div>
-            </div>
-          </div>
-          <div class="err hidden" id="worker-err"></div>
-          <div class="connect-row">
-            <div class="micro-label">Worker endpoint: edit the base URL, model and key, then connect</div>
-            <div class="row gap">
-              <input id="wc-url" placeholder="https://api.example.com/v1" spellcheck="false">
-              <input id="wc-model" placeholder="model id" spellcheck="false">
-              <input id="wc-key" type="password" placeholder="API key (optional)" spellcheck="false">
-              <button class="btn primary" id="wc-connect">connect</button>
-            </div>
-            <div class="micro-label" style="margin-top:8px">current: <span id="wc-current">none</span></div>
+        <div class="err hidden" id="worker-err"></div>
+      </div>
+    </section>
+
+    <section class="block worker-endpoint">
+      <div class="block-head">
+        <h2>Or connect an endpoint</h2>
+        <span class="micro-label">current: <span id="wc-current">none</span></span>
+      </div>
+      <div class="worker-body">
+        <p class="note worker-endpoint-note">Point the worker at any OpenAI-compatible endpoint — a remote box, a tunnel, or another local server. Keys stay on this machine.</p>
+        <div class="endpoint-grid">
+          <label class="field">
+            <span class="micro-label">Base URL</span>
+            <input id="wc-url" placeholder="https://api.example.com/v1" spellcheck="false">
+          </label>
+          <label class="field">
+            <span class="micro-label">Model id</span>
+            <input id="wc-model" placeholder="model id" spellcheck="false">
+          </label>
+          <label class="field">
+            <span class="micro-label">API key (optional)</span>
+            <input id="wc-key" type="password" placeholder="leave empty if none" spellcheck="false">
+          </label>
+          <div class="endpoint-actions">
+            <button class="btn primary" id="wc-connect">connect</button>
           </div>
         </div>
-      </section>
-      <section class="block">
-        <div class="block-head">
-          <h2>This session</h2>
-        </div>
-        <div class="kv-grid" id="worker-stats"></div>
-      </section>
-    </div>
+      </div>
+    </section>
   </section>
 
   <section class="panel-view" id="tab-chat">
