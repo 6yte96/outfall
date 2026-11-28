@@ -63,7 +63,8 @@ _PATH_RE = re.compile(
     # match, and so does a bare `/tmp`. (An earlier form spelled the roots as
     # `/home/` and then required another `/`, so every real home path silently
     # failed to match — the rule looked right and matched nothing.)
-    rf"(?:~|/home|/Users|/root|/opt|/srv|/var|/tmp|/mnt|/media|/etc|/usr)"
+    rf"(?:~|/home|/Users|/root|/opt|/srv|/var|/tmp|/mnt|/media|/etc|/usr"
+    rf"|/app|/data|/workspace|/workspaces|/code|/project|/projects|/www|/kaggle)"
     rf"(?:/[\w.\-@+]+)*"
     rf"|(?:\./|\.\./)[^\s'\"`,;:()\[\]]+"
     rf"|[\w.\-]+/[\w./\-]+\.(?:{_SOURCE_EXT}|md|txt|ya?ml|toml|json|ini|cfg|env|lock|sql|"
@@ -140,10 +141,15 @@ _IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b(?::\d+)?\b")
 
 # Bare hostnames / internal DNS names. Two labels with a plausible TLD, or a
 # single label under a private TLD. A bare "example.com" or "acme.io" identifies
-# the deployment.
+# the deployment. The list is the common public suffixes plus the private ones;
+# a TLD that is also a source extension (`py`, `rs`, `pl`, `md`) is left to the
+# path rule above, which consumes `setup.sh` and `main.rs` as files before this
+# rule could mistake them for hosts.
 _HOST_RE = re.compile(
     r"\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:"
     r"com|net|org|io|ai|co|dev|app|cloud|internal|local|corp|lan|int|test|stage|prod"
+    r"|xyz|me|sh|de|uk|us|ca|au|fr|nl|se|no|ch|be|at|it|es|in|jp|cn|br"
+    r"|tech|systems|services|site|online|store|info|biz|network|agency"
     r")\b(?::\d+)?",
     re.IGNORECASE,
 )
