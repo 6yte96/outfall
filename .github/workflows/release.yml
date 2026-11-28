@@ -1,9 +1,8 @@
 name: release
 
-# Publishing to PyPI, on a tag. Three artifacts ship independently
-# (docs/ROADMAP.md §0.2) and this is the one that is ours: the app wheel. The
-# `llama-server` build and the GGUF are fetched at first run, so a release here
-# never carries weights.
+# Publishing to PyPI, on a tag. Three artifacts ship independently and this is
+# the one that is ours: the app wheel. The `llama-server` build and the GGUF are
+# fetched at first run, so a release here never carries weights.
 on:
   push:
     tags: ["v*"]
@@ -54,7 +53,7 @@ jobs:
       # The wheel is what users get, so it is exercised the way they get it:
       # installed into a clean environment, outside the checkout. This is the
       # check that caught `outfall train` raising ModuleNotFoundError and
-      # OUTFALL_DASHBOARD_DIR never applying (docs/ROADMAP.md §3).
+      # OUTFALL_DASHBOARD_DIR never applying.
       - name: The installed wheel has to work
         run: |
           cd /tmp

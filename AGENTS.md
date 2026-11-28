@@ -30,7 +30,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 995 pytest tests. |
+| `python/tests/` | 1009 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Current design docs, indexed by `docs/README.md`. **`WHAT-IS-OUTFALL.md` is the plain-language product story** (what it is, what it does, outcomes, why); **`WORKER-MODES.md` is the two-mode detail** — the invariant and the delegation-authorship fix. Superseded pages are in `docs/history/` (not maintained). |
 
@@ -72,7 +72,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 995 passed
+uv run pytest              # 1009 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -94,8 +94,9 @@ POST /v1/chat/completions, /v1/responses, or /v1/messages
          → core/context_pack.py builds the turn: current-state block,
            bounded caller instructions, compacted history/tool results,
            compacted (and only if needed, narrowed) tool surface
-         → worker only — the harness conversation is the private task,
-           so a tool turn never takes the remote path
+         → worker only — the harness conversation is the private task and is
+           never what crosses; a stuck worker may borrow a *plan* with a
+           worker-authored brief (unless the caller chose `model: local`)
          → core/tool_plan.py decides the control flow:
              tool_calls → relay to the harness; nothing executed
              DELEGATE <brief> → gate + ledger → remote plan (brief only)
@@ -166,7 +167,7 @@ itself, so the worker still authors the brief.
 | `providers/model_profiles.py` | **Pure** per-model `strengths` / `weaknesses`. The delegation chain is ordered by fit against the task text; this is router-side only and adds no prompt tokens. Served at `/api/model-profiles` and on each `/v1/models` entry. |
 | `providers/discovery.py` | **Model discovery** — asks a provider's `/models` for the ids a key can use (OpenAI-compatible and Anthropic shapes, paginated where the protocol is). Backs the dashboard's add-key picker via `POST /api/providers/models`; changes no config and is not on any request path. |
 | `providers/local/` | `base.py` (interface), `completion_host.py` (**the worker host** — a bare completion engine; Outfall renders the prompt and parses the reply), `llama_cpp.py` (optional in-process llama-cpp-python; templates, so not a worker host), `remote_worker.py` (wraps any OpenAI-compatible endpoint as a local worker — it relays native tool calls, but it does not render Outfall's protocol prompt). The worker host is **Ollama** behind `local.provider: "openai"` — it returns native tool calls. llama.cpp behind `local.provider: "completions"` is the legacy/`--llama-cpp` path for a protocol-trained worker (`docs/ARCHITECTURE-LENS.md` D5). |
-| `privacy/` | `detector.py` (12 built-in PII/secret patterns), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `vault.py` (reversible placeholders + stream-safe rehydration of remote answers), `audit.py` (append-only JSONL of gate outcomes), `crossing.py` (**the crossing ledger** — a prepared record with the exact payload before every provider call; an unwritable record blocks the crossing). The differentiator. |
+| `privacy/` | `detector.py` (23 built-in rules across 20 labels: keys, tokens, PII, credentials), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `vault.py` (reversible placeholders + stream-safe rehydration of remote answers), `audit.py` (append-only JSONL of gate outcomes), `crossing.py` (**the crossing ledger** — a prepared record with the exact payload before every provider call; an unwritable record blocks the crossing). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
 | `gateway/openai.py`, `responses.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/responses`, `/v1/messages` (streaming SSE via async generators). `responses.py` is the stateless Codex/OpenAI surface: function tools, Codex custom tools, typed events. |
 | `gateway/api.py` | Dashboard control-plane endpoints + static dashboard serving (the `site/` SPA, no build step). |
@@ -178,7 +179,7 @@ itself, so the worker still authors the brief.
 ## Gateway routes (all of them)
 
 Public: `GET /health`, `/healthz`, `GET /dashboard` + `/dashboard/{asset}`.
-LLM: `POST /v1/chat/completions` (OpenAI Chat), `POST /v1/responses` (OpenAI Responses, stateless), `POST /v1/messages` (Anthropic), `POST /v1/messages/count_tokens` (advisory estimate), `GET /v1/models` — all auth-gated; all chat surfaces stream SSE and relay tools.
+LLM: `POST /v1/chat/completions` (OpenAI Chat), `POST /v1/responses` (OpenAI Responses, stateless), `POST /v1/messages` (Anthropic), `POST /v1/messages/count_tokens` (advisory estimate), `GET /v1/models`, `GET /v1/capabilities` (the field contract a harness codes against) — all auth-gated; all chat surfaces stream SSE and relay tools.
 Control plane (`/api/*`, auth-gated): `GET /api/status|runners|models|config|audit|usage|crossings|events(SSE)|setup|providers`,
 `POST /api/models/download|download-url|convert|upload|register`, `/api/runtime/acquire`, `/api/runner/launch|stop`, `/api/runners/boot`, `GET /api/runners/log`,
 `POST /api/worker/connect`, `POST /api/providers/key|test|models`, `DELETE /api/providers/key`, `POST /api/setup/install|complete`,
@@ -228,9 +229,10 @@ OpenAI `tools` and Anthropic `tool_use` / `tool_result`. The harness's **system
 prompt is kept as a bounded caller-context excerpt** inside Outfall's worker
 prompt, so the worker keeps its identity without losing the project's rules;
 `core/context_pack.py` adds the deterministic current state. Nothing is
-executed server-side. The turn never takes the remote path, so the privacy gate
-does not run on it — nothing crosses. Remote tool relay was retired; an
-explicit remote tools target returns 400. `contracts/tool_calls.py` is the one
+executed server-side. The harness conversation is never what crosses: a stuck
+worker may borrow a *plan* with a worker-authored `DELEGATE` brief (gate +
+ledger), and `model: "local"` disables even that. Remote tool relay was retired;
+an explicit remote tools target returns 400. `contracts/tool_calls.py` is the one
 place that knows the call shape.
 
 A legacy `tools` block in an existing config file is **accepted and ignored**, so
@@ -283,7 +285,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 995 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 1009 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```

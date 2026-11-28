@@ -23,7 +23,7 @@ pi / curl / dashboard
 git clone -b architecture https://github.com/6yte96/outfall.git
 cd outfall/python
 uv sync
-uv run pytest -q          # 985 passed
+uv run pytest -q          # 1009 passed
 ```
 
 ## 2. The worker

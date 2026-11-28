@@ -1,6 +1,6 @@
 # Outfall status
 
-**2026-11-11.** The state of the product, what is verified, the two numbers that
+**2026-11-28.** The state of the product, what is verified, the two numbers that
 decide the next step, and what to do in order. Read this page cold; the deep
 references are linked at the end. History is in [`history/`](history/README.md)
 and is not maintained.
@@ -49,14 +49,17 @@ Everything below was run, not argued.
 
 | area | state | pinned by |
 |---|---|---|
-| suite | **985 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
-| lint / types | `ruff` clean, `mypy --strict` clean, 79 source files | `ruff check src tests`, `mypy src` |
+| suite | **1009 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
+| lint / types | `ruff` clean, `mypy --strict` clean, 87 source files | `ruff check src tests`, `mypy src` |
 | permission boundary | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused; a brief pointing at uncarried material is repaired or refused | `handover_test.py`, `brief_test.py` |
 | crossing record | prepared line with the exact sanitized payload before every call; an unwritable ledger blocks the crossing | `crossing_test.py` |
 | private tasks | header, body marker or `privacy.defaultPrivate`: no sanitizer, no teacher, no provider, even when the worker fails | `handover_test.py`, `harness_surface_test.py` |
 | real delegated run | **90.56 %** of a 4,574-char task stayed local (432 chars crossed); worker-only and private runs crossed nothing | [`DEMO.md`](DEMO.md) |
 | real demo run | Colab T4 + Ollama `qwen3.5:4b`: **79.16 %** of a 3,085-char task stayed local (643 chars crossed); native tool call relayed | [`DEMO.md`](DEMO.md) |
-| privacy gate | generalise → redact → rescan → block; corpus: **0/15 leaks**, **0/20 over-redactions**, 0/4 tool-schema leaks, schema byte-identical | `privacy_corpus_test.py` |
+| privacy gate | generalise → redact → rescan → block; corpus: **0/23 leaks**, **0/25 over-redactions**, 0/4 tool-schema leaks, schema byte-identical | `privacy_corpus_test.py` |
+| gate coverage | Stripe, Slack, Google, Hugging Face and npm tokens, and the `DB_PASSWORD=` shape (a prefix no longer hides the key name), are each a corpus case | `privacy_corpus_test.py`, `privacy_test.py` |
+| worker identity | a local worker is never an Ollama cloud tag: `:cloud` / `-cloud` and a reported `remote_host` are refused in both detection paths; an explicitly configured one is kept **with a warning** that prompts leave the machine | `up_test.py` |
+| local is local | `model: "local"` never borrows a plan on a tool turn, even when the worker emits `DELEGATE`; `model: "router"` still does, once | `tool_plan_test.py` |
 | accelerator gate | an accelerated build must show its device (`--list-devices`) or acquisition refuses; the CUDA companion is folded beside the backend; accepted `CUDA0: Tesla T4` on a real T4 | `llama_acquire_test.py`, [`DEMO.md`](DEMO.md) |
 | harness seam | OpenAI Chat, OpenAI Responses (stateless) and Anthropic tool relay (`tools` / `tool_use` / `tool_result` / `function_call` / Codex custom tools); `tool_choice` and `parallel_tool_calls` enforced; unsupported fields 400 rather than being dropped | `harness_surface_test.py`, `responses_test.py` |
 | worker context | deterministic current-state block, group-aware history compaction, bounded tool results and schema compaction/narrowing; the live request is never truncated | `context_pack_test.py`, `tool_surface_test.py` |
@@ -94,6 +97,12 @@ in conversion; the adapter from the fifth was recovered. The sixth run carries t
 tokenizer-description fix and prints the runtime's `tokenizer_class` in its first
 minute. There is **no tuned adapter yet**; the worker today is stock at 37.5.
 
+The two end stages are reproducible without a GPU: `python -m
+rewrite_dataset.build 4` regenerates exactly 464 rows (360 / 104), and
+`rewrite_dataset.evaluate` scores any completion host through the router's own
+parser. So the bar is one command once an adapter exists; training, export and
+the real score still need the 16 GB card.
+
 Then, in order:
 
 1. download `out/`, publish the GGUF publicly, fetch it anonymously and compare
@@ -107,8 +116,8 @@ the probe that now stands in front of it. Read that page before touching it.
 
 ## Repo state
 
-- Branch **`architecture`**, **20 commits ahead of `master`**, not pushed.
-- **985 tests**, `ruff` clean, `mypy --strict` clean.
+- Branch **`architecture`**, ahead of `master` and pushed, not merged.
+- **1009 tests**, `ruff` clean, `mypy --strict` clean.
 - CI runs in `python/` (the old workflow ran at the repo root and failed before a
   test); `.github/workflows/release.yml` builds and verifies the wheel on a `v*`
   tag, and refuses a tag that disagrees with `pyproject.toml`.
@@ -119,8 +128,9 @@ the probe that now stands in front of it. Read that page before touching it.
 
 ## Next, in order
 
-1. **Push `architecture` and open a PR stacked on PR #1** (`one-runner-llamacpp`),
-   or merge #1 first and rebase. Run the suite before pushing.
+1. **Open a PR for `architecture`** (pushed) stacked on PR #1
+   (`one-runner-llamacpp`), or merge #1 first and rebase. Run the suite before
+   pushing.
 2. **Demo the product** with [`DEMO.md`](DEMO.md): local worker, gateway,
    dashboard, one delegated turn, the crossing ledger.
 3. **Take Phase 2's measurement** (the GBNF grammar is built, not measured); the
@@ -163,7 +173,7 @@ Homebrew tap, and any key that may have been shared.
 
 ```bash
 cd python
-uv run pytest -q                 # 985 passed
+uv run pytest -q                 # 1009 passed
 uv run ruff check src tests
 uv run mypy src                  # strict
 
