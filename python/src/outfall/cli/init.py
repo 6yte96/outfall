@@ -29,6 +29,8 @@ import httpx
 from outfall.contracts.types import DEFAULT_WORKER_BASE_URL, LocalModelConfig
 from outfall.core.runners import llama_release
 
+from . import ollama
+
 #: Ollama is the worker host now. It is the only host that is native about tool
 #: calls: it renders the model's own template and returns OpenAI-shaped calls.
 #: llama.cpp is kept for `--llama-cpp`, but its completion host speaks a wire
@@ -249,7 +251,12 @@ __all__ = ["USAGE", "main"]
 
 
 def choose_model(available: list[str], requested: str | None) -> str:
-    """Pick the worker model: the one asked for, else the best local default."""
+    """Pick the worker model: the one asked for, else the best local default.
+
+    `available` must already exclude cloud tags (see `_init_ollama`); a worker
+    that runs on ollama.com would make "local-first" a false claim. When nothing
+    local is installed the default is returned so the caller pulls it.
+    """
     if requested:
         return requested
     for name in _OLLAMA_PREFERENCE:
@@ -260,18 +267,6 @@ def choose_model(available: list[str], requested: str | None) -> str:
         if any(tag in low for tag in ("qwen3", "qwen2.5", "llama3")):
             return name
     return available[0] if available else DEFAULT_OLLAMA_MODEL
-
-
-async def _tags(base_url: str) -> list[str] | None:
-    """Names of the models Ollama has, or None when it is not answering."""
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            res = await client.get(f"{base_url}/api/tags")
-            res.raise_for_status()
-            data = res.json()
-    except Exception:
-        return None
-    return [str(m.get("name")) for m in (data.get("models") or []) if m.get("name")]
 
 
 async def _pull(base_url: str, model: str) -> bool:
@@ -332,17 +327,34 @@ async def _init_ollama(opts: dict[str, Any], config_path: str | None) -> None:
     print("outfall init — worker on Ollama\n", flush=True)
 
     print("  [1/3] ollama", flush=True)
-    available = await _tags(base)
-    if available is None:
+    entries = await ollama.fetch(base)
+    if entries is None:
         sys.stdout.flush()
         print(f"\n  ✗ nothing is answering on {base}", file=sys.stderr)
         print("\n  install Ollama, then run `outfall init` again:", file=sys.stderr)
         print("    curl -fsSL https://ollama.com/install.sh | sh", file=sys.stderr)
         print("    (macOS/Windows: https://ollama.com/download)", file=sys.stderr)
         sys.exit(2)
+    available = ollama.names(entries)
+    local_available = ollama.names(ollama.local_entries(entries))
+    skipped = [name for name in available if name not in local_available]
     print(f"    running · {len(available)} model(s) installed", flush=True)
+    if skipped:
+        # These answer from ollama.com. Choosing one would send every "local"
+        # request off the machine, so they are not candidates.
+        print(
+            f"    skipped {len(skipped)} cloud model(s) that run on ollama.com: "
+            f"{', '.join(skipped)}",
+            flush=True,
+        )
 
-    model = choose_model(available, opts.get("model"))
+    model = choose_model(local_available, opts.get("model"))
+    if ollama.is_cloud_name(model):
+        print(
+            f"\n  ! {model} is an Ollama cloud model — it answers from ollama.com,\n"
+            "    so requests would leave this machine. Pick a local tag instead.",
+            file=sys.stderr,
+        )
     print(f"\n  [2/3] model  {model}", flush=True)
     if model not in available:
         if not await _pull(base, model):
