@@ -403,7 +403,8 @@ byte-for-byte.
 
 The worker's authorship matters on the Mode 2 `DELEGATE` path, where the worker
 writes what leaves. One rule: if the worker did not author a thin handover,
-nothing crosses.
+nothing crosses. A stuck worker on a tool turn may author exactly that — a
+one-line brief that borrows a plan — and `model: "local"` turns even that off.
 
 **What this changes for the worker's job.** With a harness in front, an agentic
 turn asks the worker to *act*: pick a tool, emit a call, read the result. That is

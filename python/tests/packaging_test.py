@@ -154,7 +154,7 @@ def test_the_train_failure_names_the_fix_not_the_import() -> None:
 
     assert "source checkout" in _NO_DATASET_PACKAGE
     assert "tools/rewrite_dataset" in _NO_DATASET_PACKAGE
-    assert "QUICK-TRAIN.md" in _NO_DATASET_PACKAGE
+    assert "TRAINING-SETUP.md" in _NO_DATASET_PACKAGE
     # And it must say what *does* work, or it reads like a broken install.
     assert "serve" in _NO_DATASET_PACKAGE
 

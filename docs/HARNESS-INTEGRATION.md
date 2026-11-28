@@ -5,7 +5,9 @@ worker answers what it can, and anything genuinely hard is delegated to a
 frontier model through a deterministic privacy gate. The agent loop — tool
 calling, retries, sessions — belongs to a harness you choose. The router will
 **relay** a harness's tool definitions and tool calls to and from the **local
-worker**; it never acts on one, and a tool turn never calls a remote.
+worker**; it never acts on one, and a tool turn never sends the harness
+conversation. A stuck worker may borrow a plan with a brief it authored, and
+`model: "local"` disables that.
 
 This document is the contract such a harness codes against. It is
 **harness-agnostic**: nothing here mentions any specific product. The layer

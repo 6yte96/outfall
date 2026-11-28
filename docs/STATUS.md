@@ -29,8 +29,9 @@ a normal completion plus a `fallback` event, never a 500.
 
 **The harness owns the loop.** The router executes nothing. A request carrying
 `tools` is a local relay turn: definitions are compacted for the worker's window,
-`tool_calls` come back verbatim, and the turn never calls a remote (remote tool
-relay is retired; a remote tools target is a 400). All three wire surfaces
+`tool_calls` come back verbatim; the harness conversation never crosses, though a
+stuck worker may borrow a plan with its own brief (remote tool relay is retired; a
+remote tools target is a 400). All three wire surfaces
 relay — OpenAI Chat `tools`, OpenAI Responses `function_call` / Codex custom
 tools, and Anthropic `tool_use` / `tool_result`. The harness's system prompt is
 kept as a bounded caller-context excerpt, and the worker also gets a
@@ -49,7 +50,7 @@ Everything below was run, not argued.
 
 | area | state | pinned by |
 |---|---|---|
-| suite | **1009 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
+| suite | **1014 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
 | lint / types | `ruff` clean, `mypy --strict` clean, 87 source files | `ruff check src tests`, `mypy src` |
 | permission boundary | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused; a brief pointing at uncarried material is repaired or refused | `handover_test.py`, `brief_test.py` |
 | crossing record | prepared line with the exact sanitized payload before every call; an unwritable ledger blocks the crossing | `crossing_test.py` |
@@ -68,6 +69,7 @@ Everything below was run, not argued.
 | dashboard | control plane endpoints; keys masked; dangerous deletes behind `x-confirm-danger`; usage CLI and HTTP share one parser | `dashboard_test.py` |
 | usage | request rows and call rows in one JSONL; `outfall usage` and `/api/usage` return the same numbers; `POST /api/usage/reset` archives and zeroes | `request_events_test.py` |
 | training tooling | dataset builder, validator, evaluator, GGUF export, hermetic Kaggle kernel | `rewrite_dataset_test.py` |
+| docs | every current page indexed and link-checked, every archived page indexed, every repo path a current page names exists | `docs_test.py` |
 
 ## The two numbers
 
@@ -117,7 +119,7 @@ the probe that now stands in front of it. Read that page before touching it.
 ## Repo state
 
 - Branch **`architecture`**, ahead of `master` and pushed, not merged.
-- **1009 tests**, `ruff` clean, `mypy --strict` clean.
+- **1014 tests**, `ruff` clean, `mypy --strict` clean.
 - CI runs in `python/` (the old workflow ran at the repo root and failed before a
   test); `.github/workflows/release.yml` builds and verifies the wheel on a `v*`
   tag, and refuses a tag that disagrees with `pyproject.toml`.
@@ -173,7 +175,7 @@ Homebrew tap, and any key that may have been shared.
 
 ```bash
 cd python
-uv run pytest -q                 # 1009 passed
+uv run pytest -q                 # 1014 passed
 uv run ruff check src tests
 uv run mypy src                  # strict
 

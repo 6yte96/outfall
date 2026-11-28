@@ -87,7 +87,7 @@ user request
 | Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing. Pure, no I/O. |
 | Privacy gate | `privacy/` | Machine-context generalisation (paths, hosts, repo/org names, internal addresses) + credential detector (keys, emails, PII + enterprise patterns) → rescan → block. JSONL audit log. No model in the loop. |
 | Router | `core/router.py` | Single worker turn → privacy gate → delegate phase. Observable via events, costed per tier. |
-| Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus the local worker — a llama.cpp server spoken to as a bare completion engine, or a hosted model used as a Guide-mode worker. |
+| Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus the local worker — an Ollama host (native tool calls), a llama.cpp server spoken to as a bare completion engine, or a hosted model used as a guide-mode worker. |
 | Gateway | `gateway/` | FastAPI app exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the bundled vanilla SPA (no build step). |
 | Contract | `contracts/types.py` | `Delegation` / `DelegationResult` — a bounded task contract: the remote returns a result, it does not run a tool loop. |
 
@@ -95,7 +95,7 @@ user request
 
 ```bash
 cd python
-uv sync                      # or: pip install -e ".[dev]"
+uv sync                      # or: pip install -e .
 uv run pytest                # hermetic suite, no network needed
 ```
 
@@ -126,9 +126,10 @@ SPA committed as static assets under `python/src/outfall/gateway/site/` and
 served directly by the gateway. Edit it in place and reload the browser.
 
 Dependencies are kept minimal: `fastapi` + `uvicorn` + `httpx` + `pydantic`.
-The worker's runtime is not a Python dependency: `outfall init` fetches a pinned
-`llama-server` and a GGUF, proves both, and writes the config — and the dashboard
-manages the models after that.
+The worker's runtime is not a Python dependency: `outfall init` sets up an
+Ollama worker when Ollama is present, or acquires a pinned `llama-server` and a
+GGUF with `--llama-cpp`; either way it proves the worker and writes the config,
+and the dashboard manages the models after that.
 
 ## Documentation
 
@@ -431,13 +432,17 @@ This package is deliberately **not** a coding agent toolkit:
   only relays the harness's tool definitions and tool calls to and from the **local**
   worker, and building an executor here is what broke it before
 - **tool turns stay local** — a request carrying `tools` or tool history is the harness's
-  whole conversation, not a worker-authored handover, so it never takes the remote path.
-  An explicit remote target on a tool turn is rejected with a 400
+  whole conversation, not a worker-authored handover, so the conversation never takes the
+  remote path. A stuck worker may still borrow a *plan* with a brief it wrote (gate +
+  ledger), and `model: "local"` disables even that. An explicit remote target on a tool
+  turn is rejected with a 400
 - the CLI is subcommands and plain text; the dashboard is one self-contained page — no TUI
   framework, no per-user frontend build (the SPA is bundled once at release time)
-- the model lifecycle is ours, because the runtime is: `outfall init` and the
-  dashboard acquire, verify and serve the GGUF, since a sidecar that templates the
-  tools block cannot host the worker at all (`docs/WORKER-CONTRACT.md` §3)
+- the model lifecycle is ours, because the runtime is: `outfall init` (or the
+  dashboard) sets up and proves the worker — an Ollama host when present, a pinned
+  `llama-server` + GGUF with `--llama-cpp` — and the completion host receives the
+  prompt bytes verbatim, since a sidecar that templates the tools block cannot host
+  the protocol-trained worker (`docs/WORKER-CONTRACT.md` §3)
 - the remote stays a specialist, not an agent: it receives a thin worker-authored
   handover for a prose task, and there is no remote tool path to widen
 

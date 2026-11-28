@@ -8,6 +8,12 @@ Current documentation for this repository. Two rules:
    [`history/`](history/README.md), are not linked from the reading path, and are
    not maintained.
 
+Both are enforced by `python/tests/docs_test.py`: relative links must resolve,
+every page here must be indexed on this page (and every page in `history/` on
+that index), and every repo path a current doc names in backticks must exist.
+Move a page to `history/` when the tree outgrows it, add it to the history index,
+and the test keeps the two lists honest.
+
 The three files that stay outside this folder are [`../README.md`](../README.md)
 (the front door), [`../AGENTS.md`](../AGENTS.md) (the map an agent reads first),
 and [`../python/README.md`](../python/README.md) (the package description named by
@@ -48,9 +54,8 @@ technical detail. `STATUS.md` remains the authority on what works today.
 | doc | what it covers |
 |---|---|
 | [`REWRITE-DATASET.md`](REWRITE-DATASET.md) | the dataset builder, validator and evaluator in `python/tools/rewrite_dataset/` |
+| [`TRAINING-SETUP.md`](TRAINING-SETUP.md) | Docker, devcontainer, local and WSL environments, the stages, and the artifacts a run produces |
 | [`COLAB.md`](COLAB.md) | the Colab/T4 training narrative, serving path and troubleshooting |
-| [`QUICK-TRAIN.md`](QUICK-TRAIN.md) | the shortest path to `outfall train` |
-| [`SETUP-TRAINING.md`](SETUP-TRAINING.md) | glibc, Codespace and Docker environments for training |
 
 ## History
 

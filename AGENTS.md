@@ -30,7 +30,7 @@ Node toolchain in the product.
 | Path | What it is |
 |---|---|
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
-| `python/tests/` | 1009 pytest tests. |
+| `python/tests/` | 1014 pytest tests. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
 | `docs/` | Current design docs, indexed by `docs/README.md`. **`WHAT-IS-OUTFALL.md` is the plain-language product story** (what it is, what it does, outcomes, why); **`WORKER-MODES.md` is the two-mode detail** — the invariant and the delegation-authorship fix. Superseded pages are in `docs/history/` (not maintained). |
 
@@ -72,7 +72,7 @@ Python project deliberately.
 
 ```bash
 cd python
-uv run pytest              # 1009 passed
+uv run pytest              # 1014 passed
 uv run ruff check src tests
 uv run mypy src            # strict
 ```
@@ -113,8 +113,9 @@ POST /v1/chat/completions, /v1/responses, or /v1/messages
 The worker takes a **single turn**. Tool invocation and the agent loop belong to
 the external harness driving this router — the router never executes a tool call
 it found in model text, and in a tool turn it only moves tool calls between the
-harness and the **local** worker. A tool turn never calls a remote: the harness
-conversation is the private task, and there is no worker-authored handover to send.
+harness and the **local** worker. A tool turn sends the harness conversation
+nowhere. A stuck worker may borrow a *plan* with a brief it authored (gate +
+ledger); `model: "local"` disables even that.
 
 Every step emits a `RouterEvent` (see `contracts/types.py`, `protocol.py`): `request`
 (a start/end pair sharing a `taskId`, whose end names the path the turn took), `ask_sent`,
@@ -285,7 +286,7 @@ compatibility and behaves as `"redact"`.
 ```bash
 cd python
 uv run outfall serve --config <path> --port 8787 --api-key <token>   # gateway + dashboard
-uv run pytest tests/ -q                      # 1009 tests (pytest-asyncio, respx mocks, zero network)
+uv run pytest tests/ -q                      # 1014 tests (pytest-asyncio, respx mocks, zero network)
 uv run ruff check src/ tests/
 uv run mypy src/                             # strict (configured in pyproject)
 ```
@@ -365,8 +366,7 @@ measurements), [`docs/DEMO.md`](docs/DEMO.md) (run the demo; what the real runs
 proved), [`docs/MODEL-RUNNERS.md`](docs/MODEL-RUNNERS.md) (runner layer),
 [`docs/ASK-SPEC.md`](docs/ASK-SPEC.md) (Mode 1), [`docs/USER-JOURNEY.md`](docs/USER-JOURNEY.md)
 (the install contract). Training: [`docs/REWRITE-DATASET.md`](docs/REWRITE-DATASET.md),
-[`docs/COLAB.md`](docs/COLAB.md), [`docs/QUICK-TRAIN.md`](docs/QUICK-TRAIN.md),
-[`docs/SETUP-TRAINING.md`](docs/SETUP-TRAINING.md).
+[`docs/TRAINING-SETUP.md`](docs/TRAINING-SETUP.md), [`docs/COLAB.md`](docs/COLAB.md).
 
 [`README.md`](README.md) is the user-facing front door. Nothing in `docs/` is duplicated
 elsewhere — the root keeps only `README.md`, `AGENTS.md`, and `python/README.md` (named

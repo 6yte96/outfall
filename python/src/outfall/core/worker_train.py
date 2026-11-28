@@ -387,7 +387,7 @@ _NO_DATASET_PACKAGE = (
     "(python/tools/rewrite_dataset) is not shipped in the wheel.\n"
     "  git clone https://github.com/6yte96/outfall && cd outfall/python\n"
     "  uv sync --all-extras && uv run outfall train data\n"
-    "See docs/QUICK-TRAIN.md. Everything else — serve, chat, init, status — "
+    "See docs/TRAINING-SETUP.md. Everything else — serve, chat, init, status — "
     "works from an installed wheel."
 )
 

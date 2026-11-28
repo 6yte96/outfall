@@ -5,7 +5,7 @@
 right place for it rather than something to do while waiting for a VPS.
 
 This is **inference only** — no training. For the fine-tune, see
-[`QUICK-TRAIN.md`](../QUICK-TRAIN.md) and [`FAILURES.md`](../FAILURES.md): that path
+[`QUICK-TRAIN.md`](QUICK-TRAIN.md) and [`FAILURES.md`](../FAILURES.md): that path
 is established on Kaggle and should stay there.
 
 ---

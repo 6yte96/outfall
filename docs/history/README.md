@@ -19,6 +19,8 @@ has the full text even for the pages that were removed outright.
 | [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md) | the permission-boundary runs; the numbers are summarised in [`../DEMO.md`](../DEMO.md) |
 | [`DEMO-2026-11-10.md`](DEMO-2026-11-10.md) | the Colab T4 demo run; summarised in [`../DEMO.md`](../DEMO.md) |
 | [`DEMO-LOCAL.md`](DEMO-LOCAL.md) | the earlier local demo runbook; superseded by [`../DEMO.md`](../DEMO.md) |
+| [`QUICK-TRAIN.md`](QUICK-TRAIN.md) | the short training-setup page; merged into [`../TRAINING-SETUP.md`](../TRAINING-SETUP.md) |
+| [`SETUP-TRAINING.md`](SETUP-TRAINING.md) | the longer training-setup page; its Colab option (`pip install outfall[train]`) could not run `train` because the dataset builder is not in the wheel. Current setup: [`../TRAINING-SETUP.md`](../TRAINING-SETUP.md) |
 
 `ARCHITECTURE-DIAGRAM.md` was removed: it described `graphify-out/` artifacts that
 are gitignored and not shipped, and its Mermaid diagram duplicated
