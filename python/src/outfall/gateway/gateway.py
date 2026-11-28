@@ -519,7 +519,8 @@ class LlmGateway:
                     "escalates the rest through the privacy gate. In an agentic turn "
                     "(tools present) the turn runs locally: the harness conversation is "
                     "the private task, so there is no worker-authored handover to send",
-                    "local": "force the local worker; no delegation",
+                    "local": "force the local worker only; never delegates, even when a "
+                    "tool turn is stuck (it gets a nudge, not a hidden plan)",
                     "provider/model": "force one remote provider for a prose turn, still "
                     "privacy-gated; a remote target on a tools turn is rejected with 400",
                 },

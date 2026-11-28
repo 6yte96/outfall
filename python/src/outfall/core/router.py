@@ -1749,15 +1749,18 @@ class Outfall:
         track: Callable[[RouterEvent], None],
         events: list[RouterEvent],
     ) -> ChatResult:
-        """A harness-owned tool loop runs on the local worker. Always.
+        """A harness-owned tool loop runs on the local worker.
 
         A tool turn carries the harness's conversation and tool results — the
         raw private task, not a handover the worker authored (its system prompt
-        is replaced by the worker prompt in `_relay_local`). Sending that to a
-        frontier model would make the specialist the recipient of the whole
-        thing, which is exactly the guarantee this product makes. There is no
-        worker-authored brief to send instead, so the turn stays local and the
-        remote is never called.
+        is replaced by the worker prompt in `_relay_local`). The conversation
+        itself is never sent.
+
+        A stuck worker may still write a one-line `DELEGATE` brief.
+        `_relay_local` then borrows a *plan* from the delegation chain and
+        retries locally, so the only outbound text is that brief — except on
+        `model: "local"`, where the capability document promises no delegation
+        and the turn gets a nudge instead.
 
         A caller that names a remote explicitly gets a 400 rather than a silent
         downgrade: it asked for something the router will not do.
@@ -1915,7 +1918,7 @@ class Outfall:
             messages=messages,
             task=task,
             task_id=opts.task_id or str(uuid.uuid4()),
-            private=False,
+            private=self._private_default(opts.private),
             delegate_brief=brief,
             top_p=opts.top_p,
             top_k=opts.top_k,
@@ -1979,7 +1982,16 @@ class Outfall:
         if guide:
             helped = True
 
-        can_delegate = bool(self.remotes.list()) and not self._private_default(opts.private)
+        # `model: "local"` is a promise, not a hint: /v1/capabilities says "no
+        # delegation", so a stuck tool turn gets a nudge, never a hidden borrow.
+        # This is the only place that decides it; the caller's target has to
+        # reach the decision, or the promise only holds on prose turns.
+        forced_local = (opts.target or {}).get("mode") == "worker-only"
+        can_delegate = (
+            not forced_local
+            and bool(self.remotes.list())
+            and not self._private_default(opts.private)
+        )
         plan_note: str | None = None
         plan_used = False
         plan_result: ChatResult | None = None

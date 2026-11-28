@@ -175,6 +175,46 @@ async def test_a_private_tool_turn_never_borrows_a_plan(tmp_path) -> None:
         await router.stop()
 
 
+async def test_model_local_never_borrows_even_when_the_worker_asks(tmp_path) -> None:
+    """`model: "local"` is advertised as "no delegation" — including on a tool turn.
+
+    `/v1/capabilities` promises it, and the prose path already honoured it. The
+    tool-turn path did not: it computed `can_delegate` from the remotes alone,
+    so a stuck worker's `DELEGATE` line bought a hidden remote plan under an
+    explicit local request. A forced-local turn gets the nudge instead.
+
+    The sibling above is the other half of this pair: with `model: "router"`
+    the same worker script *does* borrow (one remote call). That is what makes
+    this assertion mean something rather than passing on a dead code path.
+    """
+    local = FakeLocal(
+        [
+            "DELEGATE decide the next shell command",
+            GenerateResult(text="", tool_calls=[_call()]),
+        ]
+    )
+    remote = FakeRemote("openai", result="a plan")
+    gw, router, base = await _start(tmp_path, local=local, remotes=[remote])
+    try:
+        res = await _post(
+            base,
+            {
+                "model": "local",
+                "messages": [{"role": "user", "content": "list the files"}],
+                "tools": TOOLS,
+            },
+        )
+        assert res.status_code == 200
+        assert remote.calls == []
+        payload = res.json()
+        assert payload["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "bash"
+        assert "DELEGATE" not in json.dumps(payload)
+        assert payload["outfall"].get("planDelegated") is not True
+    finally:
+        await gw.close()
+        await router.stop()
+
+
 async def test_a_second_delegate_does_not_buy_a_second_plan(tmp_path) -> None:
     local = FakeLocal(["DELEGATE first plan", "DELEGATE second plan"])
     remote = FakeRemote("openai", result="Use bash.")
