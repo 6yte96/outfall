@@ -68,15 +68,16 @@ to contain, and what record is kept.
 A small model — the **worker** — runs with you and gets the first attempt. If it
 can answer, it answers. Nothing leaves your machine.
 
-If it is stuck on *how* to do something, it asks a frontier model for guidance,
-receives a procedure, and then does the work itself, locally. The frontier
-provided instruction, not labour. Your actual task stayed with you.
+When you ask for a procedure, the worker asks a frontier model for guidance,
+receives one, and keeps it as a local note so the same request is answered on
+your machine next time. The frontier provided instruction, not labour. Your
+actual task stayed with you.
 
 If the work genuinely needs frontier capability, the worker writes a **brief**: a
 clear description of the problem, written for a model that cannot see your
 machine. That brief — not your files, not your conversation, not your
-repository — is what leaves the machine. The frontier model does the work. The
-worker applies the result to your machine.
+repository — is what leaves the machine. The frontier model returns the work; you
+and your own tools apply it. The frontier never gets a way to act on your machine.
 
 And if you mark something **private**, it does not leave the machine at all. Not
 for a hard question, not for a tool call, not even if the worker fails.
@@ -86,22 +87,24 @@ This is the whole shape of the product:
 | what you need | who does the work | what leaves |
 |---|---|---|
 | an ordinary answer | the worker, locally | nothing |
-| help with *how* | a frontier teacher gives a guide; the worker applies it locally | the goal, not the task |
+| help with *how*, when you ask for it | a frontier teacher gives a procedure; the worker answers with it | the goal, not the task |
 | hard reasoning or a difficult piece of work | the worker writes the brief; a frontier specialist executes it | the brief, and only the brief |
 | private work | the worker, locally | nothing |
-| work with tools | the worker picks the tool; your own software runs it | nothing |
+| work with tools | the worker picks the tool; your own software runs it | nothing from the conversation — at most a worker-written plan brief, if you allow it |
 
 ---
 
 ## What it does
 
-**Answers locally first.** The worker is the default, not the fallback. Most
-requests never leave the machine, so most requests cost nothing and expose
-nothing.
+**Answers locally first.** The worker is the default, not the fallback. An
+ordinary request never leaves the machine, so it costs nothing and exposes
+nothing; only work that genuinely needs the frontier is paid for.
 
-**Asks for guidance when it is stuck.** Not every problem needs a stronger model
-to do the work. Sometimes it needs a better idea. The worker can ask a frontier
-model for a procedure, then carry it out itself.
+**Asks for guidance when you ask it to.** Not every problem needs a stronger
+model to do the work. Sometimes it needs a better idea. You can ask the worker to
+get a procedure from a frontier model; it keeps that procedure locally and
+answers with it. (Today this is a request you make, not something the worker
+decides on its own.)
 
 **Writes a brief when the work needs more.** A frontier model is at its best
 when it gets a clear, self-contained task. Outfall makes the worker write that
@@ -116,16 +119,17 @@ the tool calls run on your machine. The frontier model never sees your
 repository, your terminal, or your files.
 
 **Works with more than one AI company.** You can use one AI company or several.
-Outfall chooses the best available option, switches when one is down, respects
-your spending limits, and caps what a task is allowed to cost.
+Outfall orders the available options by fit for the task, switches when one is
+down, respects your spending limits, and caps what a task is allowed to cost.
 
 **Shows you the receipt.** Before anything leaves, Outfall records exactly what
 is about to go out, which model will receive it, and why. Afterward, it records
 what came back. You do not have to trust a promise; you can read the record.
 
-**Grows with you.** The worker can be trained on the work you choose to keep
-local. It learns your domain, your language, your conventions, and the kind of
-work you repeatedly ask for. The more you use it, the less often it needs the
+**Grows with you.** The worker is designed to be trained on the work you choose
+to keep local: your domain, your language, your conventions, the kind of work you
+repeatedly ask for. The training path exists; a scored, tuned worker is the next
+milestone. The direction is that the more you use it, the less often it needs the
 frontier.
 
 ---
@@ -221,7 +225,8 @@ summary, and no vendor has a copy of the contract.
 produce the depth you need, so it writes a brief: the problem, the constraints,
 the trade-offs, the kind of answer you want. It does not include the repository
 name, the internal hostnames, or the customer names. A frontier model returns a
-strong review. The worker applies it to your notes, locally.
+strong review. The worker can read it back to you; you apply it with your own
+tools.
 
 **Afternoon.** You use your coding assistant. It asks the worker to choose a
 tool; the worker does; your coding assistant executes it on your machine. The
@@ -236,23 +241,27 @@ standards, but because your worker got better.
 
 ## For enterprises and companies
 
-The same architecture scales from one developer to a large organization. What
-changes is the amount of policy and control around it.
+The same architecture points at a larger organization and a stricter policy. That
+is the direction, not a shipped enterprise edition: today Outfall is a
+single-operator install. Multi-user keys, approval before a crossing, and
+per-team budgets are not built. What exists today:
 
-- **Data stays inside the company's own systems.** The worker can run on a
-  laptop, in a private data center, or in an environment the company controls.
-- **The company decides what may leave.** Policy can mark whole classes of work
-  private, require approval before certain work leaves, restrict which AI
-  companies are allowed, and cap what any team can spend.
+- **Data stays inside systems you control.** The worker can run on a laptop, in a
+  private data center, or in an environment the company controls.
+- **You decide what may leave.** `privacy.defaultPrivate` makes every request
+  private; one request can be marked private instead. Custom patterns and the
+  deny list name the credentials, hosts and machine names that must not be
+  spelled out on the way out.
 - **Every outbound request is auditable.** A record is written before the request
   leaves, with the exact content that will go out. Security and compliance teams
   get evidence, not assurances.
-- **Costs are visible and capped.** Spending limits and budgets are set per AI
-  company and per team. Ordinary work stays local; frontier spend goes to the
-  work that deserves it.
-- **The worker learns the organization.** It can be trained on the company's own
-  knowledge — the things that make it different — without shipping that knowledge
-  to a vendor.
+- **Costs are visible and capped.** Spend is tracked per AI company, quotas are
+  set per provider, and a task can carry a cost cap. Ordinary work stays local;
+  frontier spend goes to the work that deserves it.
+- **The worker can learn the organization.** It is designed to be trained on the
+  company's own knowledge — the things that make it different — without shipping
+  that knowledge to a vendor. That path is built; a scored tuned worker is the
+  next milestone.
 - **The model is an asset, not a rental.** The company can swap the worker model,
   host it itself, or change AI companies without changing the architecture.
 - **No lock-in.** The frontier is interchangeable. The worker is replaceable. The
@@ -267,8 +276,9 @@ company's side of the balance sheet.
 ## What Outfall is not
 
 - **Not a chatbot.** It is the layer underneath the tools you already use.
-- **Not a model.** It chooses, trains, and runs models; it does not try to
-  out-think the biggest AI models. It decides when to use them.
+- **Not a model.** It chooses and runs models, and carries the path to train the
+  worker; it does not try to out-think the biggest AI models. It decides when to
+  use them.
 - **Not a cloud you have to trust.** The default is local. A hosted option can
   exist, but it is an option, not the architecture.
 - **Not a "send everything and clean it up" tool.** That is the failure mode
@@ -302,13 +312,19 @@ company's side of the balance sheet.
 The first generation is real. The local worker, the two ways it gets help, the
 privacy filter, the receipt for everything that leaves, the connectors that let
 existing AI tools use Outfall without being rewritten, the command line, and the
-dashboard all exist and are tested. In one measured hard task, more than 90% of
-the work stayed on the machine; private and tool-only runs sent nothing at all.
+dashboard all exist and are tested. In one measured hard task, 90.56% of the
+task text stayed on the machine (432 characters crossed); worker-only and private
+runs crossed nothing. The teacher path is requested explicitly today; the worker
+does not yet ask unprompted.
 
-The next chapter is the worker's own intelligence: specialized training that
-makes it better at writing briefs and using tools, and a learning loop that
-turns the work you keep local into a model that needs the frontier less. That is
-the part that makes the promise compound.
+Two limits are worth stating plainly. The privacy filter removes recognised
+sensitive detail, not every fact a person would recognise as sensitive — which is
+why private work, the brief boundary, and the record exist around it. And the
+worker's tool accuracy is the open measurement: on a stock small model it is
+below the bar we set for release. That is the next chapter — specialized training
+that makes the worker better at writing briefs and using tools, and a learning
+loop that turns the work you keep local into a model that needs the frontier
+less. That is the part that makes the promise compound.
 
 ---
 

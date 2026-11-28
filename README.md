@@ -1,14 +1,18 @@
 # outfall
 
-> **Beta** — the core loop, gateway, CLI and dashboard are functional and tested; the delegation
-> contract and privacy gate are stabilizing. Expect minor breaking changes before 1.0.
+> **Beta** — the core loop, gateway, CLI and dashboard are functional and tested. The stock
+> worker's tool accuracy is below the release bar we set (see `docs/STATUS.md`), and minor
+> breaking changes are expected before 1.0.
 
 Local-first AI router for enterprises and tinkerers: a small worker model gets **every** request
-first, answers what it can, and only ever hands work to a frontier LLM through a **privacy
-gate** that redacts the outbound conversation — critical info never leaves the perimeter. The
+first, answers what it can, and only ever sends a frontier LLM something the worker authored — a
+**brief** for the work, or a goal-shaped envelope when you ask for guidance. A deterministic
+**privacy gate** generalises machine context, redacts credentials, rescans and blocks, and every
+crossing is written to a ledger before the provider is called. The conversation itself never
+crosses. The
 agent loop and tool calls come from the harness that drives this router, so the privacy gate and
 the delegation contract stay under your control. Ships as a library, an
-OpenAI/Anthropic-compatible gateway, a CLI, and a paper-and-ink control-room dashboard.
+OpenAI/Anthropic-compatible gateway, a CLI, and a Swiss instrument-panel dashboard.
 
 ## The one invariant
 
@@ -19,15 +23,18 @@ task gets done, and both obey that rule:
 
 | | **Mode 1 — Guide** | **Mode 2 — Delegated** |
 |---|---|---|
-| Who works | the **worker**, locally | a **frontier model** the worker runs |
+| Who works | the **worker**, with a teacher's procedure | a **frontier model** the worker drives |
 | What leaves | a goal-shaped envelope only | the worker's **brief** — a task, not a conversation |
-| Use it when | the worker is stuck on *how* | the work genuinely needs stronger reasoning |
+| Use it when | you want a procedure instead of the worker's own attempt | the work genuinely needs stronger reasoning |
 | Repeat cost | **\$0** while the knowledge note is fresh (default 30d) | normal provider cost |
 
-Mode 1 is shipped: the worker asks a teacher for *instruction*, gets the whole answer back as a
-`.md` guide, and applies it itself. Mode 2 delegates the work behind a brief the worker wrote;
-the authorship bug that once sent the original conversation instead of the brief is fixed and
-pinned by regression tests. Full spec and roadmap:
+Mode 1 is **user-invoked today**: `?ask …` on the CLI, or `target: {mode: "ask"}` from a
+harness. The goal goes to a teacher, the guide comes back and is kept as a local knowledge note,
+so the same goal is served locally until the note goes stale. The worker does not yet ask
+unprompted in a prose turn — that needs a turn boundary, not a prompt line (a relay turn can
+auto-ask on a failed tool result when `teacher.autoAsk` is set). Mode 2 delegates the work behind a
+brief the worker wrote; the authorship bug that once sent the original conversation instead of
+the brief is fixed and pinned by regression tests. Full spec and roadmap:
 **[`docs/WORKER-MODES.md`](docs/WORKER-MODES.md)**.
 
 The privacy gate below is the **floor under** that authorship, not the mechanism. It is the
@@ -44,7 +51,7 @@ user request
 ┌──────────────────┐                        ┌──────────────────────┐
 │  WORKER          │  answer directly ─────▶│  back to the user    │
 │  small model,    │                        │  (never left the     │
-│  on your machine │  DELEGATE <task>       │   machine)           │
+│  on your machine │  DELEGATE <brief>      │   machine)           │
 └────────┬─────────┘       (needs real work)└──────────────────────┘
          │  a description of the PROBLEM, not the machine
          ▼
@@ -171,16 +178,17 @@ asyncio.run(main())
 ```jsonc
 {
   "local": {
-    // "completions" is the worker host: a llama.cpp server, which Outfall renders
-    // prompts for and parses replies from itself. "openai" is a hosted model used as
-    // a worker (it templates, so it relays native tool calls but does not hold the
-    // protocol prompt/parser contract).
-    // "ollama" and "node-llama-cpp" are refused — see docs/WORKER-CONTRACT.md §3.
+    // Two worker hosts. "openai" is any OpenAI-compatible endpoint that returns
+    // native tool calls — the local Ollama host (http://127.0.0.1:11434/v1) is the
+    // default. "completions" is a llama.cpp server: a bare completion engine, so
+    // Outfall renders the prompt and parses the reply itself (as in this example).
+    // Both keep the worker contract; "ollama" and "node-llama-cpp" as provider
+    // values are refused — see docs/WORKER-CONTRACT.md §3.
     "provider": "completions",
     "modelPath": "phi4-mini-Q4_K_M.gguf",   // the GGUF the server was started on
     "nCtx": 4096,                            // above phi4-mini's window, calls become prose
     "baseUrl": "http://127.0.0.1:8899/v1",
-    "apiKey": ""                             // required when provider is "openai"
+    "apiKey": ""                             // sent as a bearer token if the host needs one
   },
   "providers": [
     {
@@ -244,10 +252,12 @@ The registry is dynamic — providers can be added/removed at runtime via
 
 ### Events & cost
 
-Every phase emits a `RouterEvent` (`text`, `delegation_sent`, `delegation_result`, `fallback`,
-`quota_skip`, `privacy_sanitized`, `cost_update`, `error`) through `chat(message, { onEvent })`,
-and the `CostTracker` keeps a per-tier breakdown — worker (local, $0) vs remote (frontier,
-real money).
+Every phase emits a `RouterEvent`, and `chat()` returns them on `result.events` (or streams them
+through `ChatOptions(on_event=...)`). A `request` start/end pair names the path the turn took;
+the rest are `text`, `ask_sent` / `ask_result`, `delegation_sent` / `delegation_result`,
+`privacy_sanitized`, `crossing_recorded` / `crossing_result`, `context_compacted`,
+`brief_incomplete`, `fallback`, `quota_skip`, `cost_update`, `error`. The `CostTracker` keeps a
+per-tier breakdown — worker (local, $0) vs remote (frontier, real money).
 
 ### Resilience
 
@@ -272,9 +282,12 @@ directly to the raw response, so live output is untouched by framework overhead.
 
 | Endpoint | Protocol | Streaming |
 |---|---|---|
-| `POST /v1/chat/completions` | OpenAI | SSE (`stream: true`) |
+| `POST /v1/chat/completions` | OpenAI Chat | SSE (`stream: true`) |
+| `POST /v1/responses` | OpenAI Responses (stateless; Codex-style clients) | SSE |
 | `POST /v1/messages` | Anthropic | SSE (`stream: true`) |
+| `POST /v1/messages/count_tokens` | Anthropic (advisory estimate) | — |
 | `GET /v1/models` | both | shape sniffed from `x-api-key` header |
+| `GET /v1/capabilities` | — | JSON field contract a harness codes against |
 | `GET /health` | — | liveness |
 
 ```bash
@@ -403,20 +416,27 @@ skips straight to SIGKILL.
 
 ## Dashboard
 
-`outfall serve` also serves the dashboard — a light paper-and-ink control room
+`outfall serve` also serves the dashboard — a Swiss instrument-panel control room
 (vanilla JS + HTML + CSS, no framework, no build step) at `http://127.0.0.1:8787/dashboard`
 (reuses the gateway's auth; when `--api-key` is set, open it with `?token=YOUR_API_KEY`):
 
 | View | What it shows |
 |---|---|
-| STATUS | One-glance state: worker, remotes, privacy gate, session cost, quotas, token saver. First run shows a 3-step onboarding ("connect a model → add a provider → route tasks") that jumps straight into the right config section |
-| LIVE | Per-request event stream via SSE — delegation, privacy decisions, cost |
-| AUDIT | Searchable privacy audit log: what was rewritten, redacted, or blocked, with char deltas |
-| CONFIG | Point-and-click edits of the entire configuration: local worker (a GGUF on the managed llama.cpp server, or any bare completion endpoint — reloads live), providers (keys kept server-side, ✓ only), delegation targets with cost caps and fallback chains, privacy patterns. A raw-JSON editor stays available for everything else |
-| GUIDE | Drawer on the rail (?) — copy-paste setup for the llama.cpp worker, unsloth→GGUF workflows, remote completion endpoints, and remote providers |
+| Status | One-glance state and the live request diagram. First run opens a 3-step setup ("pick a local runner → pick a model → start the worker") |
+| Chat | Send a request the way a client would; every answer reports the route it took |
+| Models | Weights on disk; add one, then load it on the Worker tab |
+| Runtimes | llama.cpp (the worker host) and Unsloth: acquire, launch, read the log |
+| Worker | The local model that answers first — a managed llama.cpp server or an OpenAI-compatible endpoint |
+| Provider keys | One key per vendor, masked after saving; live test and model discovery |
+| Events | Live router trace over SSE: asks, privacy, delegation, crossings |
+| Usage | Requests, model calls, tokens and cost by tier and provider — the same numbers `outfall usage` prints |
+| Privacy audit | What left the machine, and whether it was generalised, redacted, or blocked |
+| Crossings | The prepared record written before every provider call, the result, and the kept fraction |
+| Decisions | The shadow record of each routing choice and the signals it saw; never read back to route |
+| Config | Point-and-click edits of the whole configuration, with an advanced-JSON patch editor for the rest |
 
-Widening changes (disabling the privacy gate, enabling legacy
-delegation) require explicit confirmation in the UI; `serve --read-only` locks every form.
+Narrowing changes — disabling the privacy gate, stopping the critical block, removing
+patterns — require explicit confirmation in the UI; `serve --read-only` locks every form.
 
 The SPA is plain static assets under `python/src/outfall/gateway/site/`.
 There is no dev server and no bundler — edit `index.html` / `app.js` / `styles.css`
