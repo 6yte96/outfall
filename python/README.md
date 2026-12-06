@@ -96,7 +96,7 @@ pi --provider outfall --model router "design an exactly-once settlement ledger"
 
 ## Status
 
-`0.2.0` — early, and honest about it. Pure Python, 1014 tests, ruff + mypy strict
+`0.3.0` — early, and honest about it. Pure Python, 1014 tests, ruff + mypy strict
 clean. Verified end to end with pi: local answers, gated delegation (90.6 % of a
 4,574-character dossier stayed local, no PII in the crossed payload), worker-borrowed
 instructions on a failed tool, and a crossing ledger written before every call.
