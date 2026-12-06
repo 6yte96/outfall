@@ -223,5 +223,5 @@ ready"; a date for the tuned worker.
 1. Status: *in development* to *beta*.
 2. CTA: early access to **See it in 5 minutes**, then **Install**.
 3. Add the install block and the one plan pricing answer.
-4. Add the measured beta block from `releases/0.2.0.md`.
+4. Add the measured beta block from `releases/0.3.0.md`.
 5. Only then: the Trust page, the FAQ page, the seven page structure.

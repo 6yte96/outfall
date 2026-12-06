@@ -1,6 +1,6 @@
 # Landing page brief — the product, completely
 
-> **For the 0.2.0 release, read `product/releases/0.2.0.md` first.** That file is
+> **For the 0.3.0 release, read `product/releases/0.3.0.md` first.** That file is
 > the release-scoped handoff: scope, release mechanics, hero, section order, the
 > 13 publishable claims, and the verbatim beta block. This file stays as the
 > fuller evidence catalog and asset runbook it references.
