@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 
 MAX_BODY_BYTES = 5_000_000
@@ -98,6 +100,10 @@ def tokens_delta(router: Any, before: dict[str, int]) -> dict[str, int]:
 
 
 def actual_model(result: Any, router: Any) -> str:
+    # A tool turn is answered by the local worker even when a hidden plan
+    # crossed; the harness should not see the planner as the tool-call author.
+    if getattr(result, "tool_calls", None):
+        return router.local.model_id if router.local else "router"
     for ev in reversed(result.events):
         if ev.type == "delegation_sent":
             d = ev.data
@@ -161,12 +167,18 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
     cost = 0.0
     rehydrated: list[dict[str, Any]] = []
     withheld: list[dict[str, Any]] = []
+    context: dict[str, Any] | None = None
     for ev in result.events:
         d = ev.data if isinstance(ev.data, dict) else {}
         if ev.type == "delegation_sent" and d.get("provider"):
             route = "remote"
             provider = str(d["provider"])
             model = str(d.get("model") or "")
+        elif ev.type == "context_compacted":
+            # Counts and the budget only; the conversation itself never rides
+            # in an event. A harness can see that its turn was compacted and
+            # how much room the worker had.
+            context = dict(d)
         elif ev.type == "privacy_sanitized" and privacy is None:
             privacy = {
                 "outcome": str(d.get("outcome") or "clean"),
@@ -184,6 +196,12 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         elif ev.type == "error":
             route = "error"
             reason = str(d.get("error") or "")
+    # A tool call is a tool turn even when a hidden plan crossed first. The
+    # crossing is still reported below; the route names what answered the
+    # harness, not what helped the worker.
+    if getattr(result, "tool_calls", None):
+        route = "tool"
+        model = router.local.model_id if router.local else model
     gated = bool(router.sanitizer is not None and not getattr(router.config, "legacy_delegation", False))
     summary: dict[str, Any] = {
         "route": route,
@@ -201,6 +219,8 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         "private": bool(result.private),
         "crossed": bool(result.crossed),
     }
+    if getattr(result, "plan_delegated", False):
+        summary["planDelegated"] = True
     crossing = result.crossing
     if isinstance(crossing, dict):
         summary["handover"] = {
@@ -217,6 +237,8 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
             )
             if crossing.get(key) is not None
         }
+    if context is not None:
+        summary["context"] = context
     if rehydrated:
         summary["rehydratedToolArgs"] = rehydrated
     if withheld:
@@ -242,3 +264,27 @@ def enqueue_bounded(queue: asyncio.Queue[str], item: str) -> bool:
         return True
     except asyncio.QueueFull:
         return False
+
+
+async def pump_until_done(queue: asyncio.Queue[str], task: asyncio.Task[Any]) -> AsyncIterator[str]:
+    """Yield queued frames while `task` produces them, then stop.
+
+    Both chat endpoints used to carry their own copy of this loop. It is subtle
+    enough to be worth one implementation: a bare `queue.get()` starves the
+    task, and polling the task starves the queue. Waiting on both at once and
+    cancelling the losing getter keeps the generator leak-free.
+
+    Frames queued after the task finishes are *not* drained here — the callers
+    flush the tail themselves so they can order it against their final frame.
+    """
+    while not task.done():
+        getter = asyncio.create_task(queue.get())
+        done, _ = await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
+        if getter in done:
+            yield getter.result()
+            while not queue.empty():
+                yield queue.get_nowait()
+        else:
+            getter.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await getter

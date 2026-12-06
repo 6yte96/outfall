@@ -15,12 +15,21 @@ TokenCallback = Callable[[str], Awaitable[None] | None]
 class ProviderCallOptions:
     max_tokens: int | None = None
     temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    stop: list[str] | None = None
+    seed: int | None = None
     stream: bool = False
     on_token: TokenCallback | None = None
     # Tool definitions forwarded verbatim on the wire (OpenAI `tools` schema).
     # The provider relays them; it never interprets or executes them.
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
+    # OpenAI's `parallel_tool_calls: false` means at most one call this turn.
+    parallel_tool_calls: bool | None = None
+    #: Passed through as `reasoning_effort` when set (Ollama: "none" disables
+    #: a thinking model's hidden reasoning on the OpenAI-compatible endpoint).
+    reasoning_effort: str | None = None
     # Reserved: cancellation is handled by the caller's async task/cancel scope,
     # which propagates into httpx automatically.
 

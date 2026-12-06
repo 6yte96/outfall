@@ -49,6 +49,9 @@ class OpenAICompatConfig:
     pricing: tuple[float, float] | None = None
     # Read timeout in seconds. None (the default) means "as long as it takes".
     timeout_sec: float | None = None
+    #: Default `reasoning_effort` for this provider's calls; a caller-level
+    #: option still wins. None sends no field.
+    reasoning_effort: str | None = None
 
 
 class OpenAICompatProvider(IRemoteProvider):
@@ -71,6 +74,21 @@ class OpenAICompatProvider(IRemoteProvider):
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def probe(self) -> str | None:
+        """Is the endpoint answering? None when it is, an error string when not.
+
+        `stats()` used to report "ready" from a flag set at load time, so a
+        worker behind a dead tunnel looked alive forever. This is a short
+        `GET /models` — the one request every OpenAI-compatible host serves —
+        and the caller decides how often to ask.
+        """
+        try:
+            res = await self._client.get("/models", timeout=3.0)
+            res.raise_for_status()
+        except Exception as err:
+            return str(err) or type(err).__name__
+        return None
+
     async def call(
         self,
         model: str,
@@ -85,12 +103,31 @@ class OpenAICompatProvider(IRemoteProvider):
             "max_tokens": opts.max_tokens or MAX_TOKENS,
             "temperature": opts.temperature if opts.temperature is not None else TEMPERATURE,
         }
+        # OpenAI's chat schema has no top_k; sending it to a strict
+        # OpenAI-compatible provider is a 400, not a hint. Anthropic and the
+        # local llama.cpp host apply it where their wire supports it.
+        for key, value in (
+            ("top_p", opts.top_p),
+            ("stop", opts.stop),
+            ("seed", opts.seed),
+        ):
+            if value is not None:
+                base[key] = value
         if opts.tools:
             # Forwarded verbatim. The provider upstream decides whether to call
             # one; the router relays whatever comes back and executes nothing.
             base["tools"] = opts.tools
             if opts.tool_choice is not None:
                 base["tool_choice"] = opts.tool_choice
+            if opts.parallel_tool_calls is not None:
+                base["parallel_tool_calls"] = opts.parallel_tool_calls
+        effort: str | None = (
+            opts.reasoning_effort if opts.reasoning_effort is not None else self._config.reasoning_effort
+        )
+        if effort is not None:
+            # Opt-in, and only meaningful to hosts that know the field (Ollama
+            # maps "none" to think=false). Omitted unless configured.
+            base["reasoning_effort"] = effort
 
         content: list[str] = []
         tokens_in = 0

@@ -2,7 +2,7 @@
 
 Owns the runner drivers, the hardware probe, the task ledger (download /
 convert), and the smart-launch resolution: a GGUF pick goes to a llama.cpp
-server — the one worker host (`docs/ROADMAP.md` §0.1) — and the hardware probe
+server — the one worker host (`docs/history/ROADMAP.md` §0.1) — and the hardware probe
 decides the flags (GPU → full offload, CPU → conservative ctx).
 """
 
@@ -228,7 +228,7 @@ class RunnerManager:
     # ------------------------------------------------------------------
 
     def _resolve_runner(self, model_id: str, runner_hint: str | None) -> str:
-        """One runner: llama.cpp (docs/ROADMAP.md §0.1).
+        """One runner: llama.cpp (docs/history/ROADMAP.md §0.1).
 
         A retired hint is returned verbatim rather than coerced, so `launch`
         can say which host was asked for and why it is gone. Silently

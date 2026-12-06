@@ -1,7 +1,7 @@
 """Runner layer tests — hardware probe, the llama.cpp driver, smart-launch
 resolution, and the dashboard control-plane endpoints.
 
-The Ollama driver's tests are gone with the driver (`docs/ROADMAP.md` §0.1).
+The Ollama driver's tests are gone with the driver (`docs/history/ROADMAP.md` §0.1).
 What is left of it here is deliberate: `_resolve_runner` still returns a retired
 hint verbatim so `launch` can say which host was asked for, and the two refusal
 tests pin that sentence.
@@ -126,7 +126,7 @@ def test_resolve_runner() -> None:
 
     Coercing it would start a llama-server for a request that asked for a
     different host, so `launch` can say what happened instead
-    (docs/ROADMAP.md §0.1).
+    (docs/history/ROADMAP.md §0.1).
     """
     m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
     assert m._resolve_runner("qwen2.5-3b-q4_k_m.gguf", None) == "llama.cpp"
@@ -391,7 +391,7 @@ def test_the_ollama_only_endpoints_are_gone(tmp_path) -> None:  # noqa: ANN001
     A pull reaches the Ollama library; a daemon boot/stop/restart manages the
     Ollama process. With one worker host there is nothing behind either, and an
     endpoint that answers 400 forever is worse than one that is not there —
-    `docs/ROADMAP.md` §0.1.
+    `docs/history/ROADMAP.md` §0.1.
     """
     gw = _gateway_with_stub(tmp_path)
     with TestClient(gw.app) as client:

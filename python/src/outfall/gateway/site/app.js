@@ -1,10 +1,17 @@
-/* outfall command center — light precision-blueprint SPA.
-   Tabs: overview · models · runners · worker · chat · events · audit · config.
-   Polls /api/runners + /api/status; streams router events over SSE. */
+/* outfall dashboard — Swiss instrument-panel SPA.
+   Sections: status · chat · models · runtimes · worker · provider keys ·
+   events · usage · audit · crossings · decisions · config.
+   Polls /api/runners + /api/status; streams router events over SSE.
+   The rail is plain buttons wired through the same #tabs .tab selectors, so the
+   theme changed markup and CSS only; every data loader is untouched. */
 
 "use strict";
 
 const TOKEN_KEY = "ar_dash_token";
+const THEME_KEY = "outfall-theme";
+// Shown in the sidebar foot so "did the new build load?" is answerable at a
+// glance instead of by guesswork about caches. Bump it with any visible change.
+const UI_BUILD = "2026.11.14a";
 
 const state = {
   token: null,
@@ -12,6 +19,7 @@ const state = {
   status: null,
   providers: null,
   models: null, // routable ids from /v1/models — the same catalog a harness sees
+  usage: null, // /api/usage — the request-log analytics; "path" is shown in the tab
   cfg: null,
   audit: [],
   auditAt: 0,
@@ -45,10 +53,194 @@ const esc = (s) =>
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 
+/* ------------------------------------------------------------- markdown */
+
+// Model answers are markdown, and model output is untrusted. Everything is
+// escaped first, so nothing here can inject HTML; links are limited to
+// http(s), mailto and in-page/relative targets. Fenced code is lifted out
+// before the inline rules so its bytes are never rewritten as emphasis.
+function renderMarkdown(src) {
+  if (!src) return "";
+  const codes = [];
+  let text = esc(String(src)).replace(/\r\n?/g, "\n");
+  text = text.replace(/```([\w.+-]*)[ \t]*\n?([\s\S]*?)(?:```|$)/g, (_m, lang, code) => {
+    const cls = lang ? ` class="language-${lang}"` : "";
+    codes.push(`<pre class="md-pre"><code${cls}>${code.replace(/\n+$/, "")}</code></pre>`);
+    return `\u0000C${codes.length - 1}\u0000`;
+  });
+
+  const spans = [];
+  const inline = (s) => {
+    s = s.replace(/`([^`]+)`/g, (_m, c) => `\u0000I${spans.push(`<code>${c}</code>`) - 1}\u0000`);
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    s = s.replace(/(^|[^_])_([^_\n]+)_/g, "$1<em>$2</em>");
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, url) =>
+      /^(https?:|mailto:|#|\/)/i.test(url)
+        ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+        : label);
+    return s.replace(/\u0000I(\d+)\u0000/g, (_m, i) => spans[+i]);
+  };
+
+  const lines = text.split("\n");
+  const out = [];
+  let list = null;
+  let para = [];
+  const flush = () => {
+    if (!para.length) return;
+    out.push(`<p>${inline(para.join("<br>"))}</p>`);
+    para = [];
+  };
+  const closeList = () => {
+    if (list) {
+      out.push(`</${list}>`);
+      list = null;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t) {
+      flush();
+      closeList();
+      continue;
+    }
+    if (/^\u0000C\d+\u0000$/.test(t)) {
+      flush();
+      closeList();
+      out.push(t);
+      continue;
+    }
+    let m = t.match(/^(#{1,6})\s+(.*)$/);
+    if (m) {
+      flush();
+      closeList();
+      const n = m[1].length;
+      out.push(`<h${n}>${inline(m[2])}</h${n}>`);
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) {
+      flush();
+      closeList();
+      out.push("<hr>");
+      continue;
+    }
+    m = t.match(/^>\s?(.*)$/);
+    if (m) {
+      flush();
+      closeList();
+      out.push(`<blockquote>${inline(m[1])}</blockquote>`);
+      continue;
+    }
+    // A table is a pipe row followed by a separator row.
+    if (t.startsWith("|") && i + 1 < lines.length && /^\|?\s*:?-{2,}/.test(lines[i + 1].trim())) {
+      flush();
+      closeList();
+      const rows = [];
+      let j = i;
+      while (j < lines.length && lines[j].trim().startsWith("|")) {
+        rows.push(lines[j].trim());
+        j++;
+      }
+      const cells = (r) => r.replace(/^\||\|$/g, "").split("|");
+      const head = cells(rows[0]).map((c) => inline(c.trim()));
+      let html =
+        '<div class="md-table"><table><thead><tr>' +
+        head.map((c) => `<th>${c}</th>`).join("") +
+        "</tr></thead><tbody>";
+      for (const row of rows.slice(2)) {
+        html += "<tr>" + cells(row).map((c) => `<td>${inline(c.trim())}</td>`).join("") + "</tr>";
+      }
+      out.push(html + "</tbody></table></div>");
+      i = j - 1;
+      continue;
+    }
+    m = t.match(/^[-*+]\s+(.*)$/);
+    if (m) {
+      flush();
+      if (list !== "ul") {
+        closeList();
+        out.push("<ul>");
+        list = "ul";
+      }
+      out.push(`<li>${inline(m[1])}</li>`);
+      continue;
+    }
+    m = t.match(/^\d+[.)]\s+(.*)$/);
+    if (m) {
+      flush();
+      if (list !== "ol") {
+        closeList();
+        out.push("<ol>");
+        list = "ol";
+      }
+      out.push(`<li>${inline(m[1])}</li>`);
+      continue;
+    }
+    if (list) closeList();
+    para.push(t);
+  }
+  flush();
+  closeList();
+  return out.join("").replace(/\u0000C(\d+)\u0000/g, (_m, i) => codes[+i]);
+}
+
+/* ------------------------------------------------------------- shell */
+
+// The theme is stored as an explicit choice ("light" / "dark"), never as the
+// resolved class: "system" must keep following the OS after the first paint.
+function applyTheme(theme) {
+  const dark = theme === "dark" ||
+    (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+  const icon = document.querySelector("#theme-toggle use");
+  if (icon) icon.setAttribute("href", dark ? "#i-sun" : "#i-moon");
+  const btn = $("theme-toggle");
+  if (btn) {
+    const label = dark ? "Switch to light mode" : "Switch to dark mode";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+}
+
+function initTheme() {
+  let theme = "system";
+  try { theme = localStorage.getItem(THEME_KEY) || "system"; } catch (_) { /* private mode */ }
+  applyTheme(theme);
+  $("theme-toggle")?.addEventListener("click", () => {
+    const dark = document.documentElement.classList.contains("dark");
+    const next = dark ? "light" : "dark";
+    try { localStorage.setItem(THEME_KEY, next); } catch (_) { /* private mode */ }
+    applyTheme(next);
+  });
+  // "system" keeps following the OS; an explicit choice is left alone.
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+    let saved = "system";
+    try { saved = localStorage.getItem(THEME_KEY) || "system"; } catch (_) { /* private mode */ }
+    if (saved === "system") applyTheme("system");
+  });
+}
+
+function closeSidebar() {
+  document.querySelector(".app-shell")?.classList.remove("sidebar-open");
+}
+
+function initShell() {
+  initTheme();
+  $("menu-toggle")?.addEventListener("click", () => {
+    document.querySelector(".app-shell")?.classList.add("sidebar-open");
+  });
+  $("sidebar-scrim")?.addEventListener("click", closeSidebar);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeSidebar();
+  });
+}
+
 /* ------------------------------------------------------------- helpers */
 
 function fmtSize(b) {
-  if (!b) return "—";
+  if (!b) return "none";
   const gb = b / 1024 ** 3;
   if (gb >= 1) return gb.toFixed(1) + " GB";
   const mb = b / 1024 ** 2;
@@ -76,7 +268,7 @@ function fmtDur(ms) {
 }
 
 function fmtTime(ts) {
-  if (!ts) return "—";
+  if (!ts) return "none";
   const t = new Date(ts);
   return t.toLocaleTimeString([], { hour12: false }) + ":" +
     String(t.getMilliseconds()).padStart(3, "0");
@@ -85,7 +277,7 @@ function fmtTime(ts) {
 // Audit timestamps are stored in UTC. Show them in the viewer's local zone so
 // an entry written seconds ago does not look hours old on a demo screen.
 function fmtDateTime(ts) {
-  if (!ts) return "—";
+  if (!ts) return "none";
   const t = new Date(ts);
   const p = (n) => String(n).padStart(2, "0");
   return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ` +
@@ -94,7 +286,7 @@ function fmtDateTime(ts) {
 
 function fmtAgo(ts) {
   const t = new Date(ts).getTime();
-  if (!t) return "—";
+  if (!t) return "none";
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
   if (s < 60) return s + "s ago";
   if (s < 3600) return Math.round(s / 60) + "m ago";
@@ -129,7 +321,7 @@ async function api(path, opts = {}) {
   if (state.token) headers["Authorization"] = "Bearer " + state.token;
   const res = await fetch(path, { ...opts, headers });
   if (res.status === 401) {
-    showTokenModal("token rejected — try again");
+    showTokenModal("token rejected. try again");
     return null;
   }
   const ct = res.headers.get("content-type") || "";
@@ -171,16 +363,23 @@ $("token-input").addEventListener("keydown", (e) => {
 
 /* ------------------------------------------------------------- tabs */
 
-const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "audit", "crossings", "decisions", "config"];
+const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "usage", "audit", "crossings", "decisions", "config"];
 
 function switchTab(tab, silent) {
   if (!PANELS.includes(tab)) tab = "overview";
+  // Close the off-canvas rail before the early return: tapping the section
+  // you are already on should still dismiss it on a phone.
+  closeSidebar();
   if (tab === state.tab) return;
   state.tab = tab;
   if (!silent) history.replaceState({}, "", "#" + tab);
   for (const b of document.querySelectorAll("#tabs .tab")) {
     b.classList.toggle("on", b.dataset.tab === tab);
   }
+  const activeTab = document.querySelector(`#tabs .tab[data-tab="${tab}"]`);
+  const label = (activeTab && activeTab.dataset.label) || tab;
+  if ($("page-crumb")) $("page-crumb").textContent = label;
+  document.title = "outfall";
   for (const p of PANELS) {
     $("tab-" + p).classList.toggle("on", p === tab);
   }
@@ -195,11 +394,12 @@ function switchTab(tab, silent) {
     loadAudit();
   }
   if (tab === "crossings") loadCrossings();
+  if (tab === "usage") loadUsage();
   if (tab === "decisions") loadDecisions();
   if (tab === "worker") loadWorkerHost();
   if (tab === "config") loadConfig();
   if (tab === "providers") loadProviders();
-  if (tab === "chat") renderChatModels();
+  if (tab === "chat") { renderChatModels(); renderChatLog(); }
   if (tab === "overview") {
     renderAllStatus();
     loadConnect();
@@ -269,6 +469,7 @@ async function flushDirty() {
   if (want.has("providers")) jobs.push(loadProviders());
   if (want.has("config")) jobs.push(loadConfig());
   if (want.has("audit")) jobs.push(loadAudit());
+  if (want.has("usage")) jobs.push(loadUsage(true));
   if (want.has("models")) jobs.push(loadModelsCatalog());
   await Promise.all(jobs);
 }
@@ -277,12 +478,20 @@ async function flushDirty() {
 
 const provDel = { id: null, at: 0 };
 let provFilter = "all";
+const provModal = { id: null, mode: "add", account: null, spec: null, pending: null };
 
 async function loadProviders() {
   try {
-    const p = await api("/api/providers");
-    if (!p) return;
-    state.providers = p;
+    const [data, usage] = await Promise.all([
+      api("/api/providers"),
+      api("/api/usage?days=14").catch(() => null),
+    ]);
+    if (!data) return;
+    state.providers = data;
+    if (usage) {
+      state.usage = usage;
+      state.usageSig = JSON.stringify(usage);
+    }
     renderProviders();
   } catch (err) {
     toast(String(err.message || err));
@@ -293,154 +502,494 @@ function provAccount(id) {
   return ((state.providers && state.providers.accounts) || []).find((a) => a.name === id) || null;
 }
 
-function provFilterMatches(c) {
-  if (provFilter === "configured") return !!provAccount(c.id);
-  if (provFilter === "openai") return c.type === "openai-compat";
-  if (provFilter === "anthropic") return c.type === "anthropic";
-  return true;
+function provSpec(id) {
+  return ((state.providers && state.providers.catalog) || []).find((c) => c.id === id) || null;
+}
+
+function provUsage(id) {
+  return ((state.usage && state.usage.providers) || {})[id] || null;
+}
+
+function provHue(id) {
+  let h = 0;
+  for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return h;
+}
+
+function provInitials(name) {
+  const words = String(name || "?").replace(/[^\w\s]/g, " ").trim().split(/\s+/);
+  if (words.length > 1) return (words[0][0] + words[1][0]).toUpperCase();
+  return String(words[0] || "?").slice(0, 2).toUpperCase();
+}
+
+function provHealth(acc) {
+  const first = (acc && acc.health && acc.health[0]) || {};
+  const status = first.status || "unknown";
+  const map = {
+    ok: { label: "live", dot: "live", tone: "live" },
+    unknown: { label: "untested", dot: "down", tone: "unknown" },
+    degraded: { label: "degraded", dot: "up", tone: "warn" },
+    dead: { label: "key dead", dot: "red", tone: "bad" },
+    rate_limited: { label: "cooling down", dot: "up", tone: "warn" },
+  };
+  const h = map[status] || map.unknown;
+  return {
+    status,
+    ...h,
+    error: first.lastError || null,
+    cooldown: first.cooldownRemainingSec || 0,
+    calls: first.calls || 0,
+    failures: first.failures || 0,
+  };
 }
 
 function renderProviders() {
-  const wrap = $("providers-grid");
   const data = state.providers;
+  const wrap = $("providers-grid");
   if (!data) {
-    wrap.innerHTML = `<div class="empty">no registry — check the gateway token</div>`;
+    if (wrap) wrap.innerHTML = '<div class="empty">no registry. Check the gateway token.</div>';
     return;
   }
   const readOnly = !!data.readOnly;
   const accounts = data.accounts || [];
+  const catalog = data.catalog || [];
   const routes = accounts.reduce((n, a) => n + (a.delegationTargets || []).length, 0);
-  $("prov-count").textContent = `${accounts.length} keyed · ${data.catalog.length} in catalog · ${routes} routes`;
+  const live = accounts.filter((a) => provHealth(a).status === "ok").length;
+  const enabled = accounts.filter((a) => a.enabled).length;
+  const totalCost = Number((state.usage && state.usage.totals && state.usage.totals.remoteCost) || 0);
+
+  $("prov-count").textContent = `${accounts.length} configured · ${catalog.length} in catalog`;
+  $("prov-summary").innerHTML = `
+    <div class="kpi"><span class="k">Configured</span><span class="v">${accounts.length}</span><span class="s">${enabled} enabled</span></div>
+    <div class="kpi"><span class="k">Keys live</span><span class="v">${live}</span><span class="s">${live === accounts.length && accounts.length ? "all healthy" : accounts.length - live + " untested or cooling"}</span></div>
+    <div class="kpi"><span class="k">Routing</span><span class="v">${routes}</span><span class="s">delegation target${routes === 1 ? "" : "s"}</span></div>
+    <div class="kpi"><span class="k">Remote spend</span><span class="v">${esc(fmtMoney(totalCost))}</span><span class="s">from the request log</span></div>`;
+
+  const list = $("prov-configured");
+  list.innerHTML = accounts.map((a) => providerRowHtml(a, readOnly)).join("");
+  $("prov-configured-empty").classList.toggle("hidden", accounts.length > 0);
+
   for (const b of document.querySelectorAll("#prov-filters .pf")) {
     b.classList.toggle("on", b.dataset.pf === provFilter);
   }
   const q = ($("prov-search").value || "").trim().toLowerCase();
-  let i = 0;
-  const cards = data.catalog
+  const tiles = catalog
     .filter((c) => {
-      if (!provFilterMatches(c)) return false;
+      if (provFilter === "configured" && !provAccount(c.id)) return false;
+      if (provFilter === "openai" && c.type !== "openai-compat") return false;
+      if (provFilter === "anthropic" && c.type !== "anthropic") return false;
       if (!q) return true;
       return [c.id, c.name, c.defaultModel, ...(c.models || []), c.note].join(" ").toLowerCase().includes(q);
     })
-    .map((c) => provCardHtml(c, readOnly, i++))
+    .map((c) => catalogTileHtml(c, readOnly))
     .join("");
-  wrap.innerHTML = cards || `<div class="empty">nothing matches “${esc($("prov-search").value)}”${provFilter !== "all" ? " in this filter" : ""}</div>`;
+  wrap.innerHTML =
+    tiles ||
+    `<div class="empty">nothing matches “${esc($("prov-search").value)}”${provFilter !== "all" ? " in this filter" : ""}</div>`;
 }
 
-function provCardHtml(c, readOnly, idx) {
-  const acc = provAccount(c.id);
-  const configured = !!acc;
-  const ant = c.type === "anthropic";
-  const badge = `<span class="pv-badge${ant ? " ant" : ""}">${ant ? "anthropic" : "openai-compat"}</span>`;
-  const dl = "prov-mods-" + c.id;
-  const keyVal = configured ? acc.apiKeyMasked : "";
-  const modelVal = configured && acc.defaultModel ? acc.defaultModel : c.defaultModel;
-  let acts;
-  if (readOnly) {
-    acts = `<span class="pv-ro">read-only gateway — keys locked</span>`;
-  } else if (configured) {
-    acts =
-      `<button class="btn ghost sm" data-test="${esc(c.id)}">test</button>` +
-      `<button class="btn ghost sm" data-save="${esc(c.id)}">save</button>` +
-      `<button class="btn ghost sm pv-remove" data-remove="${esc(c.id)}">remove</button>`;
-  } else {
-    acts = `<button class="btn primary sm pv-add" data-save="${esc(c.id)}">+ add key</button>`;
-  }
-  const routes =
-    configured && acc.delegationTargets && acc.delegationTargets.length
-      ? `<div class="pv-routes">${acc.delegationTargets.map((t) => `<span class="pv-route">→ ${esc(t)}</span>`).join("")}</div>`
-      : "";
-  const keyChip = configured ? `<span class="pv-key-chip" title="api key stored — masked">key ${esc(keyVal)}</span>` : "";
-  return `<div class="prov-card${configured ? " on" : ""}" data-id="${esc(c.id)}" style="--i:${idx}">
-    <datalist id="${dl}">${(c.models || []).map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>
-    <div class="pv-top">
-      <span class="pv-lamp${configured ? " on" : ""}" title="${configured ? "key configured — live" : "no key — not enrolled"}"></span>
-      <div class="pv-name-row"><b class="pv-name">${esc(c.name)}</b>${badge}</div>
-      <code class="pv-id">${esc(c.id)}</code>
+function providerRowHtml(a, readOnly) {
+  const health = provHealth(a);
+  const usage = provUsage(a.name) || {};
+  const models = (a.models || []).slice(0, 4);
+  const extra = Math.max(0, (a.models || []).length - models.length);
+  const tagList =
+    models.map((m) => `<span class="provider-tag">${esc(m)}</span>`).join("") +
+    (extra ? `<span class="provider-tag">+${extra}</span>` : "");
+  const routes = (a.delegationTargets || [])
+    .map((r) => `<span class="provider-tag route">→ ${esc(r)}</span>`)
+    .join("");
+  const quota = a.quota
+    ? `<span>quota <b>${esc(String(a.quota.window))}</b> · ${fmtNum(a.quota.tokenLimit)}</span>`
+    : "";
+  const actions = readOnly
+    ? `<button class="btn ghost sm" data-prov-test>test</button><span class="pv-ro">read only</span>`
+    : `<button class="btn ghost sm" data-prov-test>test</button>
+       <button class="btn ghost sm" data-prov-edit>edit</button>
+       <button class="btn ghost sm" data-prov-toggle>${a.enabled ? "disable" : "enable"}</button>
+       <button class="btn ghost sm prov-remove" data-prov-remove>remove</button>`;
+  return `<div class="provider-row${a.enabled ? "" : " off"}" data-id="${esc(a.name)}">
+    <span class="prov-logo" style="--hue:${provHue(a.name)}">${esc(provInitials(a.name))}</span>
+    <div class="provider-main">
+      <div class="provider-title">
+        <b>${esc(a.name)}</b>
+        <span class="badge">${esc(a.type)}</span>
+        ${a.enabled ? "" : '<span class="badge">disabled</span>'}
+        <span class="provider-state"><i class="dot ${health.dot}"></i>${esc(health.label)}</span>
+      </div>
+      <div class="provider-sub"><code>${esc(a.baseUrl || "none")}</code> · key ${esc(a.apiKeyMasked || "not set")}</div>
+      <div class="provider-tags">${tagList}${routes}</div>
+      <div class="provider-stats">
+        <span>calls <b>${fmtNum(usage.calls || 0)}</b></span>
+        <span>failed <b>${fmtNum(usage.failed || 0)}</b></span>
+        <span>cost <b>${esc(fmtMoney(usage.cost || 0))}</b></span>
+        ${quota}
+        ${a.pricing ? `<span>pricing <b>${a.pricing.inputPerMtok}/${a.pricing.outputPerMtok}</b> $/Mtok</span>` : ""}
+      </div>
+      ${health.error ? `<div class="provider-health-error" title="${esc(health.error)}">${esc(health.error)}</div>` : ""}
     </div>
-    <div class="pv-wire"><span class="pv-arrow">➜</span><code>${esc(c.baseUrl)}</code>${keyChip}</div>
-    ${c.note ? `<p class="pv-note">${esc(c.note)}</p>` : ""}
-    ${routes}
-    <div class="pv-fields">
-      <label class="pv-field"><span>default model</span><input list="${dl}" id="pm-${esc(c.id)}" value="${esc(modelVal)}" spellcheck="false"></label>
-      <label class="pv-field"><span>api key${configured ? " · overwrite to rotate" : ""}</span><input type="password" id="pk-${esc(c.id)}" placeholder="${configured ? esc(keyVal) : "sk-…"}" spellcheck="false" autocomplete="off"></label>
-    </div>
-    <div class="pv-acts">${acts}<span class="prov-test" id="pt-${esc(c.id)}"></span></div>
-    <div class="prov-msg" id="pmsg-${esc(c.id)}"></div>
+    <div class="provider-actions">${actions}<span class="prov-test" id="pt-${esc(a.name)}"></span></div>
   </div>`;
 }
 
-$("providers-grid").addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-save],[data-test],[data-remove]");
-  if (!btn) return;
-  const cid = btn.dataset.save || btn.dataset.test || btn.dataset.remove;
-  const card = $("providers-grid").querySelector(`.prov-card[data-id="${cid}"]`);
-  const msg = $("pmsg-" + cid);
-  const id = (m) => $("p" + m + "-" + cid);
-  if (btn.dataset.save) {
-    msg.textContent = "";
+function catalogTileHtml(c, readOnly) {
+  const acc = provAccount(c.id);
+  const configured = !!acc;
+  const right = readOnly
+    ? `<span class="pv-ro">read only</span>`
+    : configured
+      ? `<span class="badge on-badge">configured</span>`
+      : `<span class="prov-add-hint">add key →</span>`;
+  return `<div class="prov-tile${configured ? " configured" : ""}" data-id="${esc(c.id)}">
+    <span class="prov-logo" style="--hue:${provHue(c.id)}">${esc(provInitials(c.name))}</span>
+    <div class="prov-tile-main">
+      <b>${esc(c.name)}</b>
+      <span>${esc(c.type === "anthropic" ? "Anthropic" : "OpenAI compatible")} · ${(c.models || []).length} models</span>
+      ${c.note ? `<p>${esc(c.note)}</p>` : ""}
+    </div>
+    <div class="prov-tile-side">${right}</div>
+  </div>`;
+}
+
+function openProvModal(id, mode) {
+  const data = state.providers;
+  if (!data || data.readOnly) {
+    toast("read only gateway: provider keys are locked");
+    return;
+  }
+  const spec = provSpec(id);
+  const acc = provAccount(id);
+  if (!spec && !acc) return;
+  const editing = !!acc && mode !== "add";
+  provModal.id = id;
+  provModal.mode = editing ? "edit" : "add";
+  provModal.account = acc;
+  provModal.spec = spec;
+  provModal.pending = null;
+  const source = acc || spec;
+  $("prov-modal-title").textContent = (spec && spec.name) || id;
+  $("prov-modal-kicker").textContent = editing ? "edit provider" : "add provider";
+  $("prov-modal-note").textContent =
+    (spec && spec.note) || "Any OpenAI compatible or Anthropic endpoint can be used as a remote provider.";
+  const logo = $("prov-modal-logo");
+  logo.textContent = provInitials((spec && spec.name) || id);
+  logo.style.setProperty("--hue", String(provHue(id)));
+  $("prov-edit-type").value = (acc && acc.type) || (spec && spec.type) || "openai-compat";
+  $("prov-edit-base").value = (acc && acc.baseUrl) || (spec && spec.baseUrl) || "";
+  const models = (acc && acc.models) || (spec && spec.models) || [];
+  $("prov-edit-models").value = models.join(", ");
+  $("prov-edit-model").value = (acc && acc.defaultModel) || (spec && spec.defaultModel) || "";
+  $("prov-edit-model-list").innerHTML = models.map((m) => `<option value="${esc(m)}"></option>`).join("");
+  const key = $("prov-edit-key");
+  key.value = "";
+  key.placeholder = acc && acc.apiKeySet ? "set, leave blank to keep" : "sk-…";
+  $("prov-edit-in").value = acc && acc.pricing ? acc.pricing.inputPerMtok : "";
+  $("prov-edit-out").value = acc && acc.pricing ? acc.pricing.outputPerMtok : "";
+  $("prov-edit-enabled").checked = acc ? !!acc.enabled : true;
+  $("prov-modal-err").classList.add("hidden");
+  $("prov-modal-danger").classList.add("hidden");
+  $("prov-modal-test-result").textContent = "";
+  $("prov-modal-test-result").className = "prov-test";
+  $("prov-modal-test").classList.toggle("hidden", !editing);
+  $("prov-modal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  // Editing an account with a stored key knows enough to ask for the model
+  // list right away; adding one waits for the key to be entered.
+  const hasStoredKey = editing && !!acc && !!acc.apiKeySet;
+  resetProvDiscovery(hasStoredKey ? "using the saved key" : "");
+  if (hasStoredKey) setTimeout(() => fetchProviderModels(true), 60);
+  setTimeout(() => (editing ? $("prov-edit-model") : $("prov-edit-key")).focus(), 40);
+}
+
+function closeProvModal() {
+  $("prov-modal").classList.add("hidden");
+  document.body.style.overflow = "";
+  provModal.pending = null;
+}
+
+function provModalBody() {
+  const id = provModal.id;
+  const key = $("prov-edit-key").value.trim();
+  if (provModal.mode === "add" && !key) throw new Error("an API key is required for a new provider");
+  const models = $("prov-edit-models")
+    .value.split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const body = {
+    providerId: id,
+    type: $("prov-edit-type").value,
+    baseUrl: $("prov-edit-base").value.trim(),
+    models,
+    defaultModel: $("prov-edit-model").value.trim(),
+    enabled: $("prov-edit-enabled").checked,
+  };
+  // Blank price fields mean "no price table", not "free". Sending 0/0 would
+  // switch the budget arithmetic and the cost columns from unpriced to zero.
+  const priceIn = $("prov-edit-in").value.trim();
+  const priceOut = $("prov-edit-out").value.trim();
+  const hadPricing = !!(provModal.account && provModal.account.pricing);
+  if (hadPricing || priceIn !== "" || priceOut !== "") {
+    body.pricing = {
+      inputPerMtok: Number(priceIn || 0),
+      outputPerMtok: Number(priceOut || 0),
+    };
+  }
+  if (key) body.apiKey = key;
+  return body;
+}
+
+async function saveProvModal(force) {
+  let body;
+  try {
+    body = provModal.pending || provModalBody();
+  } catch (err) {
+    $("prov-modal-err").textContent = err.message;
+    $("prov-modal-err").classList.remove("hidden");
+    return;
+  }
+  const headers = { "Content-Type": "application/json" };
+  if (force) headers["X-Confirm-Danger"] = "true";
+  try {
+    const out = await api("/api/providers/key", { method: "POST", headers, body: JSON.stringify(body) });
+    if (!out) return;
+    closeProvModal();
+    toast(`${provModal.id} saved`);
+    refreshAll("providers");
+  } catch (err) {
+    if (err.status === 409 && err.body?.error?.dangerous_changes) {
+      provModal.pending = body;
+      $("prov-modal-danger-list").innerHTML = err.body.error.dangerous_changes
+        .map((x) => `<li>${esc(x)}</li>`)
+        .join("");
+      $("prov-modal-danger").classList.remove("hidden");
+      return;
+    }
+    $("prov-modal-err").textContent = String(err.message || err);
+    $("prov-modal-err").classList.remove("hidden");
+  }
+}
+
+async function testProvider(id, outEl, model) {
+  const target = outEl || $("pt-" + id);
+  if (!target) return;
+  target.textContent = "testing…";
+  target.className = "prov-test";
+  try {
+    const out = await api("/api/providers/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerId: id, model: model || undefined }),
+    });
+    if (!out) return;
+    target.textContent = out.ok ? `✓ ${out.latencyMs}ms · ${out.reply}` : "✕ " + out.error;
+    target.className = "prov-test " + (out.ok ? "ok" : "bad");
+  } catch (err) {
+    target.textContent = "✕ " + String(err.message || err);
+    target.className = "prov-test bad";
+  }
+}
+
+async function toggleProvider(id, enabled) {
+  try {
+    const out = await api("/api/providers/key", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerId: id, enabled }),
+    });
+    if (!out) return;
+    toast(`${id} ${enabled ? "enabled" : "disabled"}`);
+    refreshAll("providers");
+  } catch (err) {
+    toast(String(err.message || err));
+  }
+}
+
+async function removeProvider(id, btn) {
+  const now = Date.now();
+  if (provDel.id === id && now - provDel.at < 4000) {
     try {
       const out = await api("/api/providers/key", {
-        method: "POST",
+        method: "DELETE",
         headers: { "Content-Type": "application/json", "x-confirm-danger": "true" },
-        body: JSON.stringify({ providerId: cid, apiKey: id("k").value.trim(), model: id("m").value.trim() }),
+        body: JSON.stringify({ providerId: id }),
       });
       if (!out) return;
-      msg.textContent = out.ok ? "saved — live now" : "save failed";
-      if (out.ok) {
-        msg.className = "prov-msg ok";
-        refreshAll("providers");
-      } else {
-        msg.className = "prov-msg bad";
-      }
+      provDel.id = null;
+      toast(id + " removed");
+      refreshAll("providers");
     } catch (err) {
       toast(String(err.message || err));
     }
     return;
   }
-  if (btn.dataset.test) {
-    const t = $("pt-" + cid);
-    t.textContent = "testing…";
-    try {
-      const out = await api("/api/providers/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerId: cid, model: id("m").value.trim() }),
-      });
-      if (!out) return;
-      t.textContent = out.ok ? `✓ ${out.latencyMs}ms · ${out.reply}` : "✕ " + out.error;
-      t.className = "prov-test " + (out.ok ? "ok" : "bad");
-    } catch (err) {
-      t.textContent = "✕ " + String(err.message || err);
-      t.className = "prov-test bad";
-    }
+  provDel.id = id;
+  provDel.at = now;
+  btn.textContent = "sure?";
+  setTimeout(() => {
+    if (btn.isConnected) btn.textContent = "remove";
+  }, 4000);
+}
+
+$("providers-grid").addEventListener("click", (e) => {
+  const add = e.target.closest("[data-prov-add]");
+  const tile = e.target.closest(".prov-tile");
+  if (add || tile) {
+    const id = (tile && tile.dataset.id) || (add && add.closest(".prov-tile")?.dataset.id);
+    if (id) openProvModal(id, provAccount(id) ? "edit" : "add");
+  }
+});
+
+$("prov-configured").addEventListener("click", (e) => {
+  const row = e.target.closest(".provider-row");
+  if (!row) return;
+  const id = row.dataset.id;
+  const test = e.target.closest("[data-prov-test]");
+  const edit = e.target.closest("[data-prov-edit]");
+  const toggle = e.target.closest("[data-prov-toggle]");
+  const remove = e.target.closest("[data-prov-remove]");
+  if (test) return void testProvider(id, $("pt-" + id), provAccount(id)?.defaultModel);
+  if (edit) return void openProvModal(id, "edit");
+  if (toggle) return void toggleProvider(id, !provAccount(id)?.enabled);
+  if (remove) return void removeProvider(id, remove);
+});
+
+$("prov-modal-close").addEventListener("click", closeProvModal);
+$("prov-modal").addEventListener("click", (e) => {
+  if (e.target === $("prov-modal")) closeProvModal();
+});
+$("prov-modal-save").addEventListener("click", () => saveProvModal(false));
+$("prov-modal-confirm").addEventListener("click", () => saveProvModal(true));
+$("prov-modal-test").addEventListener("click", () => {
+  if (provModal.mode === "add") return;
+  testProvider(provModal.id, $("prov-modal-test-result"), $("prov-edit-model").value.trim());
+});
+
+/* ------------------------------------------------------------- model discovery */
+
+// The catalog lists models from the day it was curated; the provider knows
+// today's. Pasting a key asks the provider, and the answer becomes chips you
+// click instead of ids you recall. The text field stays the source of truth, so
+// manual entry (and every existing config) keeps working unchanged.
+const provDiscovery = { seq: 0, items: [] };
+
+function provModelsList() {
+  return $("prov-edit-models").value.split(",").map((m) => m.trim()).filter(Boolean);
+}
+
+function setProvModelsStatus(text) {
+  $("prov-models-status").textContent = text || "";
+}
+
+function syncProvModelChips() {
+  const selected = new Set(provModelsList());
+  for (const chip of document.querySelectorAll("#prov-model-chips [data-model]")) {
+    chip.classList.toggle("on", selected.has(chip.dataset.model));
+  }
+  $("prov-models-acts").classList.toggle("hidden", !provDiscovery.items.length);
+  $("prov-edit-model-list").innerHTML = provDiscovery.items
+    .map((m) => `<option value="${esc(m)}"></option>`)
+    .join("");
+}
+
+function addProvModel(id) {
+  const list = provModelsList();
+  if (!list.includes(id)) list.push(id);
+  $("prov-edit-models").value = list.join(", ");
+  if (!$("prov-edit-model").value.trim()) $("prov-edit-model").value = id;
+  syncProvModelChips();
+}
+
+function removeProvModel(id) {
+  $("prov-edit-models").value = provModelsList().filter((m) => m !== id).join(", ");
+  syncProvModelChips();
+}
+
+function renderProvModelChips() {
+  const wrap = $("prov-model-chips");
+  wrap.innerHTML = provDiscovery.items
+    .map((m) => `<button type="button" class="prov-model-chip" data-model="${esc(m)}">${esc(m)}</button>`)
+    .join("");
+  wrap.classList.toggle("hidden", !provDiscovery.items.length);
+  syncProvModelChips();
+}
+
+function resetProvDiscovery(status) {
+  provDiscovery.seq += 1; // invalidate any in-flight answer
+  provDiscovery.items = [];
+  renderProvModelChips();
+  setProvModelsStatus(status || "");
+}
+
+async function fetchProviderModels(auto) {
+  const key = $("prov-edit-key").value.trim();
+  const stored = provModal.mode === "edit" && provModal.account && provModal.account.apiKeySet;
+  if (!key && !stored) {
+    if (!auto) setProvModelsStatus("enter a key first");
     return;
   }
-  if (btn.dataset.remove) {
-    const now = Date.now();
-    if (provDel.id === cid && now - provDel.at < 4000) {
-      try {
-        const out = await api("/api/providers/key", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json", "x-confirm-danger": "true" },
-          body: JSON.stringify({ providerId: cid }),
-        });
-        if (!out) return;
-        provDel.id = null;
-        refreshAll("providers");
-        toast(cid + " removed");
-      } catch (err) {
-        toast(String(err.message || err));
-      }
+  const seq = ++provDiscovery.seq;
+  setProvModelsStatus("asking the provider…");
+  try {
+    const out = await api("/api/providers/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerId: provModal.id,
+        type: $("prov-edit-type").value,
+        baseUrl: $("prov-edit-base").value.trim(),
+        ...(key ? { apiKey: key } : {}),
+      }),
+    });
+    if (seq !== provDiscovery.seq || !out) return;
+    if (!out.ok) {
+      provDiscovery.items = [];
+      renderProvModelChips();
+      setProvModelsStatus(out.error || "could not list models");
       return;
     }
-    provDel.id = cid;
-    provDel.at = now;
-    btn.textContent = "sure?";
-    setTimeout(() => {
-      btn.textContent = "remove";
-    }, 4000);
+    provDiscovery.items = out.models || [];
+    if (!provDiscovery.items.length) {
+      setProvModelsStatus("the provider returned no models");
+      return;
+    }
+    renderProvModelChips();
+    setProvModelsStatus(`${out.count} models · click to include`);
+  } catch (err) {
+    if (seq !== provDiscovery.seq) return;
+    setProvModelsStatus(String(err.message || err));
   }
+}
+
+$("prov-models-fetch").addEventListener("click", () => fetchProviderModels(false));
+$("prov-model-chips").addEventListener("click", (e) => {
+  const chip = e.target.closest("[data-model]");
+  if (!chip) return;
+  if (chip.classList.contains("on")) removeProvModel(chip.dataset.model);
+  else addProvModel(chip.dataset.model);
+});
+$("prov-models-all").addEventListener("click", () => {
+  const list = provModelsList();
+  for (const m of provDiscovery.items) if (!list.includes(m)) list.push(m);
+  $("prov-edit-models").value = list.join(", ");
+  syncProvModelChips();
+});
+$("prov-models-none").addEventListener("click", () => {
+  $("prov-edit-models").value = "";
+  syncProvModelChips();
+});
+$("prov-edit-models").addEventListener("input", syncProvModelChips);
+$("prov-edit-key").addEventListener("change", () => {
+  if (($("prov-edit-key").value || "").trim().length >= 8) fetchProviderModels(true);
+});
+$("prov-edit-base").addEventListener("change", () => {
+  const key = $("prov-edit-key").value.trim();
+  if (key || (provModal.mode === "edit" && provModal.account && provModal.account.apiKeySet)) {
+    fetchProviderModels(true);
+  }
+});
+$("prov-edit-type").addEventListener("change", () => resetProvDiscovery());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("prov-modal").classList.contains("hidden")) closeProvModal();
 });
 
 $("prov-search").addEventListener("input", renderProviders);
@@ -470,6 +1019,12 @@ async function loadSnapshot(quiet) {
   try {
     const snap = await api("/api/runners");
     if (!snap) return;
+    // Polling exists to catch changes, not to repaint the page. Rebuilding the
+    // document on identical data is what made a background refresh look like a
+    // flicker; a signature makes an unchanged poll a no-op.
+    const sig = JSON.stringify(snap);
+    if (sig === state.snapSig) return;
+    state.snapSig = sig;
     state.snap = snap;
     renderAll();
   } catch (err) {
@@ -482,6 +1037,14 @@ async function loadStatus(quiet) {
   try {
     const s = await api("/api/status");
     if (!s) return;
+    // `sessionDurationMs` advances on every poll, so it is neutralised before
+    // comparing; otherwise every tick would look like a change.
+    const sig = JSON.stringify({
+      ...s,
+      cost: s.cost ? { ...s.cost, sessionDurationMs: 0 } : s.cost,
+    });
+    if (sig === state.statusSig) return;
+    state.statusSig = sig;
     state.status = s;
     renderAllStatus();
   } catch (err) {
@@ -502,6 +1065,155 @@ async function loadModelsCatalog() {
   }
 }
 
+/* How a request moves — driven by the router's `request` events, not a timer.
+   `phase: "start"` lights the hop into the gateway and worker and stays lit
+   while the turn runs; the matching `end` (same taskId) settles the path that
+   turn actually took: worker, tool relay, private, or a worker-authored brief
+   that crossed the gate. With no traffic, nothing on this card moves. */
+
+const flowView = {
+  // Set once a `request` event arrives. Until then the legacy per-event pulse
+  // keeps an older gateway's card alive instead of leaving it dead.
+  native: false,
+  inFlight: null,
+  timers: [],
+  tally: { local: 0, delegated: 0, failed: 0 },
+};
+
+const FLOW_PATHS = {
+  worker: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "worker answered · stayed local", kind: "local" },
+  tool: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "tool relay · stayed local", kind: "local" },
+  private: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "private · nothing left the machine", kind: "local" },
+  helped: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "borrowed instruction applied locally", kind: "local" },
+  delegated: { nodes: ["harness", "gateway", "worker", "gate", "remote"], edges: ["gateway", "worker", "gate", "remote"], label: "brief written by the worker crossed", kind: "delegated" },
+  error: { nodes: ["harness", "gateway"], edges: ["gateway"], label: "request failed", kind: "failed" },
+  cancelled: { nodes: ["harness", "gateway"], edges: ["gateway"], label: "client disconnected", kind: "failed" },
+};
+
+// Only for a gateway that predates `request` events (an older wheel on the
+// same machine). The current path never consults this table.
+const LEGACY_FLOW = {
+  text: "worker", ask_sent: "worker", ask_result: "worker", ask_rejected: "worker",
+  knowledge_hit: "worker", privacy_sanitized: "gate", delegation_sent: "delegation",
+  delegation_result: "remote", fallback: "worker", error: "gateway",
+  quota_skip: "remote", budget_skip: "remote",
+};
+const LEGACY_PATHS = {
+  worker: { nodes: ["harness", "gateway", "worker"], edges: ["gateway", "worker"], label: "local worker answered", kind: "local" },
+  gate: { nodes: ["worker", "gate"], edges: ["gate"], label: "privacy gate checked the brief", kind: "delegated" },
+  remote: { nodes: ["remote"], edges: ["remote"], label: "remote answered", kind: "delegated" },
+  delegation: { nodes: ["gate", "remote"], edges: ["gate", "remote"], label: "a brief written by the worker crossed", kind: "delegated" },
+  gateway: { nodes: ["harness", "gateway"], edges: ["gateway"], label: "request failed", kind: "failed" },
+};
+
+function flowEl() { return $("flow"); }
+
+function flowClear() {
+  const el = flowEl();
+  if (!el) return;
+  el.querySelectorAll(".flow-node.hot, .flow-edge.hot, .flow-node.lit, .flow-edge.lit")
+    .forEach((node) => node.classList.remove("hot", "lit"));
+}
+
+function flowPaint(spec, cls) {
+  const el = flowEl();
+  if (!el) return;
+  for (const name of spec.nodes) {
+    const node = el.querySelector(`[data-flow="${name}"]`);
+    if (node) node.classList.add(cls);
+  }
+  for (const edge of spec.edges) {
+    const node = el.querySelector(`[data-edge="${edge}"]`);
+    if (node) node.classList.add(cls);
+  }
+}
+
+function flowLabel(text) {
+  const el = $("flow-state");
+  if (el) el.textContent = text;
+}
+
+function flowTally(key) {
+  if (key && flowView.tally[key] !== undefined) flowView.tally[key] += 1;
+  const el = $("flow-tally");
+  if (!el) return;
+  const t = flowView.tally;
+  const total = t.local + t.delegated + t.failed;
+  el.textContent = total === 0
+    ? "no requests yet this session"
+    : `${t.local} local · ${t.delegated} delegated · ${t.failed} failed`;
+}
+
+function flowStop() {
+  flowView.timers.forEach(clearTimeout);
+  flowView.timers = [];
+}
+
+function flowLater(fn, ms) {
+  flowView.timers.push(setTimeout(fn, ms));
+}
+
+function fmtMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return "";
+  return n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(1)} s`;
+}
+
+// A real request arrived: it is in flight until its own end event lands.
+function flowStart(d) {
+  flowView.native = true;
+  flowView.inFlight = d.taskId || null;
+  flowStop();
+  flowClear();
+  flowPaint({ nodes: ["harness", "gateway"], edges: ["gateway"] }, "hot");
+  const what = d.turn === "tool" ? "tool relay" : d.private ? "the private turn" : "one worker turn";
+  flowLabel(`processing · ${what}`);
+}
+
+// The same request finished: show exactly where it went, then go quiet.
+function flowEnd(d) {
+  flowView.native = true;
+  flowView.inFlight = null;
+  const spec = FLOW_PATHS[d.path] || FLOW_PATHS.worker;
+  flowStop();
+  flowClear();
+  flowPaint(spec, "hot");
+  let text = spec.label;
+  if (d.path === "delegated") {
+    const who = [d.provider, d.model].filter(Boolean).join("/");
+    text = `delegated → ${who || "remote"}${d.elapsedMs ? " · " + fmtMs(d.elapsedMs) : ""}`;
+  } else if (d.path === "worker" || d.path === "tool") {
+    const tok = d.tokensOut ? ` · ${d.tokensOut} tok out` : "";
+    text = `${d.path === "tool" ? "tool relay" : "worker answered"} · ${fmtMs(d.elapsedMs) || "0 ms"}${tok}`;
+  } else if (d.path === "error") {
+    text = `failed${d.status ? " · HTTP " + d.status : ""}`;
+  }
+  flowLabel(text);
+  flowTally(spec.kind);
+  // Settle: motion stops, the path stays readable for a few seconds, then dims.
+  flowLater(() => {
+    const el = flowEl();
+    if (!el) return;
+    el.querySelectorAll(".flow-node.hot, .flow-edge.hot").forEach((node) => {
+      node.classList.remove("hot");
+      node.classList.add("lit");
+    });
+  }, 1400);
+  flowLater(() => { flowClear(); flowLabel("idle · waiting for traffic"); }, 7000);
+}
+
+function flowLegacy(ev) {
+  if (flowView.native) return;
+  const spec = LEGACY_PATHS[LEGACY_FLOW[ev.type]];
+  if (!spec) return;
+  flowStop();
+  flowClear();
+  flowPaint(spec, "hot");
+  flowLabel(spec.label);
+  flowTally(spec.kind);
+  flowLater(() => { flowClear(); flowLabel("idle · waiting for traffic"); }, 2400);
+}
+
 // Every SSE frame goes through here. Events are not just console decoration:
 // cost summaries patch the KPIs immediately, privacy events mark the audit log
 // dirty, and delegation traffic refreshes status without waiting for the poll.
@@ -509,9 +1221,24 @@ function handleEvent(ev) {
   state.lastEvent = ev;
   if (chat.evWindow) chat.evWindow.push(ev);
   pushEvent(ev);
+  if (ev.type === "request") {
+    const d = ev.data || {};
+    if (d.phase === "start") {
+      flowStart(d);
+    } else {
+      flowEnd(d);
+      // A turn that logged calls moved the durable totals.
+      markDirty("usage");
+    }
+  } else {
+    flowLegacy(ev);
+  }
   const d = ev.data || {};
   switch (ev.type) {
     case "cost_update":
+      // One entry per model call lands in the request log, so the durable
+      // totals the Usage tab reads have moved too.
+      markDirty("usage");
       if (state.status && d.total) {
         state.status.cost = d;
         renderKpis();
@@ -552,25 +1279,34 @@ function handleEvent(ev) {
 function renderKpis() {
   const wrap = $("kpis");
   const st = state.status;
-  const w = state.snap && state.snap.worker ? state.snap.worker : {};
+  const w = activeWorker();
   const loaded = w.status === "loaded";
   const worker = (st && st.worker) || {};
-  const cost = (st && st.cost) || {};
-  const total = cost.total || {};
-  const tIn = total.tokensIn || 0;
-  const tOut = total.tokensOut || 0;
+  // Two scopes, and they used to be shown as if they were one: the in-memory
+  // tracker is this process only (every restart zeroed it), while the request
+  // log is the durable record the Usage tab reads. The card now leads with the
+  // log — the number a person expects "Calls" to mean — and names the session
+  // beside it so a restart does not look like lost traffic.
+  const session = (st && st.cost) || {};
+  const sessionTotal = session.total || {};
+  const log = (state.usage && state.usage.totals) || null;
+  const calls = log ? (log.workerCalls || 0) + (log.remoteCalls || 0) : (sessionTotal.calls || 0);
+  const tIn = log ? (log.workerTokensIn || 0) + (log.remoteTokensIn || 0) : sessionTotal.tokensIn || 0;
+  const tOut = log ? (log.workerTokensOut || 0) + (log.remoteTokensOut || 0) : sessionTotal.tokensOut || 0;
+  const spend = log ? log.remoteCost || 0 : sessionTotal.cost || 0;
+  const since = log ? ` · session ${fmtNum(sessionTotal.calls)}` : "";
   const ws = wstate(w);
   const title = workerTitle(w);
   wrap.innerHTML = `
     <div class="kpi">
       <span class="k">Worker</span>
       <span class="v"><span class="dot ${ws.cls}" style="display:inline-block;vertical-align:middle;margin-right:8px"></span>${esc(shortModel(title))}<small>${loaded ? "" : " · " + ws.label}</small></span>
-      <span class="s">${esc(w.provider || "—")} · ctx ${w.nCtx ?? "—"}</span>
+      <span class="s">${esc(w.provider || "local")} · ctx ${w.nCtx ?? w.contextMax ?? "none"}</span>
     </div>
     <div class="kpi">
-      <span class="k">Calls</span>
-      <span class="v">${fmtNum(total.calls)}</span>
-      <span class="s">local ${fmtNum((cost.worker || {}).calls)} · remote ${fmtNum((cost.remote || {}).calls)}</span>
+      <span class="k">Requests</span>
+      <span class="v">${fmtNum(log && Number.isFinite(log.requests) ? log.requests : calls)}</span>
+      <span class="s">${fmtNum(calls)} model calls${since}</span>
     </div>
     <div class="kpi">
       <span class="k">Tokens</span>
@@ -579,8 +1315,8 @@ function renderKpis() {
     </div>
     <div class="kpi">
       <span class="k">Spend</span>
-      <span class="v">${fmtMoney(total.cost)}</span>
-      <span class="s">${fmtDur((worker.avgLatencyMs) || ((cost.worker || {}).avgLatencyMs) || 0)} avg worker</span>
+      <span class="v">${fmtMoney(spend)}</span>
+      <span class="s">${fmtDur((worker.avgLatencyMs) || ((session.worker || {}).avgLatencyMs) || 0)} avg worker</span>
     </div>`;
 }
 
@@ -593,10 +1329,21 @@ function shortModel(id) {
   return s.slice(0, 21) + "…";
 }
 
+// The runner snapshot and the router status describe the same worker from two
+// angles: the snapshot knows the configured model/baseUrl, the status knows
+// whether the router can actually use it. Merge them, status winning — a
+// stopping runner must not make the header say "down" over a ready worker.
+function activeWorker() {
+  const snap = (state.snap && state.snap.worker) || {};
+  const status = (state.status && state.status.worker) || {};
+  return { ...snap, ...status };
+}
+
 function wstate(w) {
   const raw = String((w && w.status) || "not-loaded");
   const map = {
-    loaded: ["active", "live"],
+    loaded: ["live", "live"],
+    ready: ["live", "live"],
     loading: ["starting…", "up"],
     down: ["down", "red"],
     error: ["failed", "red"],
@@ -611,7 +1358,7 @@ function workerTitle(w) {
   // not reality. Only show it once something is or was actually loaded;
   // never-loaded must say "no worker".
   if (!w || !w.status || w.status === "not-loaded") return "no worker";
-  return w.activeModel || w.modelPath || "no worker";
+  return w.activeModel || w.modelPath || w.modelId || "no worker";
 }
 
 function kvHtml(rows) {
@@ -623,10 +1370,9 @@ function kvHtml(rows) {
 function renderNextAction() {
   const el = $("ov-next");
   if (!el) return;
-  const s = state.snap || {};
   const st = state.status || {};
-  const w = s.worker || {};
-  const loaded = w.status === "loaded";
+  const w = activeWorker();
+  const loaded = w.status === "loaded" || w.status === "ready";
   const remotes = (st.providers || []).length;
   el.classList.remove("next");
   if (!loaded) {
@@ -645,18 +1391,18 @@ function renderNextAction() {
 function renderOverview() {
   const s = state.snap;
   if (!s) return;
-  const w = s.worker || {};
+  const w = activeWorker();
   const ws = wstate(w);
   renderNextAction();
   $("ov-worker-sub").innerHTML = `<span class="dot ${ws.cls}" style="display:inline-block;vertical-align:middle;margin-right:6px"></span>${ws.label}`;
   $("ov-worker").innerHTML = kvHtml([
-    ["state", esc(w.status || "not-loaded") + (!w.alive && w.status !== "not-loaded" ? " · endpoint unreachable" : "")],
-    ["provider", esc(w.provider || "—")],
-    ["configured model", esc(w.modelPath || "—")],
-    ["active model", esc(w.activeModel || "—")],
-    ["ctx", esc(w.nCtx ?? "—")],
-    ["gpu layers", esc(w.nGpuLayers ?? "—")],
-    ["base url", esc(w.baseUrl || "—")],
+    ["state", esc(w.status || "not-loaded") + (!w.alive && !["ready", "loaded", "not-loaded"].includes(String(w.status)) ? " · endpoint unreachable" : "")],
+    ["provider", esc(w.provider || "none")],
+    ["configured model", esc(w.modelPath || "none")],
+    ["active model", esc(w.activeModel || "none")],
+    ["ctx", esc(w.nCtx ?? "none")],
+    ["gpu layers", esc(w.nGpuLayers ?? "none")],
+    ["base url", esc(w.baseUrl || "none")],
   ]);
 
   const hw = s.hardware || {};
@@ -665,7 +1411,7 @@ function renderOverview() {
     ["memory", `${hw.memGb || "?"} GB`],
   ];
   if (hw.gpu) hwRows.push(["gpu", `${esc(hw.gpuName || "?")} · ${hw.gpuMemoryGb}GB vram`]);
-  hwRows.push(["models dir", esc(s.modelsDir || "—")]);
+  hwRows.push(["models dir", esc(s.modelsDir || "none")]);
   $("ov-hw").innerHTML = kvHtml(hwRows);
 }
 
@@ -673,12 +1419,12 @@ function renderRemotes() {
   const st = state.status;
   const wrap = $("ov-remotes");
   if (!st || !st.providers || !st.providers.length) {
-    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>pool</span><b>— none configured</b></div></div>`;
+    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>pool</span><b>none configured</b></div></div>`;
     return;
   }
   wrap.innerHTML = `<div class="kv-grid">` + st.providers.map((p) =>
     `<div class="kv"><span>${esc(p.name)} <span class="badge">${esc(p.type || "?")}</span></span>` +
-    `<b>${p.models && p.models.length ? fmtNum(p.models.length) + " models · default " + esc((p.defaultModel || "—").split("/").pop()) : "no models"}</b></div>`
+    `<b>${p.models && p.models.length ? fmtNum(p.models.length) + " models · default " + esc((p.defaultModel || "none").split("/").pop()) : "no models"}</b></div>`
   ).join("") + `</div>`;
 }
 
@@ -701,7 +1447,7 @@ function renderDelegation() {
 
   const targets = st.delegationTargets || [];
   if (!targets.length) {
-    rows.push(`<div class="kv"><span>targets</span><b>none — all local</b></div>`);
+    rows.push(`<div class="kv"><span>targets</span><b>none, all local</b></div>`);
   } else {
     for (const t of targets) {
       rows.push(`<div class="kv"><span>${esc(t.taskPattern || "*")}</span><b>${esc(t.provider)}/${esc(t.model)}</b></div>`);
@@ -747,7 +1493,7 @@ function renderRoutingEditor() {
     .join("");
   wrap.innerHTML = `<div class="kv-grid">
     <div class="kv"><span>route</span><b>${draft.length} target(s)</b></div>
-    ${rows || '<div class="note">No targets yet — add one.</div>'}
+    ${rows || '<div class="note">No targets yet. Add one.</div>'}
     <div class="row gap" style="margin-top:10px">
       <button class="btn sm ghost" id="routing-add">+ target</button>
       <button class="btn sm" id="routing-save">save</button>
@@ -785,7 +1531,7 @@ async function saveRouting() {
     });
     state.routingEditing = false;
     state.routingDraft = null;
-    toastOnce("routing", targets.length ? "routing saved (" + targets.length + ")" : "routing saved — all local");
+    toastOnce("routing", targets.length ? "routing saved (" + targets.length + ")" : "routing saved, all local");
     loadStatus(true);
     loadSnapshot(true);
   } catch (err) {
@@ -819,7 +1565,7 @@ function renderBudget() {
       return `<div style="margin-top:8px">
         <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px">
           <span>${esc(q.provider)} · ${esc(q.window)}</span>
-          <span>${fmtNum(q.used)} / ${fmtNum(q.limit)} · resets ${esc(q.resetsAt || "—")}</span>
+          <span>${fmtNum(q.used)} / ${fmtNum(q.limit)} · resets ${esc(q.resetsAt || "none")}</span>
         </div>
         <div class="task-bar"><i class="${cls}" style="width:${pct}%"></i></div>
       </div>`;
@@ -869,17 +1615,23 @@ function renderAllStatus() {
 function renderHeader() {
   const s = state.snap;
   if (!s) return;
-  const worker = s.worker || {};
+  const worker = activeWorker();
   const ws = wstate(worker);
+  // "loaded" means the host answered, not that it can serve: a reachable Ollama
+  // with no model picked is idle, and saying "live" would overclaim.
+  const hasModel = !!(worker.activeModel || worker.modelPath || worker.modelId);
+  const workerLabel = hasModel ? shortModel(workerTitle(worker)) : "no model";
+  const workerState = hasModel ? ws.label : "idle";
+  const workerDot = hasModel ? ws.cls : "down";
   const hw = s.hardware || {};
   const st = state.status || {};
   const chips = [];
   chips.push(
-    `<span class="hchip big"><span class="dot ${ws.cls}"></span><b>${esc(shortModel(workerTitle(worker)))}</b><i>${ws.label}</i></span>`
+    `<span class="hchip big"><span class="dot ${workerDot}"></span><b>${esc(workerLabel)}</b><i>${workerState}</i></span>`
   );
   const remotes = (st.providers || []).length;
   chips.push(
-    `<span class="hchip" title="${remotes ? "remote providers configured" : "no remote providers — the worker handles everything"}">remotes <b>${remotes}</b></span>`
+    `<span class="hchip" title="${remotes ? "remote providers configured" : "no remote providers, the worker handles everything"}">remotes <b>${remotes}</b></span>`
   );
   const p = st.privacy || {};
   const g = st.gate || {};
@@ -893,6 +1645,12 @@ function renderHeader() {
   if (hw.gpu) chips.push(`<span class="hchip">gpu <b>${esc(hw.gpuName || "?")}</b> ${hw.gpuMemoryGb}GB</span>`);
   else chips.push(`<span class="hchip">cpu <b>${hw.cpuCores || "?"}</b> cores</span>`);
   $("header-chips").innerHTML = chips.join("");
+  // The rail's footer is the always-visible version of the worker state; the
+  // header chips are the first thing to disappear on a narrow screen.
+  const sideDot = $("side-dot");
+  if (sideDot) sideDot.className = "dot " + workerDot;
+  const sideText = $("side-status-text");
+  if (sideText) sideText.textContent = "worker " + workerState;
 }
 
 function renderBottom() {
@@ -902,9 +1660,9 @@ function renderBottom() {
   const parts = [];
   if (hw.gpu) parts.push(`gpu <b>${esc(hw.gpuName || "?")}</b> · ${hw.gpuMemoryGb}GB vram`);
   parts.push(`cpu <b>${hw.cpuCores || "?"}</b> · ${hw.memGb || "?"}GB ram`);
-  parts.push(`models dir <b>${esc(s.modelsDir || "—")}</b>`);
+  parts.push(`models dir <b>${esc(s.modelsDir || "none")}</b>`);
   $("hw").innerHTML = `hw · ${parts.join(" · ")}`;
-  $("ro").textContent = s.readOnly ? "read-only gateway — config and model ops disabled" : "";
+  $("ro").textContent = s.readOnly ? "read only gateway: config and model ops disabled" : "";
 }
 
 /* ------------------------------------------------------------- models tab */
@@ -984,7 +1742,7 @@ function renderModels() {
     tr.innerHTML = `
       <td class="model-id">${esc(m.id)}${isActive ? ' <span class="badge on-badge">worker</span>' : ""}</td>
       <td>${runnerBadge(m.runner)}</td>
-      <td>${esc(m.quant || "—")}</td>
+      <td>${esc(m.quant || "none")}</td>
       <td>${fmtSize(m.sizeBytes)}</td>
       <td class="model-acts">
         <button class="btn ${isActive ? "ghost" : "primary"} sm" data-launch="${esc(m.id)}" data-runner="${esc(m.runner || "")}">${isActive ? "reload" : "load"}</button>
@@ -1010,7 +1768,7 @@ async function deleteModel(btn) {
   const id = btn.dataset.del;
   const runner = btn.dataset.runner || "llama.cpp";
   if (state.snap && state.snap.worker && state.snap.worker.activeModel === id) {
-    toast("that model is the loaded worker — load a different one first");
+    toast("that model is the loaded worker. Load a different one first.");
     return;
   }
   const now = Date.now();
@@ -1075,7 +1833,7 @@ function renderTasks() {
   const tasks = s.tasks || {};
   const keys = Object.keys(tasks);
   if (!keys.length) {
-    wrap.innerHTML = `<span class="task" style="color:var(--faint)">Idle — no downloads in progress</span>`;
+    wrap.innerHTML = `<span class="task" style="color:var(--faint)">Idle. No downloads in progress.</span>`;
     renderTaskPill();
     return;
   }
@@ -1122,11 +1880,11 @@ function renderRunnerCards() {
     const dot = r.running ? "live" : r.detected ? "up" : "down";
     const rows = [
       ["binary", r.binary ? `<code>${esc(r.binary)}</code>` : "not detected"],
-      ["endpoint", r.endpoint ? `<code>${esc(r.endpoint)}</code>` : "—"],
+      ["endpoint", r.endpoint ? `<code>${esc(r.endpoint)}</code>` : "none"],
       ["models", String(r.modelCount || 0) + " on disk"],
     ];
     if (r.version) rows.push(["version", esc(r.version)]);
-    if (r.latencyMs != null) rows.push(["probe", r.latencyMs + " ms round-trip"]);
+    if (r.latencyMs != null) rows.push(["probe", r.latencyMs + " ms round trip"]);
     if (r.probeError) rows.push(["probe error", `<span class="bad">${esc(r.probeError)}</span>`]);
     if (r.loadedModels && r.loadedModels.length) {
       rows.push(["loaded", r.loadedModels.map((m) => esc(typeof m === "string" ? m : m.name || m.id || "")).join(", ")]);
@@ -1186,7 +1944,7 @@ async function loadLog() {
     const lines = out.lines || [];
     body.textContent = lines.length
       ? lines.join("\n")
-      : out.note || "no log yet — it is written when a worker is launched from here";
+      : out.note || "no log yet. It is written when a worker is launched from here";
     body.scrollTop = body.scrollHeight;
   } catch (err) {
     body.textContent = String(err.message || err);
@@ -1231,6 +1989,14 @@ async function loadWorkerHost() {
     const out = await api("/api/worker/host");
     if (!out) return;
     state.workerHost = out;
+    // Prefill the endpoint editor with what the gateway is using, so changing
+    // a dead tunnel is an edit-and-connect, not typing a URL from memory.
+    const urlEl = $("wc-url");
+    const modelEl = $("wc-model");
+    if (urlEl && !urlEl.value) urlEl.value = out.baseUrl || "";
+    if (modelEl && !modelEl.value) modelEl.value = out.current || "";
+    const hostNote = $("wc-current");
+    if (hostNote) hostNote.textContent = out.baseUrl || "not set";
     const sel = $("worker-host-model");
     const models = out.models || [];
     sel.innerHTML = models.length
@@ -1243,10 +2009,16 @@ async function loadWorkerHost() {
     $("worker-host-note").textContent = out.switchable
       ? "Switching reloads the worker; nothing else changes. Pull by name if the list is empty."
       : "This host is configured by file; switch it from Config or `outfall init`.";
+    // Host data arrives after the snapshot: repaint the hero so "Now" never
+    // contradicts which host it is describing.
+    renderWorker();
+    renderWorkerStats();
   } catch (err) {
     toastOnce("worker-host", "worker host: " + String(err.message || err));
   }
 }
+
+$("worker-empty-setup").addEventListener("click", () => $("setup-btn").click());
 
 $("worker-host-use").addEventListener("click", async () => {
   const host = state.workerHost || {};
@@ -1271,7 +2043,7 @@ $("worker-host-pull").addEventListener("click", async () => {
   if (!model) return;
   try {
     await api("/api/worker/pull", { method: "POST", body: JSON.stringify({ model }) });
-    toastOnce("worker-host-pull", "pulling " + model + " — this can take a few minutes");
+    toastOnce("worker-host-pull", "pulling " + model + ". This can take a few minutes");
     $("worker-host-pull-input").value = "";
   } catch (err) {
     toastOnce("worker-host-pull", "pull failed: " + String(err.message || err));
@@ -1284,6 +2056,10 @@ function renderWorker() {
   const w = s.worker || {};
 
   const host = state.workerHost || {};
+  // The host card only exists to switch models on a host that accepts it
+  // (Ollama); on a fixed host it is dead controls, so it stays out of the way.
+  const hostBlock = $("worker-host-block");
+  if (hostBlock) hostBlock.classList.toggle("hidden", !host.switchable);
   const loadBlock = $("worker-load-block");
   if (loadBlock) loadBlock.classList.toggle("hidden", host.host === "ollama");
 
@@ -1307,6 +2083,31 @@ function renderWorker() {
   if (preferred) sel.value = preferred;
   $("worker-ctx").value = w.nCtx ?? 8192;
   $("worker-gpu").value = w.nGpuLayers ?? -1;
+
+  // Who is answering, where, and whether it can answer at all. `status` can be
+  // "loaded" while no model is selected (a reachable host with nothing to
+  // serve), so model presence — not status — decides what the tab claims.
+  const model = w.activeModel || w.modelPath || "";
+  const ws = wstate(w);
+  const hostName = host.host || w.provider || "local";
+  $("worker-hero-model").textContent = model || "No model selected";
+  $("worker-hero-meta").textContent = [
+    hostName + " host",
+    host.baseUrl || w.baseUrl || "",
+    "ctx " + (w.nCtx ?? w.contextMax ?? "none"),
+  ].filter(Boolean).join(" · ");
+  $("worker-hero-host").textContent = hostName;
+  $("worker-hero-dot").className = "dot " + (model ? ws.cls : "down");
+  $("worker-hero-state").textContent = model ? ws.label : "no model";
+  $("worker-live-chip").innerHTML =
+    `<span class="dot ${model ? ws.cls : "down"}"></span>` +
+    `<b>${esc(model ? ws.label : "no model")}</b>` +
+    `<i>${esc(hostName)}</i>`;
+
+  // Guidance replaces a grid of empty controls; it disappears the moment a
+  // model is selected, because at that point the tab has something to say.
+  const empty = $("worker-empty");
+  if (empty) empty.classList.toggle("hidden", !!model);
 }
 
 function renderWorkerStats() {
@@ -1314,20 +2115,30 @@ function renderWorkerStats() {
   const wrap = $("worker-stats");
   const sw = state.snap && state.snap.worker ? state.snap.worker : null;
   if (!st || !st.worker) {
-    wrap.innerHTML = `<div class="kv-grid"><div class="kv"><span>status</span><b>no worker loaded</b></div></div>`;
+    wrap.innerHTML = kvHtml([
+      ["state", "no worker"],
+      ["model", "none"],
+      ["memory", "—"],
+      ["context", "—"],
+      ["tokens out", "—"],
+      ["avg latency", "—"],
+    ]);
     return;
   }
   const w = st.worker;
   const ws = wstate(sw);
-  let stateRow = sw ? esc(sw.status) : esc(w.status || "—");
-  if (sw && !sw.alive) stateRow += " · endpoint unreachable";
+  const noModel = !w.modelId && !(sw && (sw.activeModel || sw.modelPath));
+  let stateRow = sw ? esc(sw.status) : esc(w.status || "none");
+  if (w.error) stateRow = "unreachable: " + esc(String(w.error).slice(0, 80));
+  else if (noModel) stateRow = "no model";
+  else if (sw && !sw.alive && !["ready", "loaded"].includes(String(sw.status))) stateRow += " · endpoint unreachable";
   wrap.innerHTML = kvHtml([
     ["state", stateRow],
     ["memory", (w.memoryUsageMb || 0) + " MB"],
-    ["context", `${w.contextUsed || 0} / ${w.contextMax || "—"}`],
+    ["context", `${w.contextUsed || 0} / ${w.contextMax || "none"}`],
     ["tokens out", fmtNum(w.totalTokensGenerated)],
     ["avg latency", fmtDur(w.avgLatencyMs)],
-    ["model", esc(w.modelId || "—")],
+    ["model", esc(w.modelId || (sw && (sw.activeModel || sw.modelPath)) || "none")],
   ]);
 }
 
@@ -1356,6 +2167,8 @@ $("wc-connect").addEventListener("click", async () => {
     return;
   }
   const payload = { baseUrl: url, model };
+  const nCtx = Number($("worker-ctx").value || 0);
+  if (nCtx > 0) payload.nCtx = nCtx;
   if (key) payload.apiKey = key;
   try {
     const out = await api("/api/worker/connect", {
@@ -1382,6 +2195,11 @@ const chat = {
   msgs: [],
   streaming: false,
   abort: null,
+  lastMdRender: 0,
+  //: Follow the tail while tokens stream, until the reader scrolls away. A
+  //: remote answer can be thousands of tokens; pinning the view to the bottom
+  //: makes reading an earlier part impossible while it is still arriving.
+  follow: true,
 };
 
 // The select is rebuilt from the catalog /v1/models serves to clients, so the
@@ -1391,9 +2209,9 @@ function renderChatModels() {
   const sel = $("chat-model");
   if (!sel) return;
   const prev = sel.value;
-  const entries = [{ id: "router", label: "router (auto — worker first)" }];
+  const entries = [{ id: "router", label: "router (auto, worker first)" }];
   const w = (state.snap && state.snap.worker) || {};
-  if (w.activeModel) entries.push({ id: "local", label: "local worker — " + w.activeModel });
+  if (w.activeModel) entries.push({ id: "local", label: "local worker: " + w.activeModel });
   for (const m of state.models || []) {
     if (m.owned_by === "router") continue;
     const isLocal = m.owned_by === "local";
@@ -1418,8 +2236,8 @@ function routeHtml(r) {
   const modelName = r.model ? String(r.model).split("/").pop() : "worker";
   if (r.route === "remote") bits.push(`<span class="rchip remote">remote · ${esc(r.provider || "?")}/${esc(modelName)}</span>`);
   else if (r.route === "worker") bits.push(`<span class="rchip worker">worker · ${esc(modelName)}</span>`);
-  else if (r.route === "fallback") bits.push(`<span class="rchip fallback">stayed local${r.reason ? " — " + esc(r.reason) : ""}</span>`);
-  else if (r.route === "error") bits.push(`<span class="rchip error">failed${r.reason ? " — " + esc(r.reason) : ""}</span>`);
+  else if (r.route === "fallback") bits.push(`<span class="rchip fallback">stayed local${r.reason ? ": " + esc(r.reason) : ""}</span>`);
+  else if (r.route === "error") bits.push(`<span class="rchip error">failed${r.reason ? ": " + esc(r.reason) : ""}</span>`);
   const p = r.privacy;
   if (p) {
     const gen = Object.entries(p.generalised || {}).map(([k, n]) => `${k}×${n}`).join(", ");
@@ -1442,6 +2260,10 @@ function routeFromEvents(evs) {
       out.route = "remote";
       out.provider = d.provider;
       out.model = d.model || "";
+      // The brief is the question the worker wrote for the specialist. Shown
+      // with the answer so a delegated turn reads as a conversation, not an
+      // unexplained jump.
+      if (d.reason) out.brief = d.reason;
     } else if (ev.type === "privacy_sanitized" && !out.privacy) {
       out.privacy = { outcome: d.outcome, hits: d.hits || [], generalised: d.generalised || {} };
     } else if (ev.type === "delegation_result" && typeof d.cost === "number") {
@@ -1459,11 +2281,15 @@ function routeFromEvents(evs) {
 
 function renderChatLog() {
   const box = $("chat-log");
+  // A rebuild must not move the reader. If they are following the tail, land at
+  // the newest message; otherwise keep the viewport where it was.
+  const follow = chat.follow;
+  const previousTop = box.scrollTop;
   box.innerHTML = "";
   if (!chat.msgs.length) {
     const empty = document.createElement("div");
     empty.className = "chat-empty";
-    empty.textContent = "No messages yet. Send a request — each answer shows the route it took.";
+    empty.textContent = "No messages yet. Send a request. Each answer shows the route it took.";
     box.appendChild(empty);
     return;
   }
@@ -1474,8 +2300,10 @@ function renderChatLog() {
       el.classList.add("streaming");
     }
     const body = document.createElement("div");
-    body.className = "msg-body";
-    body.textContent = m.content;
+    const isUser = m.role === "user";
+    body.className = "msg-body" + (isUser ? "" : " md");
+    if (isUser) body.textContent = m.content;
+    else body.innerHTML = renderMarkdown(m.content);
     el.appendChild(body);
     if (m.meta) {
       const meta = document.createElement("div");
@@ -1488,10 +2316,20 @@ function renderChatLog() {
       line.className = "msg-route";
       line.innerHTML = routeHtml(m.route);
       el.appendChild(line);
+      if (m.route.brief) {
+        const brief = document.createElement("details");
+        brief.className = "msg-brief";
+        const head = document.createElement("summary");
+        head.textContent = "delegation query";
+        const body = document.createElement("p");
+        body.textContent = m.route.brief;
+        brief.append(head, body);
+        el.appendChild(brief);
+      }
     }
     box.appendChild(el);
   }
-  box.scrollTop = box.scrollHeight;
+  box.scrollTop = follow ? box.scrollHeight : previousTop;
 }
 
 function renderChatSendBtn() {
@@ -1511,7 +2349,11 @@ async function sendChat() {
   if (!text) return;
   const model = $("chat-model").value || "router";
   input.value = "";
+  chat.lastMdRender = 0;
   chat.thread.push({ role: "user", content: text });
+  // Sending a message means the reader wants the answer: re-arm the tail
+  // follow, even if they had scrolled back into history.
+  chat.follow = true;
   chat.msgs.push({ role: "user", content: text, meta: null });
   chat.msgs.push({ role: "asst", content: "", meta: "thinking…" });
   renderChatLog();
@@ -1540,7 +2382,7 @@ async function sendChat() {
       signal: ab.signal,
     });
     if (res.status === 401) {
-      showTokenModal("token rejected — try again");
+      showTokenModal("token rejected. try again");
       throw new Error("auth");
     }
     if (!res.ok) {
@@ -1578,9 +2420,17 @@ async function sendChat() {
         const delta = ((obj.choices || [])[0] || {}).delta;
         if (delta && typeof delta.content === "string") answer += delta.content;
         chat.msgs[chat.msgs.length - 1].content = answer;
-        if (bodyEl) bodyEl.textContent = answer;
+        if (bodyEl) {
+          // Format while it streams, but not once per token: a remote answer
+          // can be thousands of characters and re-parsing per chunk is waste.
+          const nowRender = performance.now();
+          if (nowRender - chat.lastMdRender > 120) {
+            bodyEl.innerHTML = renderMarkdown(answer);
+            chat.lastMdRender = nowRender;
+          }
+        }
         if (metaEl) metaEl.textContent = "streaming…";
-        box.scrollTop = box.scrollHeight;
+        if (chat.follow) box.scrollTop = box.scrollHeight;
         if (obj.outfall) outfall = obj.outfall;
         if (obj.usage) {
           const u = obj.usage;
@@ -1599,7 +2449,12 @@ async function sendChat() {
       chat.msgs[chat.msgs.length - 1].meta = model + " · " + Math.round(performance.now() - t0) + "ms";
     }
     chat.msgs[chat.msgs.length - 1].content = answer;
-    chat.msgs[chat.msgs.length - 1].route = outfall || routeFromEvents(evWindow);
+    // The final chunk's route summary is authoritative; the event window fills
+    // in the brief if this gateway's summary did not carry it.
+    const eventRoute = routeFromEvents(evWindow);
+    const route = outfall ? { ...(eventRoute || {}), ...outfall } : eventRoute;
+    if (route && !route.brief && eventRoute && eventRoute.brief) route.brief = eventRoute.brief;
+    chat.msgs[chat.msgs.length - 1].route = route;
     chat.thread.push({ role: "assistant", content: answer });
     renderChatLog();
   } catch (err) {
@@ -1632,9 +2487,20 @@ $("chat-clear").addEventListener("click", () => {
   if (chat.abort) chat.abort.abort();
   chat.thread = [];
   chat.msgs = [];
+  chat.follow = true;
   renderChatLog();
   renderChatSendBtn();
 });
+// Follow the tail only while the reader is at the tail. Scrolling up during a
+// long remote answer has to stay where the reader put it.
+$("chat-log").addEventListener(
+  "scroll",
+  () => {
+    const box = $("chat-log");
+    chat.follow = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  },
+  { passive: true }
+);
 $("chat-input").addEventListener("input", () => {
   const el = $("chat-input");
   el.style.height = "auto";
@@ -1648,7 +2514,8 @@ const EV_LABEL = {
   knowledge_hit: "knowledge", delegation_sent: "delegate", delegation_result: "remote",
   privacy_sanitized: "privacy", tool_args_rehydrated: "tools",
   fallback: "fallback", quota_skip: "quota", budget_skip: "budget",
-  brief_incomplete: "brief",
+  brief_incomplete: "brief", request: "request",
+  context_compacted: "context",
   cost_update: "cost", error: "error", text: "worker",
 };
 
@@ -1673,7 +2540,16 @@ function evText(t, d) {
     case "ask_rejected": return `<b>${esc(d.goal || "ask")}</b> rejected: ${esc(d.reason || "")}`;
     case "knowledge_hit": return `note <b>${esc(d.signature)}</b> (uses ${d.uses})`;
     case "delegation_sent": return esc(d.reason || "delegated");
-    case "delegation_result": return `${esc(d.summary || "done")}${d.success ? "" : " — FAILED"}`;
+    case "delegation_result": return `${esc(d.summary || "done")}${d.success ? "" : ": FAILED"}`;
+    case "context_compacted": {
+      const bits = [];
+      if (d.droppedMessages) bits.push(`${d.droppedMessages} msg dropped`);
+      if (d.compactedResults) bits.push(`${d.compactedResults} result${d.compactedResults === 1 ? "" : "s"} bounded`);
+      if (d.compactedTools) bits.push("schemas shortened");
+      if ((d.prunedTools || []).length) bits.push(`${d.prunedTools.length} tool(s) narrowed`);
+      const what = bits.join(" · ") || "state prepared";
+      return `worker context ${d.estimatedTokens}/${d.budgetTokens} tokens · ${esc(what)}`;
+    }
     case "privacy_sanitized": {
       const gen = Object.entries(d.generalised || {}).map(([k, n]) => `${k}×${n}`).join(", ");
       const hits = (d.hits || []).map((h) => `${h.label || h.kind || "hit"}×${h.count || 1}`).join(", ");
@@ -1691,9 +2567,18 @@ function evText(t, d) {
       const what = d.phrase ? `brief refers to <b>${esc(d.phrase)}</b>` : "brief points outward";
       if (d.action === "attached") {
         const cut = d.omittedChars ? `, ${d.omittedChars} omitted` : "";
-        return `${what} — attached ${d.attachedChars || 0} chars of material${cut}`;
+        return `${what}: attached ${d.attachedChars || 0} chars of material${cut}`;
       }
-      return `${what} — worker asked to rewrite it`;
+      return `${what}: worker asked to rewrite it`;
+    }
+    case "request": {
+      if (d.phase === "start") {
+        const what = d.turn === "tool" ? "tool relay" : d.private ? "private turn" : "one worker turn";
+        return `started · ${what}`;
+      }
+      const who = [d.provider, d.model].filter(Boolean).join("/");
+      const ms = fmtMs(d.elapsedMs);
+      return `${esc(d.path || "end")}${who ? " → " + esc(who) : ""}${ms ? " · " + esc(ms) : ""}`;
     }
     case "error": return esc(d.error || "error");
     case "text": return esc((d.text || "").slice(0, 220));
@@ -1721,8 +2606,8 @@ function renderConsole() {
   const visible = state.events.filter((ev) => evFilter(ev.type));
   if (!visible.length) {
     box.innerHTML = state.events.length
-      ? `<div class="empty">Nothing matches this filter — <button class="btn ghost sm" id="ev-reset">show all ${state.events.length}</button></div>`
-      : `<div class="empty">Waiting for traffic. Chat or hit the API — events show up here.</div>`;
+      ? `<div class="empty">Nothing matches this filter. <button class="btn ghost sm" id="ev-reset">show all ${state.events.length}</button></div>`
+      : `<div class="empty">Waiting for traffic. Chat or hit the API. Events show up here.</div>`;
     const reset = $("ev-reset");
     if (reset) reset.addEventListener("click", () => setEvFilter("all"));
     return;
@@ -1757,7 +2642,7 @@ async function connectEvents() {
   try {
     const res = await fetch("/api/events", { headers });
     if (res.status === 401) {
-      showTokenModal("token rejected — try again");
+      showTokenModal("token rejected. try again");
       reconnect = false;
     } else if (!res.ok || !res.body) {
       throw new Error("events " + res.status);
@@ -1850,10 +2735,10 @@ function renderAudit() {
     tr.innerHTML = `
       <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(e.timestamp))}</td>
       <td>${esc(e.kind || "privacy")}</td>
-      <td class="model-id">${esc(e.taskId || "—")}</td>
-      <td>${esc(e.targetProvider || "—")}<span style="color:var(--faint)">/${esc(e.targetModel || "?")}</span></td>
-      <td><span class="outcome ${outcomeClass(e.outcome)}">${esc(e.outcome || "—")}</span></td>
-      <td>${hits ? `<span class="badge">${esc(hits)}</span>` : "—"}</td>
+      <td class="model-id">${esc(e.taskId || "none")}</td>
+      <td>${esc(e.targetProvider || "none")}<span style="color:var(--faint)">/${esc(e.targetModel || "?")}</span></td>
+      <td><span class="outcome ${outcomeClass(e.outcome)}">${esc(e.outcome || "none")}</span></td>
+      <td>${hits ? `<span class="badge">${esc(hits)}</span>` : "none"}</td>
       <td style="white-space:nowrap">${e.messagesIn || 0} in / ${e.messagesOut || 0} out · ${fmtSize(e.charsIn || 0)} → ${fmtSize(e.charsOut || 0)}</td>`;
     rows.appendChild(tr);
   }
@@ -1903,7 +2788,7 @@ function renderDecisions() {
   const modes = s.byMode || {};
   $("decisions-summary").textContent =
     (modes.answer || 0) + " answer · " + (modes.help || 0) + " help · " + (modes.delegate || 0) +
-    " delegate · avg complexity " + (typeof s.avgComplexity === "number" ? s.avgComplexity.toFixed(2) : "—") +
+    " delegate · avg complexity " + (typeof s.avgComplexity === "number" ? s.avgComplexity.toFixed(2) : "none") +
     " · " + (s.lessonCandidates || 0) + " lesson candidates";
   $("decisions-empty").classList.toggle("hidden", records.length > 0);
   for (const r of records) {
@@ -1917,13 +2802,13 @@ function renderDecisions() {
     tr.innerHTML = `
       <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(r.ts))}</td>
       <td>${esc((r.turn || {}).kind || "?")}${(r.turn || {}).tools ? " · " + (r.turn || {}).tools + " tools" : ""}</td>
-      <td style="white-space:nowrap">${typeof inferred.score === "number" ? inferred.score.toFixed(2) : "—"}${declared ? " · declared" : ""}</td>
-      <td class="model-id">${esc((inferred.signals || []).join(", ") || "—")}</td>
+      <td style="white-space:nowrap">${typeof inferred.score === "number" ? inferred.score.toFixed(2) : "none"}${declared ? " · declared" : ""}</td>
+      <td class="model-id">${esc((inferred.signals || []).join(", ") || "none")}</td>
       <td><span class="badge">${esc(d.mode || "?")}</span></td>
-      <td>${esc(d.reason || "—")}</td>
-      <td>${esc(o.kind || "—")}${o.recovered ? " · after failure" : ""}${o.latencyMs != null ? " · " + o.latencyMs + " ms" : ""}</td>
-      <td style="white-space:nowrap">${x.tier ? esc(x.tier) + " · " + (x.chars || 0) + " chars · " + pct(x.keptFraction) : "—"}</td>
-      <td>${lesson.candidate ? '<span class="badge">' + esc(lesson.state || "candidate") + "</span>" : "—"}</td>`;
+      <td>${esc(d.reason || "none")}</td>
+      <td>${esc(o.kind || "none")}${o.recovered ? " · after failure" : ""}${o.latencyMs != null ? " · " + o.latencyMs + " ms" : ""}</td>
+      <td style="white-space:nowrap">${x.tier ? esc(x.tier) + " · " + (x.chars || 0) + " chars · " + pct(x.keptFraction) : "none"}</td>
+      <td>${lesson.candidate ? '<span class="badge">' + esc(lesson.state || "candidate") + "</span>" : "none"}</td>`;
     rows.appendChild(tr);
   }
 }
@@ -1931,6 +2816,259 @@ function renderDecisions() {
 $("decisions-refresh").addEventListener("click", loadDecisions);
 
 /* ------------------------------------------------------------- crossings */
+
+/* ------------------------------------------------------------- usage tab */
+
+async function loadUsage(quiet, force) {
+  try {
+    const out = await api("/api/usage?days=14");
+    if (!out) return;
+    // Same rule as the other pollers: identical totals do not need a repaint.
+    // `force` is for the refresh button, where a click must visibly do something.
+    const sig = JSON.stringify(out);
+    if (!force && sig === state.usageSig) return;
+    state.usageSig = sig;
+    state.usage = out;
+    renderUsage();
+    // The overview's Calls/Tokens/Spend read these durable totals, so a
+    // refresh here has to repaint them too.
+    renderKpis();
+  } catch (err) {
+    if (!quiet) toastOnce("usage", "usage: " + String(err.message || err));
+  }
+}
+
+function fmtMoney(v) {
+  if (typeof v !== "number") return "none";
+  if (v && Math.abs(v) < 1) return "$" + v.toFixed(4);
+  return "$" + v.toFixed(2);
+}
+
+function renderUsage() {
+  const u = state.usage || {};
+  const t = u.totals || {};
+  const providers = Object.entries(u.providers || {});
+  // KPIs read like the overview's: one row, the four numbers a person asks first.
+  // Requests first: that is the number a person means when they ask how much
+  // they used it. Model calls are the second row, because one delegated turn
+  // can make several.
+  const callCount = (t.workerCalls ?? 0) + (t.remoteCalls ?? 0);
+  const turnCount = Number.isFinite(t.requests) ? t.requests : callCount;
+  $("usage-kpis").innerHTML = `
+    <div class="kpi"><span class="k">Requests</span><span class="v">${fmtNum(turnCount)}</span><span class="s">turns served · ${fmtNum(t.errors ?? 0)} failed</span></div>
+    <div class="kpi"><span class="k">Model calls</span><span class="v">${fmtNum(callCount)}</span><span class="s">${fmtNum(t.workerCalls ?? 0)} local · ${fmtNum(t.remoteCalls ?? 0)} remote</span></div>
+    <div class="kpi"><span class="k">Tokens</span><span class="v">${fmtNum((t.workerTokensIn ?? 0) + (t.workerTokensOut ?? 0) + (t.remoteTokensIn ?? 0) + (t.remoteTokensOut ?? 0))}</span><span class="s">in/out across both tiers</span></div>
+    <div class="kpi"><span class="k">Remote cost</span><span class="v">${esc(fmtMoney(t.remoteCost ?? 0))}</span><span class="s">local turns are free by design</span></div>`;
+  $("usage-range").textContent = "last " + (u.days || 14) + " days";
+  renderUsageChart(u);
+  renderUsageDonut(u);
+  renderUsageProviderBars(u);
+  // Name the scope: the tab's totals span the log's window, the overview's
+  // session number is this process. Saying both stops them reading as a
+  // contradiction after a restart.
+  const sessionCalls = (((state.status || {}).cost || {}).total || {}).calls || 0;
+  const scope = sessionCalls ? ` · this session: ${fmtNum(sessionCalls)} calls` : "";
+  $("usage-summary").textContent =
+    (u.path && u.path !== "null.requests.jsonl" ? "log: " + u.path : "no request log configured") + scope;
+  $("usage-count").textContent = providers.length + " provider" + (providers.length === 1 ? "" : "s");
+  $("usage-empty").classList.toggle("hidden", providers.length > 0);
+  const rows = $("usage-rows");
+  rows.innerHTML = "";
+  for (const [name, p] of providers) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="model-id">${esc(name)}</td>
+      <td>${fmtNum(p.calls ?? 0)}</td>
+      <td>${(p.failed ?? 0) > 0 ? `<span class="badge">${fmtNum(p.failed)}</span>` : "none"}</td>
+      <td>${fmtNum(p.tokensIn ?? 0)}</td>
+      <td>${fmtNum(p.tokensOut ?? 0)}</td>
+      <td>${esc(fmtMoney(p.cost ?? 0))}</td>`;
+    rows.appendChild(tr);
+  }
+  const trend = u.trend || [];
+  $("usage-days").textContent = "last 14 days of the log";
+  $("usage-trend-empty").classList.toggle("hidden", trend.length > 0);
+  const tbody = $("usage-trend-rows");
+  tbody.innerHTML = "";
+  for (const point of [...trend].reverse()) {
+    const tr = document.createElement("tr");
+    const width = Math.max((point.share ?? 0) * 100, point.tokens ? 2 : 0);
+    tr.innerHTML = `
+      <td class="model-id" style="white-space:nowrap">${esc(point.day || "none")}</td>
+      <td>${fmtNum(point.calls ?? 0)}</td>
+      <td style="white-space:nowrap">${fmtNum(point.tokens ?? 0)}</td>
+      <td style="width:42%">
+        <span class="trend-bar" style="width:${width.toFixed(1)}%"></span>
+      </td>`;
+    tbody.appendChild(tr);
+  }
+}
+
+function renderUsageChart(u) {
+  const el = $("usage-chart");
+  if (!el) return;
+  const trend = u.trend || [];
+  if (!trend.length) {
+    el.innerHTML = '<div class="chart-empty">No requests logged yet.<br>A turn appears here as soon as one finishes.</div>';
+    return;
+  }
+  const W = 760, H = 226, ml = 44, mr = 16, mt = 14, mb = 30;
+  const plotW = W - ml - mr, plotH = H - mt - mb;
+  const maxTokens = Math.max(1, ...trend.map((p) => p.tokens || 0));
+  const maxCalls = Math.max(1, ...trend.map((p) => p.calls || 0));
+  const step = trend.length > 1 ? plotW / (trend.length - 1) : plotW;
+  const barW = Math.max(5, Math.min(30, (plotW / Math.max(1, trend.length)) * 0.52));
+  const xAt = (i) => ml + (trend.length > 1 ? step * i : plotW / 2);
+  const yTokens = (v) => mt + plotH - ((v || 0) / maxTokens) * plotH;
+  const yCalls = (v) => mt + plotH - ((v || 0) / maxCalls) * plotH;
+  const parts = [];
+  for (let i = 0; i <= 4; i++) {
+    const y = mt + (plotH * i) / 4;
+    const val = Math.round(maxTokens * (1 - i / 4));
+    parts.push(`<line class="grid-line" x1="${ml}" y1="${y}" x2="${W - mr}" y2="${y}" stroke="rgba(128,128,128,.22)" stroke-width="1"/>`);
+    parts.push(`<text class="axis" x="${ml - 7}" y="${y + 3}" text-anchor="end" fill="#9ca3af">${fmtNum(val)}</text>`);
+  }
+  trend.forEach((p, i) => {
+    const x = xAt(i) - barW / 2;
+    const h = Math.max(0, mt + plotH - yTokens(p.tokens));
+    parts.push(
+      `<rect class="chart-bar" x="${x.toFixed(1)}" y="${(mt + plotH - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="#e56a4a" style="animation-delay:${i * 28}ms"><title>${esc(p.day)} · ${fmtNum(p.tokens)} tokens · ${fmtNum(p.calls)} calls</title></rect>`
+    );
+  });
+  const points = trend.map((p, i) => `${xAt(i).toFixed(1)},${yCalls(p.calls).toFixed(1)}`).join(" ");
+  parts.push(`<polyline class="chart-line" points="${points}" fill="none" stroke="#3b82f6" stroke-width="2"/>`);
+  trend.forEach((p, i) => {
+    parts.push(
+      `<circle class="chart-dot" cx="${xAt(i).toFixed(1)}" cy="${yCalls(p.calls).toFixed(1)}" r="3" fill="#3b82f6"><title>${esc(p.day)} · ${fmtNum(p.calls)} calls</title></circle>`
+    );
+    const show = trend.length <= 8 || i % 2 === 0 || i === trend.length - 1;
+    if (show) {
+      const day = String(p.day || "").slice(5);
+      parts.push(`<text class="axis" x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#9ca3af">${esc(day)}</text>`);
+    }
+  });
+  el.innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily tokens and calls">${parts.join("")}</svg>` +
+    '<div class="chart-legend"><span><i class="legend-bar"></i>tokens / day</span><span><i class="legend-line"></i>calls / day</span></div>';
+}
+
+function renderUsageDonut(u) {
+  const el = $("usage-donut");
+  if (!el) return;
+  const t = u.totals || {};
+  const local = Number(t.workerCalls || 0);
+  const remote = Number(t.remoteCalls || 0);
+  const total = local + remote;
+  if (!total) {
+    el.innerHTML = '<div class="chart-empty">No turns recorded yet.<br>The split appears after the first request.</div>';
+    return;
+  }
+  const r = 62, c = 2 * Math.PI * r;
+  const localLen = (local / total) * c;
+  const remoteLen = (remote / total) * c;
+  const pctLocal = Math.round((local / total) * 100);
+  el.innerHTML = `
+    <svg class="donut" viewBox="0 0 160 160" role="img" aria-label="Local versus remote calls">
+      <circle class="donut-track" cx="80" cy="80" r="${r}" fill="none" stroke="rgba(128,128,128,.22)" stroke-width="14"/>
+      <circle class="donut-local" cx="80" cy="80" r="${r}" fill="none" stroke="#e56a4a" stroke-width="14" stroke-linecap="round" stroke-dasharray="${localLen.toFixed(2)} ${(c - localLen).toFixed(2)}" transform="rotate(-90 80 80)"/>
+      <circle class="donut-remote" cx="80" cy="80" r="${r}" fill="none" stroke="#3b82f6" stroke-width="14" stroke-linecap="round" stroke-dasharray="${remoteLen.toFixed(2)} ${(c - remoteLen).toFixed(2)}" stroke-dashoffset="${(-localLen).toFixed(2)}" transform="rotate(-90 80 80)"/>
+      <text class="donut-center" x="80" y="78" text-anchor="middle" font-size="24" fill="#0a0a0a">${fmtNum(total)}</text>
+      <text class="donut-sub" x="80" y="94" text-anchor="middle" fill="#6b7280">calls</text>
+    </svg>
+    <div class="donut-legend">
+      <div class="donut-row"><i class="donut-swatch local"></i>local calls <b>${fmtNum(local)} · ${pctLocal}%</b></div>
+      <div class="donut-row"><i class="donut-swatch remote"></i>remote calls <b>${fmtNum(remote)} · ${100 - pctLocal}%</b></div>
+      <div class="donut-row" style="color:var(--subtle)">remote cost <b>${esc(fmtMoney(t.remoteCost ?? 0))}</b></div>
+    </div>`;
+}
+
+function renderUsageProviderBars(u) {
+  const el = $("usage-provider-bars");
+  if (!el) return;
+  const t = u.totals || {};
+  // The local worker is a tier, not an absence of one. Leaving it out made this
+  // panel empty on the one machine that had done the most work.
+  const rows = [];
+  const workerCalls = Number(t.workerCalls || 0);
+  if (workerCalls) {
+    rows.push({
+      name: "local worker",
+      calls: workerCalls,
+      tokensIn: Number(t.workerTokensIn || 0),
+      tokensOut: Number(t.workerTokensOut || 0),
+      cost: 0,
+      failed: 0,
+      local: true,
+    });
+  }
+  for (const [name, p] of Object.entries(u.providers || {})) {
+    rows.push({
+      name,
+      calls: Number(p.calls || 0),
+      tokensIn: Number(p.tokensIn || 0),
+      tokensOut: Number(p.tokensOut || 0),
+      cost: Number(p.cost || 0),
+      failed: Number(p.failed || 0),
+      local: false,
+    });
+  }
+  if (!rows.length) {
+    el.innerHTML = '<div class="chart-empty" style="min-height:90px">No calls recorded yet. The first request appears here as it finishes.</div>';
+    return;
+  }
+  const totalCalls = Math.max(1, rows.reduce((n, r) => n + r.calls, 0));
+  el.innerHTML = rows
+    .map((r) => {
+      const share = r.calls / totalCalls;
+      const width = Math.max(2, share * 100);
+      return `<div class="pbar-row">
+        <div class="pbar-head"><b>${esc(r.name)}</b><span>${fmtNum(r.tokensIn)} in · ${fmtNum(r.tokensOut)} out</span>
+          <span class="pbar-num">${fmtNum(r.calls)} calls · ${(share * 100).toFixed(0)}%${r.failed ? " · " + r.failed + " failed" : ""} · ${r.local ? "free" : esc(fmtMoney(r.cost))}</span></div>
+        <div class="pbar-track"><div class="pbar-fill${r.failed ? " bad" : ""}" style="width:${width.toFixed(1)}%"></div></div>
+      </div>`;
+    })
+    .join("");
+}
+
+$("usage-refresh").addEventListener("click", () => loadUsage(false, true));
+
+// Clearing the history is destructive, so it takes two clicks within five
+// seconds. The endpoint behind it also requires x-confirm-danger, which means a
+// stray form post cannot wipe the numbers even if this button is bypassed.
+const usageClear = { armed: false, timer: null };
+function armUsageClear(on) {
+  const btn = $("usage-clear");
+  if (!btn) return;
+  usageClear.armed = on;
+  btn.textContent = on ? "click again to clear" : "clear stats";
+  btn.classList.toggle("danger", on);
+  if (usageClear.timer) clearTimeout(usageClear.timer);
+  if (on) usageClear.timer = setTimeout(() => armUsageClear(false), 5000);
+}
+
+$("usage-clear").addEventListener("click", async () => {
+  if (state.snap && state.snap.readOnly) {
+    toast("read only gateway: usage is view only");
+    return;
+  }
+  if (!usageClear.armed) {
+    armUsageClear(true);
+    return;
+  }
+  armUsageClear(false);
+  try {
+    const out = await api("/api/usage/reset", {
+      method: "POST",
+      headers: { "x-confirm-danger": "true" },
+    });
+    state.usage = null;
+    state.usageSig = null;
+    await loadUsage(false, true);
+    toast(out && out.archived ? "usage cleared. Previous log archived." : "usage cleared.");
+  } catch (err) {
+    toast("clear failed: " + String(err.message || err));
+  }
+});
 
 async function loadCrossings() {
   try {
@@ -1946,7 +3084,7 @@ async function loadCrossings() {
 }
 
 function pct(v) {
-  return typeof v === "number" ? (v * 100).toFixed(1) + "%" : "—";
+  return typeof v === "number" ? (v * 100).toFixed(1) + "%" : "none";
 }
 
 function renderCrossings() {
@@ -1964,17 +3102,17 @@ function renderCrossings() {
     const tr = document.createElement("tr");
     const cost = typeof r.costCrossed === "number"
       ? "$" + r.costCrossed.toFixed(6) + " vs $" + Number(r.costFull || 0).toFixed(6)
-      : "—";
+      : "none";
     tr.innerHTML = `
       <td class="model-id" style="white-space:nowrap">${esc(fmtDateTime(r.timestamp))}</td>
       <td><span class="badge">${esc(r.event || "?")}</span></td>
-      <td class="model-id">${esc(r.taskId || "—")}</td>
-      <td>${esc(r.provider || "—")}<span style="color:var(--faint)">/${esc(r.model || "?")}</span></td>
+      <td class="model-id">${esc(r.taskId || "none")}</td>
+      <td>${esc(r.provider || "none")}<span style="color:var(--faint)">/${esc(r.model || "?")}</span></td>
       <td>${esc(pct(r.keptFraction))}</td>
       <td style="white-space:nowrap">${r.crossedChars || 0} / ${r.payloadChars || 0}</td>
       <td style="white-space:nowrap">${r.tokensCrossed || 0} vs ${r.tokensFull || 0}</td>
       <td style="white-space:nowrap">${esc(cost)}</td>
-      <td>${r.ok === true ? "ok" : r.ok === false ? "failed" : "—"}${r.latencyMs != null ? " · " + r.latencyMs + " ms" : ""}</td>`;
+      <td>${r.ok === true ? "ok" : r.ok === false ? "failed" : "none"}${r.latencyMs != null ? " · " + r.latencyMs + " ms" : ""}</td>`;
     if (r.payload) {
       tr.style.cursor = "pointer";
       tr.addEventListener("click", () => {
@@ -1991,20 +3129,511 @@ $("crossings-refresh").addEventListener("click", loadCrossings);
 
 /* ------------------------------------------------------------- config */
 
+/* ------------------------------------------------------------- settings form */
+
+const SET_DEFAULTS = {
+  knowledge: { dir: "~/.outfall/knowledge", topK: 3, maxNotes: 500, stalenessDays: 30 },
+  teacher: { targets: [], maxAsksPerTask: 2, maxOutputTokens: 800, autoAsk: "off" },
+  requestLog: { enabled: false, path: "" },
+  decisionLog: { enabled: true, path: "" },
+};
+
+function setVal(id) {
+  const el = $(id);
+  return el ? el.value.trim() : "";
+}
+function setRaw(id) {
+  const el = $(id);
+  return el ? el.value : "";
+}
+function setNum(id, fallback) {
+  const n = Number(setVal(id));
+  return Number.isFinite(n) ? n : (fallback ?? 0);
+}
+function setInt(id, fallback) {
+  const n = Math.trunc(setNum(id, fallback));
+  return Number.isFinite(n) ? n : (fallback ?? 0);
+}
+function setBool(id) {
+  const el = $(id);
+  return !!(el && el.checked);
+}
+function setLines(id) {
+  return setRaw(id).split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+}
+function setOptions(pairs, value) {
+  return pairs
+    .map(([v, label]) => `<option value="${esc(v)}"${String(v) === String(value ?? "") ? " selected" : ""}>${esc(label)}</option>`)
+    .join("");
+}
+function setField(label, control, hint, cls) {
+  return `<div class="set-field ${cls || ""}"><span>${esc(label)}</span>${control}${hint ? `<small class="set-hint">${hint}</small>` : ""}</div>`;
+}
+function setInput(id, value, type, placeholder) {
+  return `<input id="${id}" type="${type || "text"}" value="${esc(value ?? "")}" placeholder="${esc(placeholder || "")}" spellcheck="false">`;
+}
+function setSwitch(id, checked, title, hint) {
+  return `<label class="set-check"><input id="${id}" type="checkbox"${checked ? " checked" : ""}><span><b>${esc(title)}</b><small>${esc(hint)}</small></span></label>`;
+}
+function setSection(title, sub, body) {
+  return `<section class="set-card"><div class="set-card-head"><h3>${esc(title)}</h3><p>${esc(sub)}</p></div><div class="set-card-body">${body}</div></section>`;
+}
+
+function targetRow(kind, target) {
+  const t = target || {};
+  const fallback = kind === "fallback";
+  const pattern = fallback ? "" : `<input class="tgt-pattern" value="${esc(t.taskPattern || "")}" placeholder="task regex (optional)">`;
+  const cost = fallback ? "" : `<input class="tgt-cost" type="number" min="0" step="0.01" value="${t.maxCost ?? ""}" placeholder="$/call">`;
+  const iters = fallback ? "" : `<input class="tgt-iters" type="number" min="1" value="${t.maxIterations ?? ""}" placeholder="iters">`;
+  return `<div class="tgt-row${fallback ? " fallback" : ""}">${pattern}
+    <input class="tgt-provider" value="${esc(t.provider || "")}" placeholder="provider">
+    <input class="tgt-model" value="${esc(t.model || "")}" placeholder="model">
+    ${cost}${iters}
+    <button type="button" class="tgt-del" data-del-target title="remove">×</button>
+  </div>`;
+}
+function targetList(kind, rows) {
+  return `<div class="tgt-block">
+    <div class="tgt-list" id="set-targets-${kind}">${(rows || []).map((t) => targetRow(kind, t)).join("")}</div>
+    <button type="button" class="tgt-add" data-add-target="${kind}">+ add ${kind === "fallback" ? "fallback" : "target"}</button>
+  </div>`;
+}
+
+function applyReadOnly(readOnly) {
+  const form = $("cfg-form");
+  if (form) {
+    form.setAttribute("aria-disabled", readOnly ? "true" : "false");
+    form.querySelectorAll("input,select,textarea,button").forEach((el) => {
+      el.disabled = readOnly;
+    });
+  }
+  for (const id of ["cfg-save", "cfg-apply", "cfg-json-apply"]) {
+    const el = $(id);
+    if (el) el.disabled = readOnly;
+  }
+}
+
+function renderSettings(cfg) {
+  const wrap = $("cfg-form-fields");
+  if (!wrap) return;
+  state.cfgSettings = cfg;
+  const local = cfg.local || {};
+  const privacy = cfg.privacy || {};
+  const delegation = cfg.delegation || {};
+  const teacher = cfg.teacher || SET_DEFAULTS.teacher;
+  const knowledge = cfg.knowledge || SET_DEFAULTS.knowledge;
+  const style = cfg.style || {};
+  const requestLog = cfg.requestLog || SET_DEFAULTS.requestLog;
+  const decisionLog = cfg.decisionLog || SET_DEFAULTS.decisionLog;
+  const providers = cfg.providers || [];
+
+  const worker = setSection(
+    "Worker",
+    "The model that answers first. It takes one turn; the harness owns the loop.",
+    `<div class="set-grid">
+      ${setField("Provider", `<select id="set-local-provider">${setOptions([["completions", "llama.cpp / completions"], ["openai", "OpenAI compatible (Guide only)"]], local.provider)}</select>`, "A templating host cannot relay tool calls.")}
+      ${setField("Model path", setInput("set-local-model", local.modelPath, "text", "phi4-mini-instruct-q4_k_m.gguf"))}
+      ${setField("Base URL", setInput("set-local-base", local.baseUrl, "text", "http://127.0.0.1:8899/v1"))}
+      ${setField("Context size", setInput("set-local-ctx", local.nCtx, "number"))}
+      ${setField("GPU layers", setInput("set-local-gpu", local.nGpuLayers ?? -1, "number"), "-1 offloads every layer the runtime can.")}
+      ${setField("Grammar", setSwitch("set-local-grammar", local.grammar !== false, "Constrain a tools turn", "A malformed call cannot be sampled. Turn off only if the host rejects the grammar field."), "", "span2")}
+    </div>`
+  );
+
+  const providerCards = providers.length
+    ? providers
+        .map(
+          (p, i) => `<div class="set-provider">
+        <div class="set-provider-head"><b>${esc(p.name)}</b><span class="badge">${esc(p.type)}</span>${p.enabled ? '<span class="badge">enabled</span>' : ""}</div>
+        <div class="set-grid">
+          ${setField("Type", `<select id="set-prov-${i}-type">${setOptions([["openai-compat", "OpenAI compatible"], ["anthropic", "Anthropic"]], p.type)}</select>`)}
+          ${setField("Base URL", setInput(`set-prov-${i}-base`, p.baseUrl, "text", "https://api.example.com/v1"))}
+          ${setField("Models (comma separated)", setInput(`set-prov-${i}-models`, (p.models || []).join(", ")))}
+          ${setField("Default model", setInput(`set-prov-${i}-default`, p.defaultModel))}
+          ${setField("Input $ / Mtok", setInput(`set-prov-${i}-in`, p.pricing?.inputPerMtok ?? 0, "number"))}
+          ${setField("Output $ / Mtok", setInput(`set-prov-${i}-out`, p.pricing?.outputPerMtok ?? 0, "number"))}
+          ${setField("API key", setInput(`set-prov-${i}-key`, "", "password", p.apiKeySet ? "set, leave blank to keep" : "not set"))}
+          ${setField("State", setSwitch(`set-prov-${i}-enabled`, p.enabled, "Enabled", "Off keeps the row but routes nothing to it."))}
+        </div>
+      </div>`
+        )
+        .join("")
+    : '<div class="set-hint">No remote providers yet. Add one from the Provider keys tab.</div>';
+
+  const delegationSection = setSection(
+    "Delegation",
+    "Where a brief written by the worker goes, and the bounds on one call.",
+    `<div class="set-grid">
+      ${setField("Max cost ($/call)", setInput("set-delegation-cost", delegation.defaults?.maxCost ?? 0.1, "number", "0.10"))}
+      ${setField("Max iterations", setInput("set-delegation-iters", delegation.defaults?.maxIterations ?? 3, "number"))}
+      ${setField("Timeout (seconds)", setInput("set-delegation-timeout", delegation.defaults?.timeoutSec ?? 120, "number"))}
+    </div>
+    <div style="margin-top:12px"><div class="set-field"><span>Targets: task pattern → provider / model</span>${targetList("delegation", delegation.targets || [])}</div></div>
+    <div style="margin-top:12px"><div class="set-field"><span>Fallbacks</span>${targetList("fallback", delegation.fallback || [])}</div></div>`
+  );
+
+  const privacySection = setSection(
+    "Privacy",
+    "The gate runs on every outbound delegation. Off, and nothing is redacted.",
+    `<div class="set-checks">
+      ${setSwitch("set-privacy-enabled", privacy.enabled !== false, "Privacy gate enabled", "Deterministic generalise → redact → rescan → block.")}
+      ${setSwitch("set-privacy-block", privacy.blockOnCritical !== false, "Block on critical", "Refuse the crossing if critical information survives redaction.")}
+      ${setSwitch("set-privacy-private", !!privacy.defaultPrivate, "Default private", "Every request stays local unless it says otherwise.")}
+      ${setSwitch("set-privacy-raw", !!privacy.auditRawMatches, "Store raw matches", "Owner only audit values; the API still masks them when read.")}
+    </div>
+    <div class="set-grid" style="margin-top:12px">
+      ${setField("Rehydrate tool args", `<select id="set-privacy-rehydrate">${setOptions([["always", "always"], ["never", "never"], ["safe-tools", "safe tools only"]], privacy.rehydrateToolArgs || "always")}</select>`)}
+      ${setField("Mode", `<select id="set-privacy-mode">${setOptions([["redact", "redact (only mode)"], ["rewrite", "rewrite (legacy alias)"]], privacy.mode || "redact")}</select>`)}
+      ${setField("Audit log path", setInput("set-privacy-audit", privacy.auditLogPath, "text", "~/.outfall/audit.jsonl"))}
+      ${setField("Crossing ledger path", setInput("set-privacy-crossing", privacy.crossingLogPath, "text", "beside the config by default"))}
+      ${setField("Deny list (one per line)", `<textarea id="set-privacy-deny" spellcheck="false" placeholder="Acme Internal&#10;Dana Whitfield">${esc((privacy.denyList || []).join("\n"))}</textarea>`, "Exact identifiers the shape rules cannot know.", "span2")}
+    </div>`
+  );
+
+  const teacherSection = setSection(
+    "Teacher (ASK / guide)",
+    "Mode 1: the worker borrows instruction instead of sending the work away.",
+    `<div class="set-grid">
+      ${setField("Auto ask", `<select id="set-teacher-auto">${setOptions([["off", "off, user triggered only"], ["on-tool-error", "on a failed tool"]], teacher.autoAsk || "off")}</select>`)}
+      ${setField("Max asks per task", setInput("set-teacher-asks", teacher.maxAsksPerTask ?? 2, "number"))}
+      ${setField("Max instruction tokens", setInput("set-teacher-tokens", teacher.maxOutputTokens ?? 800, "number"))}
+    </div>
+    <div style="margin-top:12px"><div class="set-field"><span>Teacher targets</span>${targetList("teacher", teacher.targets || [])}</div></div>`
+  );
+
+  const knowledgeSection = setSection(
+    "Knowledge notes",
+    "Cached instructions for repeated asks. Stale notes are ignored.",
+    `<div class="set-grid">
+      ${setField("Directory", setInput("set-knowledge-dir", knowledge.dir))}
+      ${setField("Top K notes", setInput("set-knowledge-top", knowledge.topK, "number"))}
+      ${setField("Max notes", setInput("set-knowledge-max", knowledge.maxNotes, "number"))}
+      ${setField("Staleness (days)", setInput("set-knowledge-stale", knowledge.stalenessDays, "number"))}
+    </div>`
+  );
+
+  const logsSection = setSection(
+    "Logs",
+    "Local JSONL files. The request log is what the Usage tab and `outfall usage` read.",
+    `<div class="set-grid">
+      ${setField("Request log", setSwitch("set-request-enabled", requestLog.enabled, "Enabled", "Calls, tokens and cost, one line per turn."))}
+      ${setField("Decision log", setSwitch("set-decision-enabled", decisionLog.enabled, "Enabled", "Shadow records; never read back to route."))}
+      ${setField("Request log path", setInput("set-request-path", requestLog.path, "text", "beside the config by default"), requestLog.effectivePath ? `effective: ${esc(requestLog.effectivePath)}` : "", "span2")}
+      ${setField("Decision log path", setInput("set-decision-path", decisionLog.path, "text", "beside the config by default"), "", "span2")}
+    </div>`
+  );
+
+  const styleSection = setSection(
+    "Response style",
+    "Optional compression of the worker's or the remote's prose.",
+    `<div class="set-grid">
+      ${setField("Worker style", `<select id="set-style-worker">${setOptions([["", "default"], ["none", "none"], ["terse", "terse"], ["caveman", "caveman"]], style.worker || "")}</select>`)}
+      ${setField("Remote style", `<select id="set-style-remote">${setOptions([["", "default"], ["none", "none"], ["terse", "terse"], ["caveman", "caveman"]], style.remote || "")}</select>`)}
+    </div>`
+  );
+
+  const promptSection = setSection(
+    "Worker system prompt",
+    "Prepended to the built in worker instructions. Leave empty to use the product prompt.",
+    `<div class="set-field"><textarea id="set-system-prompt" spellcheck="false" placeholder="You are the local worker inside Outfall…">${esc(cfg.systemPrompt || "")}</textarea></div>`
+  );
+
+  wrap.innerHTML =
+    worker +
+    setSection("Remote providers", "Route to these only when the worker delegates.", providerCards + '<div class="set-hint" style="margin-top:9px">Keys are set on the Provider keys tab; leaving the key field blank keeps the stored one.</div>') +
+    delegationSection +
+    privacySection +
+    teacherSection +
+    knowledgeSection +
+    logsSection +
+    styleSection +
+    promptSection;
+  applyReadOnly(!!(state.snap && state.snap.readOnly));
+}
+
+function collectTargets(kind) {
+  const list = $("set-targets-" + kind);
+  if (!list) return [];
+  return [...list.querySelectorAll(".tgt-row")]
+    .map((row) => {
+      const out = {};
+      const pattern = row.querySelector(".tgt-pattern");
+      const cost = row.querySelector(".tgt-cost");
+      const iters = row.querySelector(".tgt-iters");
+      if (pattern) out.taskPattern = pattern.value.trim() || null;
+      out.provider = row.querySelector(".tgt-provider").value.trim();
+      out.model = row.querySelector(".tgt-model").value.trim();
+      if (cost) out.maxCost = cost.value.trim() === "" ? null : Number(cost.value);
+      if (iters) out.maxIterations = iters.value.trim() === "" ? null : Number(iters.value);
+      return out;
+    })
+    .filter((t) => t.provider || t.model || t.taskPattern);
+}
+
+function collectProviders() {
+  return (state.cfgSettings?.providers || []).map((p, i) => {
+    const row = {
+      name: p.name,
+      type: setVal(`set-prov-${i}-type`),
+      baseUrl: setVal(`set-prov-${i}-base`),
+      models: setVal(`set-prov-${i}-models`).split(",").map((x) => x.trim()).filter(Boolean),
+      defaultModel: setVal(`set-prov-${i}-default`),
+      enabled: setBool(`set-prov-${i}-enabled`),
+    };
+    // The price fields render a configured price or 0. A provider with no
+    // price table must stay that way: sending 0/0 would turn "unpriced" into
+    // "free", which changes the budget arithmetic and the cost columns.
+    const priceIn = setVal(`set-prov-${i}-in`);
+    const priceOut = setVal(`set-prov-${i}-out`);
+    if (p.pricing || Number(priceIn) > 0 || Number(priceOut) > 0) {
+      row.pricing = {
+        inputPerMtok: Number(priceIn || 0),
+        outputPerMtok: Number(priceOut || 0),
+      };
+    }
+    const key = setRaw(`set-prov-${i}-key`).trim();
+    if (key) row.apiKey = key;
+    return row;
+  });
+}
+
+function normalizedLocal(l) {
+  return {
+    provider: l.provider,
+    modelPath: l.modelPath,
+    nCtx: l.nCtx,
+    nGpuLayers: l.nGpuLayers ?? -1,
+    baseUrl: l.baseUrl || "",
+    grammar: l.grammar !== false,
+  };
+}
+function formLocal() {
+  return {
+    provider: setVal("set-local-provider"),
+    modelPath: setVal("set-local-model"),
+    nCtx: setNum("set-local-ctx"),
+    nGpuLayers: setNum("set-local-gpu", -1),
+    baseUrl: setVal("set-local-base"),
+    grammar: setBool("set-local-grammar"),
+  };
+}
+function normalizedPrivacy(p) {
+  return {
+    enabled: p.enabled !== false,
+    mode: p.mode || "redact",
+    blockOnCritical: p.blockOnCritical !== false,
+    defaultPrivate: !!p.defaultPrivate,
+    auditRawMatches: !!p.auditRawMatches,
+    auditLogPath: p.auditLogPath || "",
+    crossingLogPath: p.crossingLogPath || "",
+    denyList: p.denyList || [],
+    rehydrateToolArgs: p.rehydrateToolArgs || "always",
+  };
+}
+function formPrivacy() {
+  return {
+    enabled: setBool("set-privacy-enabled"),
+    mode: setVal("set-privacy-mode") || "redact",
+    blockOnCritical: setBool("set-privacy-block"),
+    defaultPrivate: setBool("set-privacy-private"),
+    auditRawMatches: setBool("set-privacy-raw"),
+    auditLogPath: setVal("set-privacy-audit"),
+    crossingLogPath: setVal("set-privacy-crossing"),
+    denyList: setLines("set-privacy-deny"),
+    rehydrateToolArgs: setVal("set-privacy-rehydrate") || "always",
+  };
+}
+function normalizedProviders(list) {
+  return (list || []).map((p) => {
+    const row = {
+      name: p.name,
+      type: p.type,
+      baseUrl: p.baseUrl || "",
+      models: p.models || [],
+      defaultModel: p.defaultModel || "",
+      enabled: !!p.enabled,
+    };
+    if (p.pricing) {
+      row.pricing = {
+        inputPerMtok: p.pricing.inputPerMtok ?? 0,
+        outputPerMtok: p.pricing.outputPerMtok ?? 0,
+      };
+    }
+    return row;
+  });
+}
+function normalizedTarget(t) {
+  return {
+    taskPattern: t.taskPattern ?? null,
+    provider: t.provider || "",
+    model: t.model || "",
+    maxCost: t.maxCost ?? null,
+    maxIterations: t.maxIterations ?? null,
+  };
+}
+function normalizedDefaults(d) {
+  return {
+    maxCost: d?.maxCost ?? 0.1,
+    maxIterations: d?.maxIterations ?? 3,
+    timeoutSec: d?.timeoutSec ?? 120,
+  };
+}
+function preserveFallbacks(targets, original) {
+  return targets.map((t, i) => {
+    const old = (original || [])[i];
+    if (old && old.provider === t.provider && old.model === t.model && (old.fallback || []).length) {
+      t.fallback = old.fallback;
+    }
+    return t;
+  });
+}
+
+function buildSettingsPatch() {
+  const cfg = state.cfgSettings || {};
+  const patch = {};
+
+  const local = formLocal();
+  if (JSON.stringify(local) !== JSON.stringify(normalizedLocal(cfg.local || {}))) patch.local = local;
+
+  const providers = collectProviders();
+  if (JSON.stringify(providers.map(({ apiKey, ...rest }) => rest)) !== JSON.stringify(normalizedProviders(cfg.providers))) {
+    patch.providers = providers;
+  }
+
+  const d = cfg.delegation || {};
+  const del = {};
+  const targets = preserveFallbacks(collectTargets("delegation"), d.targets || []);
+  const fallback = collectTargets("fallback");
+  const defaults = {
+    maxCost: setNum("set-delegation-cost", 0.1),
+    maxIterations: setInt("set-delegation-iters", 3),
+    timeoutSec: setInt("set-delegation-timeout", 120),
+  };
+  if (JSON.stringify(targets.map(normalizedTarget)) !== JSON.stringify((d.targets || []).map(normalizedTarget))) del.targets = targets;
+  if (JSON.stringify(fallback.map(normalizedTarget)) !== JSON.stringify((d.fallback || []).map(normalizedTarget))) {
+    del.fallback = fallback;
+  }
+  if (JSON.stringify(defaults) !== JSON.stringify(normalizedDefaults(d.defaults))) del.defaults = defaults;
+  if (Object.keys(del).length) patch.delegation = del;
+
+  const privacy = formPrivacy();
+  if (JSON.stringify(privacy) !== JSON.stringify(normalizedPrivacy(cfg.privacy || {}))) patch.privacy = privacy;
+
+  const teacherCurrent = cfg.teacher || SET_DEFAULTS.teacher;
+  const teacher = {
+    targets: preserveFallbacks(collectTargets("teacher"), teacherCurrent.targets || []),
+    maxAsksPerTask: setInt("set-teacher-asks", 2),
+    maxOutputTokens: setInt("set-teacher-tokens", 800),
+    autoAsk: setVal("set-teacher-auto") || "off",
+  };
+  const teacherNorm = {
+    targets: (teacherCurrent.targets || []).map(normalizedTarget),
+    maxAsksPerTask: teacherCurrent.maxAsksPerTask ?? 2,
+    maxOutputTokens: teacherCurrent.maxOutputTokens ?? 800,
+    autoAsk: teacherCurrent.autoAsk || "off",
+  };
+  const teacherPatch = {};
+  if (JSON.stringify(teacher.targets.map(normalizedTarget)) !== JSON.stringify(teacherNorm.targets)) {
+    teacherPatch.targets = teacher.targets;
+  }
+  for (const key of ["maxAsksPerTask", "maxOutputTokens", "autoAsk"]) {
+    if (teacher[key] !== teacherNorm[key]) teacherPatch[key] = teacher[key];
+  }
+  if (Object.keys(teacherPatch).length) patch.teacher = teacherPatch;
+
+  const knowledgeCurrent = cfg.knowledge || SET_DEFAULTS.knowledge;
+  const knowledge = {
+    dir: setVal("set-knowledge-dir"),
+    topK: setInt("set-knowledge-top", 3),
+    maxNotes: setInt("set-knowledge-max", 500),
+    stalenessDays: setInt("set-knowledge-stale", 30),
+  };
+  if (JSON.stringify(knowledge) !== JSON.stringify({
+    dir: knowledgeCurrent.dir,
+    topK: knowledgeCurrent.topK,
+    maxNotes: knowledgeCurrent.maxNotes,
+    stalenessDays: knowledgeCurrent.stalenessDays,
+  })) patch.knowledge = knowledge;
+
+  const requestLogCurrent = cfg.requestLog || SET_DEFAULTS.requestLog;
+  const requestLog = { enabled: setBool("set-request-enabled"), path: setVal("set-request-path") || null };
+  if (requestLog.enabled !== !!requestLogCurrent.enabled || (requestLog.path || "") !== (requestLogCurrent.path || "")) {
+    patch.requestLog = requestLog;
+  }
+  const decisionLogCurrent = cfg.decisionLog || SET_DEFAULTS.decisionLog;
+  const decisionLog = { enabled: setBool("set-decision-enabled"), path: setVal("set-decision-path") || null };
+  if (decisionLog.enabled !== !!decisionLogCurrent.enabled || (decisionLog.path || "") !== (decisionLogCurrent.path || "")) {
+    patch.decisionLog = decisionLog;
+  }
+
+  const styleCurrent = cfg.style || {};
+  const style = { worker: setVal("set-style-worker") || null, remote: setVal("set-style-remote") || null };
+  if (style.worker !== (styleCurrent.worker ?? null) || style.remote !== (styleCurrent.remote ?? null)) patch.style = style;
+
+  const prompt = setRaw("set-system-prompt");
+  if (prompt !== (cfg.systemPrompt || "")) patch.systemPrompt = prompt.trim() ? prompt : null;
+
+  return patch;
+}
+
+function showSettingsDanger(patch, changes) {
+  state.cfgPending = patch;
+  const list = $("cfg-danger-list");
+  if (list) list.innerHTML = (changes || []).map((x) => `<li>${esc(x)}</li>`).join("");
+  $("cfg-danger")?.classList.remove("hidden");
+}
+
+async function applySettingsPatch(patch, force, errorId) {
+  if (!patch || !Object.keys(patch).length) {
+    toast("no changes to save");
+    return;
+  }
+  const headers = { "Content-Type": "application/json" };
+  if (force) headers["X-Confirm-Danger"] = "true";
+  const errEl = $(errorId || "cfg-err");
+  try {
+    const out = await api("/api/config", { method: "POST", headers, body: JSON.stringify(patch) });
+    if (!out) return;
+    state.cfg = out;
+    state.cfgSettings = out;
+    state.cfgPending = null;
+    state.cfgEditDirty = false;
+    if ($("cfg-edit")) $("cfg-edit").value = JSON.stringify(out, null, 2);
+    $("cfg-danger")?.classList.add("hidden");
+    $("cfg-err")?.classList.add("hidden");
+    $("cfg-json-err")?.classList.add("hidden");
+    renderSettings(out);
+    renderPolicy(out);
+    const ro = state.snap ? state.snap.readOnly : false;
+    $("cfg-status").textContent = ro ? "read only gateway, settings are view only" : "saved · provider keys are masked";
+    toast("settings saved");
+    refreshAll("providers");
+  } catch (err) {
+    if (err.status === 409 && err.body?.error?.dangerous_changes) {
+      showSettingsDanger(patch, err.body.error.dangerous_changes);
+      return;
+    }
+    if (errEl) {
+      errEl.textContent = String(err.message || err);
+      errEl.classList.remove("hidden");
+    }
+  }
+}
+
 async function loadConfig() {
   try {
     const cfg = await api("/api/config");
     if (!cfg) return;
     state.cfg = cfg;
     state.cfgPending = null;
-    $("cfg-err").classList.add("hidden");
-    $("cfg-danger").classList.add("hidden");
-    if (!state.cfgEditDirty) {
-      $("cfg-edit").value = JSON.stringify(cfg, null, 2);
-    }
+    $("cfg-err")?.classList.add("hidden");
+    $("cfg-danger")?.classList.add("hidden");
+    $("cfg-json-err")?.classList.add("hidden");
+    if (!state.cfgEditDirty && $("cfg-edit")) $("cfg-edit").value = JSON.stringify(cfg, null, 2);
+    renderSettings(cfg);
     renderPolicy(cfg);
     const ro = state.snap ? state.snap.readOnly : false;
-    $("cfg-status").textContent = ro ? "read-only gateway — apply disabled" : "loaded from disk · keys are masked";
+    $("cfg-status").textContent = ro ? "read only gateway, settings are view only" : "loaded from disk · provider keys are masked";
   } catch (err) {
     toast(String(err.message || err));
   }
@@ -2012,73 +3641,81 @@ async function loadConfig() {
 
 function renderPolicy(cfg) {
   const wrap = $("cfg-policy");
+  if (!wrap) return;
   const items = [];
   const p = cfg.privacy || {};
-  items.push(["privacy", p.enabled ? `<span class="plug">on · ${esc(p.mode || "redact")}</span>${p.blockOnCritical ? " · hard-block critical" : ""}` : `<span class="plug">off</span>`]);
+  items.push(["privacy", p.enabled !== false ? `<span class="plug">on · ${esc(p.mode || "redact")}</span>${p.blockOnCritical !== false ? " · hard-block critical" : ""}` : '<span class="plug">off</span>']);
   const d = cfg.delegation || {};
   items.push(["delegation", `${(d.targets || []).length} targets · ${(d.fallback || []).length} fallbacks`]);
-  items.push(["legacy mode", cfg.legacyDelegation ? `<span class="plug">DELEGATE</span>` : `<span class="plug">ASK</span>`]);
   const l = cfg.local || {};
-  items.push(["worker", `${esc(l.provider || "—")} · ${esc(l.modelPath || "—")}${l.apiKeySet ? " · key set" : ""}`]);
+  items.push(["worker", `${esc(l.provider || "none")} · ${esc(l.modelPath || "none")}${l.apiKeySet ? " · key set" : ""}`]);
   items.push(["remotes", `${(cfg.providers || []).filter((x) => x.enabled).length} enabled / ${(cfg.providers || []).length}`]);
-  if (cfg.teacher && cfg.teacher.model) items.push(["teacher", esc(cfg.teacher.model)]);
-  items.push(["audit log", p.auditLogPath ? `<code style="font-size:10.5px">${esc(p.auditLogPath)}</code>` : "off"]);
-  wrap.innerHTML = `<div class="policy-list">${items
-    .map(([k, v]) => `<div class="row"><span class="lbl">${k}</span><span class="val">${v}</span></div>`)
-    .join("")}</div>`;
+  const teacher = cfg.teacher || {};
+  items.push(["teacher", `${(teacher.targets || []).length} targets · ${esc(teacher.autoAsk || "off")}`]);
+  items.push(["knowledge", cfg.knowledge ? `${cfg.knowledge.maxNotes} notes · ${esc(cfg.knowledge.dir)}` : "off"]);
+  items.push(["request log", cfg.requestLog?.enabled ? `<span class="plug">on</span>` : "off"]);
+  items.push(["decision log", cfg.decisionLog?.enabled ? `<span class="plug">on</span>` : "off"]);
+  items.push(["audit log", p.auditLogPath ? `<code style="font-size:10px">${esc(p.auditLogPath)}</code>` : "off"]);
+  wrap.innerHTML = `<div class="policy-list">${items.map(([k, v]) => `<div class="row"><span class="lbl">${k}</span><span class="val">${v}</span></div>`).join("")}</div>`;
 }
 
-$("cfg-edit").addEventListener("input", () => {
-  state.cfgEditDirty = true;
-  $("cfg-danger").classList.add("hidden");
-  $("cfg-err").classList.add("hidden");
-  state.cfgPending = null;
+for (const id of ["cfg-apply", "cfg-save"]) {
+  $(id)?.addEventListener("click", (e) => {
+    if (id === "cfg-save") e.preventDefault();
+    applySettingsPatch(buildSettingsPatch(), false);
+  });
+}
+$("cfg-confirm")?.addEventListener("click", () => {
+  if (state.cfgPending) applySettingsPatch(state.cfgPending, true);
 });
-
-async function applyConfig(confirm) {
+$("cfg-reload")?.addEventListener("click", () => {
+  state.cfgEditDirty = false;
+  loadConfig();
+});
+$("cfg-json-toggle")?.addEventListener("click", () => {
+  const adv = $("cfg-advanced");
+  if (!adv) return;
+  adv.classList.toggle("hidden");
+  $("cfg-json-toggle").classList.toggle("on", !adv.classList.contains("hidden"));
+});
+$("cfg-json-apply")?.addEventListener("click", () => {
   let patch;
   try {
     patch = JSON.parse($("cfg-edit").value);
   } catch (err) {
-    $("cfg-err").textContent = "invalid JSON: " + err.message;
-    $("cfg-err").classList.remove("hidden");
+    $("cfg-json-err").textContent = "invalid JSON: " + err.message;
+    $("cfg-json-err").classList.remove("hidden");
     return;
   }
-  const headers = { "Content-Type": "application/json" };
-  if (confirm) headers["X-Confirm-Danger"] = "true";
-  try {
-    const out = await api("/api/config", { method: "POST", headers, body: JSON.stringify(patch) });
-    if (!out) return;
-    toast("config applied");
-    state.cfgEditDirty = false;
-    $("cfg-edit").value = JSON.stringify(out, null, 2);
-    $("cfg-danger").classList.add("hidden");
-    $("cfg-err").classList.add("hidden");
-    state.cfg = out;
-    renderPolicy(out);
-    state.snap = state.snap || {};
-    state.snap.readOnly = (out && (out.readOnly || false)) || (state.snap.readOnly || false);
-    refreshAll("providers", "config");
-  } catch (err) {
-    if (err.status === 409 && err.body && err.body.error && err.body.error.dangerous_changes) {
-      state.cfgPending = patch;
-      const list = $("cfg-danger-list");
-      list.innerHTML = err.body.error.dangerous_changes.map((x) => `<li>${esc(x)}</li>`).join("");
-      $("cfg-danger").classList.remove("hidden");
-      return;
-    }
-    $("cfg-err").textContent = String(err.message || err);
-    $("cfg-err").classList.remove("hidden");
-  }
-}
-
-$("cfg-apply").addEventListener("click", () => applyConfig(false));
-$("cfg-confirm").addEventListener("click", () => applyConfig(true));
-$("cfg-reload").addEventListener("click", () => {
-  $("cfg-edit").value = state.cfg ? JSON.stringify(state.cfg, null, 2) : "{}";
-  state.cfgEditDirty = false;
-  loadConfig();
+  applySettingsPatch(patch, false, "cfg-json-err");
 });
+$("cfg-edit")?.addEventListener("input", () => {
+  state.cfgEditDirty = true;
+  $("cfg-danger")?.classList.add("hidden");
+  $("cfg-err")?.classList.add("hidden");
+  $("cfg-json-err")?.classList.add("hidden");
+  state.cfgPending = null;
+});
+
+// Target editors and the "go to Provider keys" link are rendered after this
+// block loads, so one delegated listener beats binding every row by hand.
+document.addEventListener("click", (e) => {
+  const add = e.target.closest("[data-add-target]");
+  if (add) {
+    const kind = add.dataset.addTarget;
+    const list = $("set-targets-" + kind);
+    if (list) list.insertAdjacentHTML("beforeend", targetRow(kind));
+    return;
+  }
+  const del = e.target.closest("[data-del-target]");
+  if (del) {
+    del.closest(".tgt-row")?.remove();
+    return;
+  }
+  const go = e.target.closest("[data-goto]");
+  if (go) switchTab(go.dataset.goto);
+});
+
 $("lib-refresh").addEventListener("click", () => refreshAll());
 $("task-pill").addEventListener("click", () => switchTab("models"));
 
@@ -2179,7 +3816,7 @@ async function wizSkip() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ skipped: true }),
     });
-    toast("setup skipped — the command center is fully unlocked");
+    toast("setup skipped. The command center is fully unlocked.");
     wizClose();
   } catch (err) {
     toast(String(err.message || err));
@@ -2205,7 +3842,7 @@ function renderWiz() {
   $("sw-next").classList.toggle("hidden", wiz.step !== 2);
   $("sw-next").textContent = wiz.model ? "finish →" : "pick a model first";
   if (wiz.step === 1) {
-    $("sw-step-label").textContent = "1 of 3 — pick a local runner";
+    $("sw-step-label").textContent = "Step 1 of 3: pick a local runner";
     $("sw-bar-fill").style.width = "33%";
     body.innerHTML = renderWizRunners();
     const cards = body.querySelectorAll(".sw-provider[data-id]");
@@ -2251,7 +3888,7 @@ function renderWiz() {
     return;
   }
   if (wiz.step === 2) {
-    $("sw-step-label").textContent = "2 of 3 — pick a model";
+    $("sw-step-label").textContent = "Step 2 of 3: pick a model";
     $("sw-bar-fill").style.width = "66%";
     body.innerHTML = renderWizModels();
     const rows = body.querySelectorAll(".sw-model[data-model]");
@@ -2274,7 +3911,7 @@ function renderWiz() {
     }
     return;
   }
-  $("sw-step-label").textContent = "3 of 3 — start the worker";
+  $("sw-step-label").textContent = "Step 3 of 3: start the worker";
   $("sw-bar-fill").style.width = "100%";
   body.innerHTML = renderWizRun();
   const go = $("sw-run");
@@ -2294,7 +3931,7 @@ function renderWizRunners() {
   const prov = state.setup ? state.setup.providers || [] : [];
   const readOnly = state.setup ? state.setup.readOnly : false;
   if (!prov.length) {
-    return `<div class="empty">no runner information — check the gateway token</div>`;
+    return `<div class="empty">no runner information. Check the gateway token.</div>`;
   }
   const html = prov.map((p) => {
     const t = wizTaskStatus(p.id);
@@ -2326,7 +3963,7 @@ function renderWizRunners() {
       <div class="sw-p-acts">${btns.join("")}</div>
     </div>`;
   }).join("");
-  return `<div class="sw-hint">everything the router needs to run local is one of these. Already installed? Just pick it — installing from here is optional.</div>
+  return `<div class="sw-hint">everything the router needs to run local is one of these. Already installed? Just pick it. Installing from here is optional.</div>
           <div class="sw-runners">${html}</div>`;
 }
 
@@ -2364,7 +4001,7 @@ function renderWizModels() {
         <span class="sw-m-size">${runnerBadge(m.runner)} · ${fmtSize(m.size)}</span>
       </div>`).join("");
   }
-  return `<div class="sw-hint">these run on <b>${esc(wiz.provider)}</b> — all open-source. Pick one and the wizard will fetch + launch it.</div>
+  return `<div class="sw-hint">these run on <b>${esc(wiz.provider)}</b> . All open source. Pick one and the wizard will fetch + launch it.</div>
           <input id="sw-model-search" class="search" style="width:100%" placeholder="filter models…" spellcheck="false">
           <div class="sw-models">${rows.join("")}</div>
           ${existingHtml}`;
@@ -2484,7 +4121,7 @@ $("sw-skip").addEventListener("click", wizSkip);
 $("setup-btn").addEventListener("click", () => {
   loadSetup().then(() => {
     if (state.setup && state.setup.readOnly) {
-      toast("this gateway is read-only — setup is disabled");
+      toast("this gateway is read only, setup is disabled");
       return;
     }
     wizOpen();
@@ -2559,8 +4196,14 @@ function init() {
   loadConnect();
   renderEventsTabBadge();
   renderAuditTabBadge();
-  setInterval(() => loadSnapshot(true), 4000);
-  setInterval(() => loadStatus(true), 10000);
+  const build = $("ui-build");
+  if (build) build.textContent = UI_BUILD;
+  // Live traffic arrives over SSE and marks what it invalidated. These slow
+  // polls only catch state that emits no event (worker health, a runner
+  // finishing), and both no-op when the payload is unchanged, so a background
+  // refresh no longer repaints the page under the cursor.
+  setInterval(() => loadSnapshot(true), 20000);
+  setInterval(() => loadStatus(true), 30000);
   // Keep the audit table current while it is open even with no traffic.
   setInterval(() => {
     if (state.tab === "audit" && !document.hidden && !state.quitted) loadAudit();
@@ -2575,4 +4218,5 @@ function init() {
   });
 }
 
+initShell();
 init();

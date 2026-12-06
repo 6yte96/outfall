@@ -13,12 +13,19 @@ class GenerateOptions:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    top_k: int | None = None
     stop: list[str] | None = None
+    seed: int | None = None
     on_token: TokenCallback | None = None
-    # Tool definitions forwarded to the runtime verbatim (OpenAI `tools`
-    # schema). The worker may emit tool calls; the router relays them back to
-    # the harness and executes nothing.
+    # Tool definitions forwarded to the runtime (OpenAI `tools` schema). The
+    # worker may emit tool calls; the router relays them back to the harness
+    # and executes nothing.
     tools: list[dict[str, Any]] | None = None
+    # The caller's `tool_choice`. `none` removes the surface, a named tool
+    # narrows it, and `required` makes the grammar insist on a call.
+    tool_choice: Any = None
+    # OpenAI's `parallel_tool_calls: false` means at most one call this turn.
+    parallel_tool_calls: bool | None = None
 
 
 @dataclass

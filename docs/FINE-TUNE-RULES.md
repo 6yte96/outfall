@@ -2,7 +2,7 @@
 
 **2026-10-22.** The rules a worker fine-tune and its dataset must obey here. Not a
 tutorial and not a runbook: [`REWRITE-DATASET.md`](REWRITE-DATASET.md) is the dataset
-tooling, [`QUICK-TRAIN.md`](QUICK-TRAIN.md) and [`SETUP-TRAINING.md`](SETUP-TRAINING.md)
+tooling, [`TRAINING-SETUP.md`](TRAINING-SETUP.md)
 are how to run a job, [`FAILURES.md`](FAILURES.md) is what has already gone wrong, and
 [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) is what the worker must know. This page is
 the layer above those: what a row is allowed to be, what a run is allowed to claim, and
@@ -47,7 +47,7 @@ it is a wish. Everything in §2 follows from that.
   the sampler enforces call *shape* (`contracts/tool_grammar.py`): a malformed call, a
   call for an unoffered tool, and an invented argument key are all unsamplable. Rows
   that exist to teach shape are now teaching the sampler's job. Re-measure the two arms
-  first ([`ROADMAP.md`](ROADMAP.md) §2) and spend the budget on what the grammar cannot
+  first ([`history/ROADMAP.md`](history/ROADMAP.md) §2) and spend the budget on what the grammar cannot
   constrain — *which* tool, *what* arguments, and the identity and privacy kinds.
 
 ---

@@ -1,7 +1,7 @@
 # Pick this up here
 
 **2026-10-29.** The brief for whoever carries this forward — a person or a cold
-session. Read this page, then [`STATUS.md`](STATUS.md) for state and
+session. Read this page, then [`STATUS.md`](../STATUS.md) for state and
 [`ROADMAP.md`](ROADMAP.md) for the plan. The permission-boundary evidence is
 [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md); the history behind it is
 [`HANDOFF.md`](HANDOFF.md) §7o.
@@ -14,7 +14,7 @@ session. Read this page, then [`STATUS.md`](STATUS.md) for state and
 |---|---|
 | branch | **`architecture`**, **21 commits ahead of `master` / `origin/master`, not pushed** |
 | stack | it sits on `one-runner-llamacpp` (17 commits). [PR #1](https://github.com/6yte96/outfall/pull/1) is still **open** |
-| suite | **816 passed**, `ruff` clean, `mypy --strict` clean (74 source files) |
+| suite | **920 passed**, `ruff` clean, `mypy --strict` clean (79 source files) |
 | the worker's number | **37.5 `six_tool_call%`**, unchanged. Nothing has re-measured it, so per **R31** it stands |
 | demo evidence | delegated run kept **90.56 %** of a 4,574-char task local; worker-only and private runs crossed nothing ([`DEMO-2026-10-28.md`](DEMO-2026-10-28.md)) |
 
@@ -94,7 +94,7 @@ known-good first.
 - **Then** `brew update-python-resources` to finish the formula (needs the sdist on
   PyPI first).
 - **The fine-tune** stays on Kaggle; ten traps are already paid for there with
-  probes in front of each ([`FAILURES.md`](FAILURES.md) §3).
+  probes in front of each ([`FAILURES.md`](../FAILURES.md) §3).
 
 ## The CUDA blocker, in one paragraph
 
@@ -102,23 +102,26 @@ A CUDA machine used to run the worker on its CPU, silently, about twenty times t
 slowly. Both halves of the fix landed on 2026-10-24: acquisition fetches the
 `cudart` companion and **moves** its libraries beside `libggml-cuda.so`, and the
 gate asks `--list-devices` after the smoke test, refusing an accelerated build
-that cannot see its device. The real `b11724` assets were fetched and installed on
-this non-GPU box, and the gate correctly refused with `(none)`. What has **not**
-been seen is the gate *passing*: that needs a GPU, and it is the first check of the
-measurement run.
+that cannot see its device. The real `b11724` assets were first exercised on a
+non-GPU box, where the gate correctly refused with `(none)`. On **2026-11-10** the
+Colab cell ran the same gate on a T4 and it **accepted `CUDA0: Tesla T4`** before
+serving a token ([`DEMO-2026-11-10.md`](DEMO-2026-11-10.md)). The remaining
+unmeasured half is the dashboard's own acquisition path accepting on a CUDA host.
 
 ## The Colab session, if it is still alive
 
-`colab sessions` → `outfall-measure` (T4). It holds a checkout at
-`/content/outfall`, the acquired runtime and the 2.4 GB GGUF under `/root/.outfall/`,
-and a built dataset. The repo is **private**, so the VM got its source by upload,
-not by clone — do not put a GitHub token on it.
+`colab sessions` → `outfall-demo` (T4, 2026-11-10). It holds Ollama 0.40.16 with
+`qwen3.5:0.8b`, `:2b` and `:4b`, a llama.cpp `b11724` CUDA tree under
+`/content/outfall-worker`, and cloudflared. The gateway reaches it through a
+cloudflared quick tunnel; the tunnel's Host header must be rewritten to
+`127.0.0.1:11434` (`--http-host-header`) or Ollama answers 403. The repo is
+**private**, so the VM got its source by upload, not by clone — do not put a
+GitHub token on it.
 
-Its cache predates the CUDA fix, so the first `outfall init` there will see the CUDA
-build, find no device, refuse the cached tree, and fetch the build plus the
-companion once (~730 MB). That is the repair path working; after it, the `dev` line
-must show the T4. `colab stop -s outfall-measure` when done; it is free-tier, so
-nothing is burning, but an idle GPU session is still an idle GPU session.
+The demo runbook, the measured numbers, and the 0.8B/2B/4B brief comparison are in
+[`DEMO-2026-11-10.md`](DEMO-2026-11-10.md). `colab stop -s outfall-demo` when done;
+it is free-tier, so nothing is burning, but an idle GPU session is still an idle GPU
+session.
 
 ## Decisions already made, so they are not reopened by accident
 

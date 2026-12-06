@@ -63,6 +63,15 @@ class AnthropicProvider(IRemoteProvider):
         }
         if system_msgs:
             body["system"] = "\n".join(m.get("content", "") for m in system_msgs)
+        for key, value in (
+            ("top_p", opts.top_p),
+            ("top_k", opts.top_k),
+            ("stop_sequences", opts.stop),
+        ):
+            if value is not None:
+                body[key] = value
+        # Anthropic has no seed field; leaving it out is honest rather than
+        # sending a key the provider would ignore.
 
         content: list[str] = []
         tokens_in = 0

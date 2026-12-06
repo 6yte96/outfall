@@ -19,8 +19,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from outfall.core.router import ChatMessagesOptions, TargetHint
+from outfall.providers.model_profiles import profile_for
 
-from .anthropic import handle_anthropic_messages
+from .anthropic import (
+    ANTHROPIC_NOOP,
+    ANTHROPIC_SUPPORTED,
+    handle_anthropic_count_tokens,
+    handle_anthropic_messages,
+)
 from .api import (
     handle_api_audit,
     handle_api_config,
@@ -28,13 +34,17 @@ from .api import (
     handle_api_crossings,
     handle_api_decisions,
     handle_api_events,
+    handle_api_model_profiles,
     handle_api_status,
+    handle_api_usage,
+    handle_api_usage_reset,
     handle_dashboard,
     handle_dashboard_asset,
     sanitized_config,
 )
 from .openai import (
     IGNORED_FIELD_NOTES,
+    NOOP_PARAMS,
     SUPPORTED_PARAMS,
     handle_openai_chat,
 )
@@ -42,8 +52,10 @@ from .providers_api import (
     handle_providers_get,
     handle_providers_key,
     handle_providers_key_delete,
+    handle_providers_models,
     handle_providers_test,
 )
+from .responses import RESPONSES_NOOP, RESPONSES_SUPPORTED, handle_responses
 from .runners_api import (
     handle_api_setup,
     handle_codespace_down,
@@ -184,6 +196,14 @@ class LlmGateway:
         if configured not in _WILDCARD_HOSTS:
             self._allowed_hosts.add(configured)
         for name in (socket.gethostname(), socket.getfqdn()):
+            name = _host_only(name)
+            if name:
+                self._allowed_hosts.add(name)
+        # A reverse proxy or tunnel fronts the gateway under a public name, and
+        # the browser sends that name in both Host and Origin. The operator
+        # names it explicitly here; nothing is wildcarded, so DNS rebinding
+        # still has no host it can use unless it is one of these names.
+        for name in os.environ.get("OUTFALL_ALLOWED_HOSTS", "").replace(";", ",").split(","):
             name = _host_only(name)
             if name:
                 self._allowed_hosts.add(name)
@@ -404,17 +424,63 @@ class LlmGateway:
                     "supports": sorted(SUPPORTED_PARAMS),
                     "rejects_unknown_params": True,
                     "unsupported": dict(sorted(IGNORED_FIELD_NOTES.items())),
+                    "accepted_noop": dict(sorted(NOOP_PARAMS.items())),
                 },
                 "tools": {
                     "supported": True,
-                    "path": "/v1/chat/completions (OpenAI protocol; /v1/messages rejects tools)",
+                    "path": "/v1/chat/completions (OpenAI tools) and /v1/messages "
+                    "(Anthropic tool_use/tool_result); both relay, neither executes",
                     "relay": "tool definitions are forwarded to the local worker and its tool calls "
                     "are relayed back verbatim; the router executes nothing",
                     "route": "tool turns always run locally. The harness conversation is the "
                     "private task, so there is no worker-authored handover to send; an explicit "
                     "remote target on a tool turn is rejected with 400",
-                    "history": "assistant.tool_calls and role 'tool' messages are preserved "
-                    "unchanged for the local worker",
+                    "history": "assistant.tool_calls / assistant tool_use and role 'tool' / "
+                    "tool_result messages are preserved and paired for the local worker",
+                    "system_prompt": "the harness's system/developer prompt is kept as a bounded "
+                    "caller-context excerpt, while Outfall's worker prompt supplies identity. "
+                    "The worker also gets a deterministic current-state block: goal, current "
+                    "request, tool progress, last result and working directory when stated",
+                    "context": "large tool results are head/tailed and old turns are dropped in "
+                    "call/result groups to fit local.nCtx; schemas are compacted and, only if "
+                    "still too large, narrowed by a stable relevance score. Counts ride in "
+                    "`outfall.context`; the live request is never truncated — it is a 400 if it "
+                    "alone does not fit",
+                    "choice": "tool_choice auto/none/required/named is passed to the worker "
+                    "and reflected in its state; the completion host enforces required/named "
+                    "with its grammar. parallel_tool_calls:false caps a completion-host turn "
+                    "at one call and directs a chat-shaped host to one",
+                },
+                "responses": {
+                    "path": "/v1/responses",
+                    "streaming": True,
+                    "supports": sorted(RESPONSES_SUPPORTED),
+                    "rejects_unknown_params": True,
+                    "accepted_noop": dict(sorted(RESPONSES_NOOP.items())),
+                    "tools": "function tools are relayed; OpenAI-hosted tools (web search, "
+                    "file search, code interpreter, computer use, hosted MCP) cannot be "
+                    "executed by this router and are reported in outfall.ignoredTools + "
+                    "x-outfall-ignored-tools. Responses custom tools (Codex apply_patch) are "
+                    "exposed to the worker as a one-string function and returned as "
+                    "custom_tool_call items",
+                    "state": "stateless: store is always false; previous_response_id is "
+                    "accepted but ignored, so send the full input on every turn",
+                },
+                "anthropic_messages": {
+                    "path": "/v1/messages",
+                    "streaming": True,
+                    "supports": sorted(ANTHROPIC_SUPPORTED),
+                    "rejects_unknown_params": True,
+                    "accepted_noop": dict(sorted(ANTHROPIC_NOOP.items())),
+                    "tools": "Anthropic tools / tool_use / tool_result are converted to the "
+                    "internal relay shape; worker calls return as tool_use content blocks "
+                    "(streamed as input_json_delta) and the harness executes them",
+                    "stop_sequences": "applied to local worker generation; never forwarded on "
+                    "a delegated prose turn, where the outbound payload is the worker-authored "
+                    "brief. Tool turns are local, so they always apply",
+                    "count_tokens": "/v1/messages/count_tokens returns the router's advisory "
+                    "~4-chars-per-token estimate; it makes no model call and is not the hard "
+                    "context check",
                 },
                 "handover": {
                     "policy": "the local worker holds the task and authors the only content "
@@ -438,13 +504,23 @@ class LlmGateway:
                     "stream_options": {
                         "include_usage": "always honoured; usage rides the final chunk"
                     },
+                    "stop": "applied to local worker generation. It is not forwarded on a "
+                    "delegated prose turn: a caller's stop text is not part of the "
+                    "worker-authored brief and must not cross the privacy boundary unrecorded. "
+                    "Tool turns are local, so their stop sequences always apply",
+                    "seed": "forwarded where the wire supports it; determinism is the "
+                    "runtime's, not a router guarantee",
+                    "response_format": '{"type":"text"} is accepted as a no-op; '
+                    '{"type":"json_object"} and json_schema are refused because the worker '
+                    "does not guarantee structured output",
                 },
                 "models": {
                     "router": "worker-first: the local worker answers what it can, "
                     "escalates the rest through the privacy gate. In an agentic turn "
                     "(tools present) the turn runs locally: the harness conversation is "
                     "the private task, so there is no worker-authored handover to send",
-                    "local": "force the local worker; no delegation",
+                    "local": "force the local worker only; never delegates, even when a "
+                    "tool turn is stuck (it gets a nudge, not a hidden plan)",
                     "provider/model": "force one remote provider for a prose turn, still "
                     "privacy-gated; a remote target on a tools turn is rejected with 400",
                 },
@@ -461,6 +537,12 @@ class LlmGateway:
         async def models(request: Request) -> Any:
             anthropic_style = "x-api-key" in request.headers
             entries = self.model_catalog()
+
+            def profile_fields(entry: dict) -> dict:
+                if "strengths" not in entry:
+                    return {}
+                return {"strengths": entry["strengths"], "weaknesses": entry["weaknesses"]}
+
             if anthropic_style:
                 return {
                     "data": [
@@ -469,13 +551,23 @@ class LlmGateway:
                             "id": e["id"],
                             "display_name": f"{e['provider']} / {e['id']}",
                             "created_at": "2024-01-01T00:00:00.000Z",
+                            **profile_fields(e),
                         }
                         for e in entries
                     ]
                 }
             return {
                 "object": "list",
-                "data": [{"id": e["id"], "object": "model", "created": 0, "owned_by": e["provider"]} for e in entries],
+                "data": [
+                    {
+                        "id": e["id"],
+                        "object": "model",
+                        "created": 0,
+                        "owned_by": e["provider"],
+                        **profile_fields(e),
+                    }
+                    for e in entries
+                ],
             }
 
         @app.get("/dashboard")
@@ -488,7 +580,7 @@ class LlmGateway:
 
         @app.get("/api/status")
         async def api_status(request: Request) -> Any:
-            return handle_api_status(self)
+            return await handle_api_status(self)
 
         @app.get("/api/runners")
         async def api_runners(request: Request) -> Any:
@@ -594,6 +686,10 @@ class LlmGateway:
         async def api_providers_key_delete(request: Request) -> Any:
             return await handle_providers_key_delete(self, request)
 
+        @app.post("/api/providers/models")
+        async def api_providers_models(request: Request) -> Any:
+            return await handle_providers_models(self, request)
+
         @app.post("/api/providers/test")
         async def api_providers_test(request: Request) -> Any:
             return await handle_providers_test(self, request)
@@ -632,6 +728,18 @@ class LlmGateway:
         async def api_audit(request: Request) -> Any:
             return await handle_api_audit(self, request)
 
+        @app.get("/api/usage")
+        async def api_usage(request: Request) -> Any:
+            return handle_api_usage(self, request)
+
+        @app.get("/api/model-profiles")
+        async def api_model_profiles() -> Any:
+            return handle_api_model_profiles(self)
+
+        @app.post("/api/usage/reset")
+        async def api_usage_reset(request: Request) -> Any:
+            return await handle_api_usage_reset(self, request)
+
         @app.get("/api/connect")
         async def api_connect() -> Any:
             return handle_api_connect(self)
@@ -652,9 +760,17 @@ class LlmGateway:
         async def openai_chat(request: Request) -> Any:
             return await handle_openai_chat(self, request)
 
+        @app.post("/v1/responses")
+        async def openai_responses(request: Request) -> Any:
+            return await handle_responses(self, request)
+
         @app.post("/v1/messages")
         async def anthropic_messages(request: Request) -> Any:
             return await handle_anthropic_messages(self, request)
+
+        @app.post("/v1/messages/count_tokens")
+        async def anthropic_count_tokens(request: Request) -> Any:
+            return await handle_anthropic_count_tokens(self, request)
 
         @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
         async def not_found(request: Request) -> Any:
@@ -672,18 +788,28 @@ class LlmGateway:
         target: TargetHint,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        top_p: float | None = None,
+        top_k: int | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
         on_token: Callable[[str], None] | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any = None,
+        parallel_tool_calls: bool | None = None,
         private: bool = False,
     ) -> ChatMessagesOptions:
         return ChatMessagesOptions(
             target=target,
             temperature=temperature,
             max_tokens=max_tokens,
+            top_p=top_p,
+            top_k=top_k,
+            stop=stop,
+            seed=seed,
             on_token=on_token,
             tools=tools,
             tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
             private=private,
         )
 
@@ -734,6 +860,11 @@ class LlmGateway:
                 out.append({"id": mdl, "provider": p.name, "local": False})
             if p.default_model and p.default_model not in p.models:
                 out.append({"id": p.default_model, "provider": p.name, "local": False})
+        for entry in out:
+            profile = profile_for(str(entry["id"]))
+            if profile is not None:
+                entry["strengths"] = list(profile.strengths)
+                entry["weaknesses"] = list(profile.weaknesses)
         return out
 
     async def start(self) -> int:

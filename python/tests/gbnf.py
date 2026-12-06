@@ -13,7 +13,7 @@ makes the two agree *by test* rather than by inspection.
 
 It is not a llama.cpp implementation and does not try to be. The remaining risk
 is that llama.cpp's GBNF differs from this reading somewhere, which only a run
-on real hardware can settle; `docs/ROADMAP.md` §2 says so rather than implying
+on real hardware can settle; `docs/history/ROADMAP.md` §2 says so rather than implying
 the grammar is proven end to end.
 
 `_ends` returns the *set* of positions a rule can reach rather than the first

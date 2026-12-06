@@ -403,7 +403,7 @@ def run_completions(
             if not ok:
                 raise SystemExit(
                     "refusing to run the constrained arm against a host that does not apply "
-                    "the grammar — fix the host or drop --grammar (docs/ROADMAP.md \u00a72)"
+                    "the grammar — fix the host or drop --grammar (docs/history/ROADMAP.md \u00a72)"
                 )
         for row in rows:
             body = {
@@ -415,7 +415,7 @@ def run_completions(
                 "cache_prompt": True,
             }
             # The release bar is measured on both arms. The grammar makes a
-            # malformed call unsamplable (docs/ROADMAP.md §2), so the
+            # malformed call unsamplable (docs/history/ROADMAP.md §2), so the
             # comparison answers how much of the gap was shape and how much is
             # the model not knowing which tool to pick — which is what decides
             # how much the fine-tune still has to do.

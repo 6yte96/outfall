@@ -2,7 +2,7 @@
 
 **2026-10-22.** This page is the plan: the two decisions that constrain everything
 below, the phases in order, and what each phase is allowed to assume. It is forward
-looking. [`STATUS.md`](STATUS.md) is the present state and wins on any question of
+looking. [`STATUS.md`](../STATUS.md) is the present state and wins on any question of
 what works *today*; [`HANDOFF.md`](HANDOFF.md) is the history and wins on why a past
 decision was made.
 
@@ -16,7 +16,7 @@ decision was made.
 provider is removed from the product.
 
 The reason is not performance, it is control. The worker's job is to make the right
-move around tools, and [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 measured that any
+move around tools, and [`WORKER-CONTRACT.md`](../WORKER-CONTRACT.md) §3 measured that any
 host which templates destroys that turn: Ollama `/api/chat` and llama.cpp
 `/v1/chat/completions` both wrap the tools block in OpenAI's
 `{"type":"function","function":{…}}` shape, the model mimics the wrapper back as prose,
@@ -276,7 +276,7 @@ followed by a fabricated result, cannot name a tool nobody offered, and cannot
 invent an argument key. Prose stays reachable, so whether to call at all is
 still the model's decision — a grammar that forced a call would buy
 `six_tool_call%` by destroying the other rates, which the bar below exists to
-prevent. [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 has the table and the two
+prevent. [`WORKER-CONTRACT.md`](../WORKER-CONTRACT.md) §3 has the table and the two
 stated costs.
 
 **One correction worth recording.** The first version of this grammar required
@@ -296,7 +296,7 @@ The grammar is checked against `parse_worker_reply` by a small GBNF recognizer
 unreachable. **llama.cpp is not in the suite**, so nothing here shows that
 llama.cpp reads the grammar the same way that recognizer does. Until a run on
 real hardware, the grammar is a mechanism with an argument behind it, not a
-measured improvement, and the number in [`STATUS.md`](STATUS.md) §3 is still
+measured improvement, and the number in [`STATUS.md`](../STATUS.md) §3 is still
 37.5.
 
 ### The run that settles it
@@ -319,8 +319,8 @@ an arm that constrained nothing reads exactly like a successful one.
 
 Whatever gap remains is its real job: the right tool, the right arguments, and
 the identity and privacy kinds. The dataset, trainer, export and hermetic Kaggle
-kernel already exist ([`STATUS.md`](STATUS.md) §4), and
-[`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md) is the rule set they have to satisfy
+kernel already exist ([`STATUS.md`](../STATUS.md) §4), and
+[`FINE-TUNE-RULES.md`](../FINE-TUNE-RULES.md) is the rule set they have to satisfy
 — including **R4**, which says to re-measure the two arms before adding rows,
 because the grammar may have taken over what some of them were teaching.
 
@@ -335,7 +335,7 @@ calls with prose.
 ## Phase 3 — One-command ship 🔶
 
 **In progress.** The wheel is shippable; the channels are not all open.
-[`packaging/README.md`](../packaging/README.md) is the per-channel state.
+[`packaging/README.md`](../../packaging/README.md) is the per-channel state.
 
 ### Done
 
@@ -363,7 +363,7 @@ calls with prose.
   packaged `site/` first and the override only if that was missing — and on an
   install the packaged directory always exists. An override that fires only when
   the thing it overrides is absent is not an override, and both `AGENTS.md` and
-  [`MODEL-RUNNERS.md`](MODEL-RUNNERS.md) documented it as working.
+  [`MODEL-RUNNERS.md`](../MODEL-RUNNERS.md) documented it as working.
 
 ### Next
 

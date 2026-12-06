@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   outfall-train:
     # Use the same devcontainer image as the repo's .devcontainer.json

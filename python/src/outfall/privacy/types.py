@@ -16,7 +16,7 @@ Severity = Literal["critical", "high", "low"]
 #
 # "rewritten" is retained only so historical audit logs still parse. It is no
 # longer produced: redaction is deterministic and a model in the gate was the
-# wrong design — see docs/HANDOFF.md §7b.
+# wrong design — see docs/history/HANDOFF.md §7b.
 SanitizeOutcome = Literal["pass", "generalised", "redacted", "blocked", "rewritten"]
 
 

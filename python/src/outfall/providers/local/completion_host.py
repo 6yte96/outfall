@@ -15,11 +15,12 @@ templating are `local.provider: "openai"`.
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 from outfall.contracts.tool_grammar import tool_call_grammar
+from outfall.contracts.tool_surface import forced_tool_name, tools_for_choice
 from outfall.contracts.worker_protocol import (
     history_tool_names,
     parse_worker_reply,
@@ -40,6 +41,9 @@ WRITE_TIMEOUT_SEC = 60.0
 class CompletionHostProvider(ILocalProvider):
     type = "completions"
 
+    #: How long a probe result is trusted; `/api/status` polls every 10 s.
+    PROBE_TTL_SEC = 10.0
+
     def __init__(
         self,
         base_url: str,
@@ -50,7 +54,7 @@ class CompletionHostProvider(ILocalProvider):
     ) -> None:
         self.model_id = model_id
         #: Send a GBNF grammar with a tools turn, so a malformed call cannot be
-        #: sampled at all (docs/ROADMAP.md §2). Off is the baseline arm: the
+        #: sampled at all (docs/history/ROADMAP.md §2). Off is the baseline arm: the
         #: release bar is measured both ways, and a host that rejects an unknown
         #: `grammar` field needs a way out that is not a code change.
         self.grammar = grammar
@@ -74,6 +78,26 @@ class CompletionHostProvider(ILocalProvider):
         self._total_tokens = 0
         self._total_latency_ms = 0
         self._calls = 0
+        self._probe_at = 0.0
+        self._probe_error: str | None = None
+
+    async def probe(self) -> None:
+        """Confirm the host still answers; `stats()` reports what it found.
+
+        A server behind a tunnel that died is not "ready", however it was
+        launched. `GET /models` is served by llama.cpp and every
+        OpenAI-compatible host, so this is the cheapest real check.
+        """
+        now = time.monotonic()
+        if now - self._probe_at < self.PROBE_TTL_SEC:
+            return
+        self._probe_at = now
+        try:
+            res = await self._client.get("/models", timeout=3.0)
+            res.raise_for_status()
+            self._probe_error = None
+        except Exception as err:  # noqa: BLE001 - any failure is "unreachable"
+            self._probe_error = str(err) or type(err).__name__
 
     async def load(self, model_path: str, options: LoadOptions | None = None) -> None:
         if model_path:
@@ -93,21 +117,43 @@ class CompletionHostProvider(ILocalProvider):
     ) -> GenerateResult:
         opts = options or GenerateOptions()
         start = time.perf_counter()
-        prompt = render_worker_prompt(messages, opts.tools)
+        # The surface the turn actually offers. `tool_choice: "none"` removes
+        # it, a named tool narrows it, and the compact form keeps a small
+        # worker's context for the conversation instead of the schemas.
+        tools = tools_for_choice(opts.tools, opts.tool_choice) or None
+        prompt = render_worker_prompt(messages, tools)
         body: dict[str, Any] = {
             "model": self.model_id,
             "prompt": prompt,
             "max_tokens": opts.max_tokens or DEFAULT_MAX_TOKENS,
             "temperature": opts.temperature if opts.temperature is not None else 0.1,
-            "stop": STOP_SEQUENCES,
+            # The protocol terminator is never optional; the caller's stops ride
+            # alongside it rather than replacing it.
+            "stop": [*STOP_SEQUENCES, *(opts.stop or [])],
             "cache_prompt": True,
         }
+        if opts.top_p is not None:
+            body["top_p"] = opts.top_p
+        if opts.top_k is not None:
+            body["top_k"] = opts.top_k
+        if opts.seed is not None:
+            body["seed"] = opts.seed
         # llama.cpp constrains sampling to this grammar, which makes the
         # measured shape failures unsamplable rather than merely rejected
         # afterwards: a call cannot carry a fabricated result, name a tool
         # nobody offered, or invent an argument key. Prose stays reachable, so
-        # whether to call at all remains the model's decision.
-        grammar = tool_call_grammar(opts.tools) if self.grammar else None
+        # whether to call at all remains the model's decision — unless the
+        # caller used `tool_choice: "required"`, which is their decision, not
+        # the router's.
+        grammar = (
+            tool_call_grammar(
+                tools,
+                require_call=bool(opts.tool_choice == "required" or forced_tool_name(opts.tool_choice)),
+                max_calls=1 if opts.parallel_tool_calls is False else None,
+            )
+            if self.grammar
+            else None
+        )
         if grammar is not None:
             body["grammar"] = grammar
         # A call is the *whole* reply, so a streamed prefix could be call text:
@@ -119,7 +165,7 @@ class CompletionHostProvider(ILocalProvider):
         else:
             text, tokens_in, tokens_out, finish = await self._once(body)
 
-        reply = parse_worker_reply(text, opts.tools, extra_names=history_tool_names(messages))
+        reply = parse_worker_reply(text, tools, extra_names=history_tool_names(messages))
         latency_ms = _elapsed(start)
         self._calls += 1
         self._total_tokens += tokens_out
@@ -177,12 +223,20 @@ class CompletionHostProvider(ILocalProvider):
         return "".join(chunks), tokens_in, tokens_out, finish
 
     def stats(self) -> ModelStats:
+        status: Literal["ready", "loading", "error"]
+        if self._probe_error is not None:
+            status = "error"
+        elif self._loaded:
+            status = "ready"
+        else:
+            status = "loading"
         return ModelStats(
             model_id=self.model_id,
-            status="ready" if self._loaded else "loading",
+            status=status,
             context_max=self._n_ctx,
             total_tokens_generated=self._total_tokens,
             avg_latency_ms=self._total_latency_ms // self._calls if self._calls else 0,
+            error=self._probe_error,
         )
 
 

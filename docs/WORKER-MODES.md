@@ -80,7 +80,7 @@ directory and audit schema. 19 tests in `tests/ask_test.py`.
 ### Known limitation
 
 The worker **no longer emits `ASK` automatically.** Automatic asking needed the
-hand-rolled tool loop that was deliberately deleted (§7b of `HANDOFF.md`), so today
+hand-rolled tool loop that was deliberately deleted (§7b of `history/HANDOFF.md`), so today
 Mode 1 is reachable only when the user asks for it: `?ask …` on the CLI, or
 `target: {mode: "ask"}` from a harness.
 
@@ -163,7 +163,7 @@ Better hardware buys a better brief, not a safer one.
 | Light fine-tune of the worker | both | spec + dataset + Kaggle runs; **no scored adapter yet** |
 
 M12 (agent-to-agent layer, typed message bus, MCP) is where the subagent work
-lands. See `docs/PYTHON-MIGRATION.md`.
+lands. See `docs/history/PYTHON-MIGRATION.md`.
 
 ---
 
@@ -253,7 +253,7 @@ and answers about a document it never saw.
 
 The plan of record was to reinforce the prompt, which is why this stayed open for
 months: a prompt change needs validating against a real model on *meaning*, not
-shape (`HANDOFF.md` §7b — a single-token edit once made a model emit `NO` as every
+shape (`history/HANDOFF.md` §7b — a single-token edit once made a model emit `NO` as every
 answer), and that needs a GPU.
 
 **`core/brief.py` closes it the way the privacy gate closed its own version of this
@@ -279,7 +279,8 @@ and a nudge telling it to would be asking for something the protocol discards:
 
 The brief stays first and stays the request, and only the material it pointed at
 travels with it — the caller's other turns and the harness's system prompt still do
-not. That is the line between repairing a brief and reverting to forwarding the
+not (a relay turn replaces that prompt with the worker's own; it never forwards
+it). That is the line between repairing a brief and reverting to forwarding the
 conversation, which is the bug this whole section is about. The gate runs over the
 result either way, so an attached document is redacted exactly like an authored
 brief (`tests/brief_test.py::test_the_gate_runs_over_attached_material`).
@@ -378,13 +379,18 @@ Harness, or anything else that speaks OpenAI) is a third party with its own
 claim, and the two have to be stated together or the picture is wrong.
 
 **In an agentic turn the router is not the agent.** The harness owns the loop,
-the session, the system prompt and the tool execution. A request that carries
-`tools` — or tool history — is relayed: the harness's messages go to the local
-worker as written, the definitions go verbatim, and `tool_calls` come back
-verbatim with `finish_reason: "tool_calls"`. Nothing is executed server-side, and
-no worker prompt is injected, because the harness's prompt is the one the model
-is following. `test_tool_lines_in_worker_text_are_inert` still holds: model text
-is inert here, always.
+the session and the tool execution. A request that carries `tools` — or tool
+history — is relayed: the tool definitions go to the local worker compacted for
+its window, `tool` / `assistant.tool_calls` (or Anthropic `tool_use` /
+`tool_result`) history is preserved, and `tool_calls` come back with
+`finish_reason: "tool_calls"`. Nothing is executed server-side. The harness's
+**system prompt is kept as a bounded caller-context excerpt** inside Outfall's
+worker prompt: the worker is Outfall's own model and keeps that identity instead
+of adopting whichever harness happens to be driving it, but it still sees the
+project's rules. `core/context_pack.py` adds a deterministic current-state block
+(goal, live request, progress, last result, working directory) and compacts old
+turns and large results before refusing a turn. `test_tool_lines_in_worker_text_are_inert`
+still holds: model text is inert here, always.
 
 **Tool turns are local-only.** There is no worker-authored handover in an
 agentic turn — the conversation is the harness's, and sending it would be the
@@ -397,7 +403,8 @@ byte-for-byte.
 
 The worker's authorship matters on the Mode 2 `DELEGATE` path, where the worker
 writes what leaves. One rule: if the worker did not author a thin handover,
-nothing crosses.
+nothing crosses. A stuck worker on a tool turn may author exactly that — a
+one-line brief that borrows a plan — and `model: "local"` turns even that off.
 
 **What this changes for the worker's job.** With a harness in front, an agentic
 turn asks the worker to *act*: pick a tool, emit a call, read the result. That is

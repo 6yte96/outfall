@@ -45,7 +45,7 @@ print(plan.describe())
 if plan.device == "cpu" and plan.params_b >= 1.5:
     raise SystemExit(
         f"{plan.params_b:.1f}B on CPU: this kernel needs a GPU, and this account has "
-        "none (see docs/HANDOFF.md §7k). A small base trains on CPU legitimately."
+        "none (see docs/history/HANDOFF.md §7k). A small base trains on CPU legitimately."
     )
 
 # The mount is not somewhere to execute from, and its permissions are not the

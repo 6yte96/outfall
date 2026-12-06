@@ -1,7 +1,7 @@
 """Acquiring `llama-server` — the price of one runner, paid deliberately.
 
 One runner means outfall owns the binary matrix: OS × architecture ×
-accelerator × SIMD level (docs/ROADMAP.md §1). This module is that ownership,
+accelerator × SIMD level (docs/history/ROADMAP.md §1). This module is that ownership,
 and it is deliberately split from `llamacpp.py`, which *runs* a server it was
 handed. Here we decide which build this machine can run, get it, and prove it
 executes before anything depends on it.
@@ -38,7 +38,7 @@ what devices it sees (`--list-devices`) before it is adopted, and a build chosen
 for an accelerator that exposes none is refused. The CUDA runtime is published
 separately as `cudart-llama-…`; when a CUDA build cannot see its device the
 companion is fetched and unpacked beside it, then the question is asked again
-(docs/ROADMAP.md §1, R23 — ask the runtime what it did).
+(docs/history/ROADMAP.md §1, R23 — ask the runtime what it did).
 """
 
 from __future__ import annotations

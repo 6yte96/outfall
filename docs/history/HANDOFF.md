@@ -1,14 +1,14 @@
 # Development Handoff — outfall
 
 History through **2026-10-29**, written for an agent (or human) picking this up cold.
-**For the current state read [`STATUS.md`](STATUS.md) first**; this document is the
+**For the current state read [`STATUS.md`](../STATUS.md) first**; this document is the
 build log underneath it — what was tried, what failed, and why each decision was made.
 `AGENTS.md` is the module map.
 
 Everything below was verified by running it. Commands and outputs are real.
 
 > The **TL;DR below is the 2026-10-20 snapshot** (521 tests, 68 source files). It is
-> kept as history; current numbers are in [`STATUS.md`](STATUS.md). §7o is the
+> kept as history; current numbers are in [`STATUS.md`](../STATUS.md). §7o is the
 > 2026-10-28 permission-boundary work and its real runs.
 
 > **The product picture is `docs/WORKER-MODES.md`** — the two modes, the invariant
@@ -736,7 +736,7 @@ the one move the harness needs.
 
 > **The rules from everything this section learned** — every trap, its verbatim symptom,
 > what it cost, and the probe or helper that now guards it — are in
-> [`FAILURES.md`](FAILURES.md). This section is the narrative; that file is what to read
+> [`FAILURES.md`](../FAILURES.md). This section is the narrative; that file is what to read
 > before changing the path.
 
 **What the dataset carries now.** `tool_seeds.py` holds the four moves a worker
@@ -1239,7 +1239,9 @@ That reorders the whole repair:
 The brief stays first and stays the request; only the material it pointed at travels
 with it. The caller's other turns and the harness's system prompt still do not, which
 is the line between repairing a brief and reverting to forwarding the conversation —
-the bug §5 exists to document. The gate runs over the result either way.
+the bug §5 exists to document. (A relay turn is separate: it sends the worker prompt
+in place of the harness's system prompt, exactly as the worker host requires.) The
+gate runs over the result either way.
 
 **One trap worth recording.** A corrective turn is appended as a `user` message,
 because that is where the worker decides. `brief_nudge()` is several hundred
@@ -1252,7 +1254,7 @@ is still long enough for the test to mean something.
 
 **Verified.** 46 tests in `tests/brief_test.py`; the six router-level ones were
 re-run against the pre-repair behaviour and all six fail. `R34` in
-[`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md) makes the same check a build-time gate on
+[`FINE-TUNE-RULES.md`](../FINE-TUNE-RULES.md) makes the same check a build-time gate on
 the dataset — a label that needs the repair would train the worker to rely on it —
 and all 20 existing seed briefs already pass it.
 
@@ -1355,7 +1357,7 @@ binds, answers, and generates. It passes `classify_smoke` (the binary runs) and
 
 That is the lesson worth more than the fix: **our gate proves liveness, not
 capability.** The same shape as the silently-ignored Kaggle GPU flag in
-[`FAILURES.md`](FAILURES.md) — a flag accepted, ignored, and reported as success.
+[`FAILURES.md`](../FAILURES.md) — a flag accepted, ignored, and reported as success.
 `--list-devices` answers the real question, and the fix is both halves: fetch the
 cudart companion on the CUDA path, and require the device the chosen asset
 implies before adopting the binary (**R23**).

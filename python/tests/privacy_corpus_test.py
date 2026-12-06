@@ -80,6 +80,42 @@ SENSITIVE: tuple[Labelled, ...] = (
         "ghp_ABCDEFGHIJKLMNOPQRSTUVWX0123456789abcd",
         ("AKIAIOSFODNN7EXAMPLE", "ghp_ABCDEFGHIJKLMNOPQRSTUVWX0123456789abcd"),
     ),
+    # Provider families the generic `sk-` rule never matched. Each was verified
+    # to cross verbatim; they are here so a pattern edit that loses one fails.
+    Labelled(
+        "stripe says sk_live_51H8xQ2eZvKYlo2C9mNqR7tLp0aB3cD4eF5gH6iJ7 is revoked",
+        ("sk_live_51H8xQ2eZvKYlo2C9mNqR7tLp0aB3cD4eF5gH6iJ7",),
+    ),
+    Labelled(
+        "post it with xoxb-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrSt",
+        ("xoxb-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrSt",),
+    ),
+    Labelled(
+        "the map key is AIzaA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r",
+        ("AIzaA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r",),
+    ),
+    Labelled(
+        "download with hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        ("hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",),
+    ),
+    Labelled(
+        "publish with npm_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        ("npm_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",),
+    ),
+    # The env-var shape, which the old leading `\b` could not match after `_`.
+    Labelled(
+        "compose sets DB_PASSWORD=hunter2 for the service",
+        ("hunter2",),
+    ),
+    # Roots and suffixes outside the first list.
+    Labelled(
+        "the config lives at /app/service/config.yml",
+        ("/app/service/config.yml",),
+    ),
+    Labelled(
+        "deploy to acme.internal.xyz tonight",
+        ("acme.internal.xyz",),
+    ),
 )
 
 # Ordinary prose the gate must leave byte-for-byte alone. Every sentence here
@@ -103,6 +139,18 @@ ORDINARY: tuple[str, ...] = (
     "Compare Redis and Postgres.",
     "The function is pure and has no I/O.",
     "An after-the-fact review found the bug.",
+    # Near-misses for the commit-ish rule: a word spelled only in [a-f] and
+    # plain numbers used to be rewritten as [commit], corrupting the task.
+    "The wall was defaced over the weekend.",
+    "We now have 1234567 active users.",
+    "Release 20241029 shipped on Friday.",
+    # Near-misses for the provider-key and env-var rules: a package name, a
+    # short `hf_`/`npm_` identifier and a word that merely starts like a token.
+    "Use hf_transfer for faster downloads.",
+    "The npm registry was slow this morning.",
+    "Call xoxo and hang up.",
+    "Store the secret in a manager, not the repo.",
+    "Set the timeout to 30 seconds.",
 )
 
 

@@ -45,14 +45,27 @@ DEFAULT_GATEWAY_URL = "http://127.0.0.1:8787"
 #: rather than letting the runtime truncate the prompt.
 PI_CONTEXT_HEADROOM = 8192
 
-#: pi reads these compat switches per provider. Each one is a field the router
-#: refuses, so the block turns it off at the source instead of letting pi learn
-#: the 400 one field at a time.
+#: pi's *own* prompt is part of the same budget: a coding session includes the
+#: project's AGENTS.md/CLAUDE.md, the tool schemas and the model documentation.
+#: That prompt can be larger than the worker's whole window, and Outfall drops
+#: the harness system prompt before the worker sees it — so a 12K window can
+#: still clamp `max_tokens` to 1 even though the worker prompt is a few hundred
+#: tokens. The window is only pi's budgeting hint; keep it large enough that the
+#: project prompt cannot eat the answer. The router remains the real ceiling.
+PI_MIN_WINDOW = 32768
+
+#: pi reads these compat switches per provider.
+#:
+#: `developer` is now mapped to `system` and kept as bounded caller context, and
+#: `stream_options.include_usage` is honoured — so those two stay on. The rest
+#: would be a 400: `store: true` is refused (only false is accepted),
+#: `reasoning_effort` is not honoured, and pi's `max_tokens` field is the
+#: supported spelling.
 PI_COMPAT: dict[str, Any] = {
     "supportsStore": False,
-    "supportsDeveloperRole": False,
+    "supportsDeveloperRole": True,
     "supportsReasoningEffort": False,
-    "supportsUsageInStreaming": False,
+    "supportsUsageInStreaming": True,
     "maxTokensField": "max_tokens",
     "supportsFinishReason": True,
 }
@@ -68,8 +81,10 @@ other provider in the file. Options:
   --api-key-env VAR    Store "$VAR" instead, so the key stays in the environment
   --model ID           Model id to expose (repeatable; default: router)
   --context N          Worker context window (default: local.nCtx). pi is told
-                       N + 8192, because pi reserves 4096 for safety and then
-                       clamps the output request to what it thinks is left.
+                       max(N + 8192, 32768): it reserves 4096 for safety and
+                       clamps the output to what it thinks is left, and its own
+                       project prompt must not eat the answer.
+  --pi-window N        Override the context window advertised to pi.
   --max-tokens N       Output cap pi should ask for
                        (default: min(4096, max(1024, nCtx)))
   --pi-config PATH     models.json path (default $PI_CODING_AGENT_DIR/models.json)
@@ -103,6 +118,11 @@ def normalise_base_url(url: str) -> str:
     return base
 
 
+def pi_window_for(context_window: int) -> int:
+    """The context window advertised to pi for a worker of this size."""
+    return max(context_window + PI_CONTEXT_HEADROOM, PI_MIN_WINDOW)
+
+
 def provider_block(
     *,
     base_url: str,
@@ -111,6 +131,7 @@ def provider_block(
     models: Sequence[str] = ("router",),
     context_window: int,
     max_tokens: int,
+    pi_window: int | None = None,
 ) -> dict[str, Any]:
     """The provider entry pi needs to reach the router."""
     if not api_key and not api_key_env:
@@ -135,7 +156,7 @@ def provider_block(
                 "name": labels.get(model, f"Outfall {model}"),
                 "reasoning": False,
                 "input": ["text"],
-                "contextWindow": context_window + PI_CONTEXT_HEADROOM,
+                "contextWindow": pi_window if pi_window is not None else pi_window_for(context_window),
                 "maxTokens": max_tokens,
                 # The router's cost is the worker's (local) or the provider's
                 # (reported by /api/status); pi only needs a number it can
@@ -233,6 +254,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     context: int | None = None
     max_tokens: int | None = None
     models_path: Path | None = None
+    pi_window: int | None = None
     print_only = False
     backup = True
 
@@ -273,6 +295,18 @@ async def main(args: list[str], config_path: str | None = None) -> None:
                 max_tokens = int(value)
             except ValueError:
                 _fail(f"--max-tokens must be an integer, got {value!r}")
+            i = nxt
+            continue
+        value, nxt = _option(args, i, "--pi-window")
+        if value is not None:
+            try:
+                parsed_window = int(value)
+            except ValueError:
+                _fail(f"--pi-window must be an integer, got {value!r}")
+                parsed_window = 0
+            if parsed_window <= 0:
+                _fail("--pi-window must be positive")
+            pi_window = parsed_window
             i = nxt
             continue
         value, nxt = _option(args, i, "--pi-config")
@@ -320,8 +354,10 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         models=models or ["router", "local"],
         context_window=n_ctx,
         max_tokens=max_tokens,
+        pi_window=pi_window,
     )
     document = merge_models(read_models(path), block)
+    window = pi_window if pi_window is not None else pi_window_for(n_ctx)
 
     if print_only:
         print(json.dumps(document, indent=2))
@@ -336,7 +372,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         f"base url:   {block['baseUrl']}",
         f"key:        {key_line}",
         f"models:     {', '.join(m['id'] for m in block['models'])}"
-        f" (worker ctx {n_ctx}, pi window {n_ctx + PI_CONTEXT_HEADROOM}, max out {max_tokens})",
+        f" (worker ctx {n_ctx}, pi window {window}, max out {max_tokens})",
     ]
     if backup_path is not None:
         lines.append(f"backup:     {backup_path}")

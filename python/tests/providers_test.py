@@ -57,6 +57,45 @@ def _sse(*events: str) -> str:
     return "".join(f"data: {e}\n\n" for e in events) + "data: [DONE]\n\n"
 
 
+@respx.mock
+async def test_reasoning_effort_is_opt_in() -> None:
+    """A thinking worker/provider can be told not to burn its budget on hidden
+    reasoning; nothing is sent unless configured.
+
+    Ollama maps `reasoning_effort: "none"` to `think: false`. Without it a
+    thinking model can spend the whole output budget reasoning and return empty
+    `content` while the call looks successful — a delegated task then looks
+    like "no specialist answered".
+    """
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "qwen3.5:0.8b",
+                "choices": [{"message": {"role": "assistant", "content": "391"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+            },
+        )
+    )
+    # Provider-level default, caller-level override, and the no-field default.
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k", reasoning_effort="none"))
+    try:
+        await p.call("m", [{"role": "user", "content": "hi"}])
+        assert json.loads(route.calls.last.request.content)["reasoning_effort"] == "none"
+
+        await p.call("m", [{"role": "user", "content": "hi"}], ProviderCallOptions(reasoning_effort="low"))
+        assert json.loads(route.calls.last.request.content)["reasoning_effort"] == "low"
+    finally:
+        await p.aclose()
+
+    plain = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k"))
+    try:
+        await plain.call("m", [{"role": "user", "content": "hi"}])
+        assert "reasoning_effort" not in json.loads(route.calls.last.request.content)
+    finally:
+        await plain.aclose()
+
+
 OPENAI_STREAM = _sse(
     '{"id":"1","model":"m","choices":[{"delta":{"content":"hel"}}]}',
     '{"id":"1","model":"m","choices":[{"delta":{"content":"lo"}}]}',

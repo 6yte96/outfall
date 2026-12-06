@@ -5,7 +5,7 @@
 right place for it rather than something to do while waiting for a VPS.
 
 This is **inference only** — no training. For the fine-tune, see
-[`QUICK-TRAIN.md`](QUICK-TRAIN.md) and [`FAILURES.md`](FAILURES.md): that path
+[`QUICK-TRAIN.md`](QUICK-TRAIN.md) and [`FAILURES.md`](../FAILURES.md): that path
 is established on Kaggle and should stay there.
 
 ---
@@ -160,7 +160,7 @@ unreachable.
 
 The bar is `six_tool_call%` **> 80** with `tool_result%`, `no_tool_needed%` and
 `tool_absent%` unregressed. Stock phi4-mini on llama.cpp measured **37.5**, and
-per **R31** that number stands in [`STATUS.md`](STATUS.md) until this run
+per **R31** that number stands in [`STATUS.md`](../STATUS.md) until this run
 replaces it.
 
 Per **R29**, whatever you write down names its runtime: build (`b11724`), host
@@ -225,7 +225,7 @@ one-command claim. Not written yet; recorded here and in
 
 - **The fine-tune.** Kaggle's T4 session is the proven path, with ten traps
   already paid for and probes standing in front of each
-  ([`FAILURES.md`](FAILURES.md) §3). Re-deriving that on a different host would
+  ([`FAILURES.md`](../FAILURES.md) §3). Re-deriving that on a different host would
   be spending the lesson twice.
 - **Serving the worker.** Free sessions are reclaimed on idle, and the tunnel
   story is worse than the codespace runner's, which already exists

@@ -133,7 +133,7 @@ def test_setup_state_detects_providers(tmp_path) -> None:  # noqa: ANN001
         assert st["firstRun"] is True
         ids = [p["id"] for p in st["providers"]]
         # One worker host, so the wizard offers llama.cpp and the builder that
-        # produces GGUFs for it — nothing that templates (ROADMAP §0.1).
+        # produces GGUFs for it — nothing that templates (docs/history/ROADMAP.md §0.1).
         assert ids == ["llama.cpp", "unsloth"]
         by_id = {p["id"]: p for p in st["providers"]}
         assert by_id["llama.cpp"]["installed"] is False

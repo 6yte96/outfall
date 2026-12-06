@@ -48,15 +48,13 @@ seconds; `pip` is there because it is on every machine that has Python.
 
 ## 60-second quickstart
 
-## 60-second quickstart
-
 ```bash
-outfall init            # acquire llama-server + a small GGUF, prove it answers
-outfall serve --launch  # gateway + dashboard on http://127.0.0.1:8787
+outfall init            # a worker: Ollama if present, or `--llama-cpp` to fetch one
+outfall                 # start the gateway, print the token and dashboard URL
 ```
 
 Run both in the same directory: `init` writes `outfall.config.json` beside you and
-`serve` reads it from there.
+`outfall` reads it from there.
 
 Then either talk to it directly:
 
@@ -80,7 +78,7 @@ pi --provider outfall --model router "design an exactly-once settlement ledger"
 | | |
 |---|---|
 | **Local worker** | llama.cpp behind one runner; the worker model is swappable |
-| **Two modes** | *help* — the worker borrows instruction and does the work; *delegate* — the worker writes the brief and the frontier does it |
+| **Two modes** | *guide* — the worker borrows instruction and does the work; *delegate* — the worker writes the brief and the frontier does it |
 | **Deterministic gate** | generalise paths/hosts/repos → redact credentials → rescan → block. No model involved, so untrusted text cannot influence what is forwarded |
 | **Crossing ledger** | the exact payload is written *before* the provider call; an unwritable record blocks the call (`outfall crossings`, `GET /api/crossings`) |
 | **Audit log** | every gate outcome, JSONL, `outfall audit` |
@@ -90,16 +88,17 @@ pi --provider outfall --model router "design an exactly-once settlement ledger"
 
 - **Not an agent loop.** Tool calling belongs to your harness. Outfall **relays**
   tool definitions and tool calls to and from the local worker; it never executes
-  one, and a tool turn never calls a remote.
+  one, and the harness conversation never crosses. A stuck worker may borrow a
+  plan with a brief it wrote (`model: local` disables that).
 - **Not a model.** It routes to the worker you already have.
 - **Not a proxy that "cleans" text.** The worker authors the payload; the gate is
   the floor under that authorship, not the feature.
 
 ## Status
 
-`0.2.0` — early, and honest about it. Pure Python, 880 tests, ruff + mypy strict
-clean. Verified end to end with pi: local answers, gated delegation (92 % of a
-3,025-character dossier stayed local, no PII in the crossed payload), worker-borrowed
+`0.2.0` — early, and honest about it. Pure Python, 1014 tests, ruff + mypy strict
+clean. Verified end to end with pi: local answers, gated delegation (90.6 % of a
+4,574-character dossier stayed local, no PII in the crossed payload), worker-borrowed
 instructions on a failed tool, and a crossing ledger written before every call.
 
 The worker fine-tune is roadmap, not shipped: today's quality is whatever local
@@ -113,8 +112,8 @@ The full docs live in the repository, `docs/`:
 - `ARCHITECTURE-LENS.md` — the ownership thesis and the decisions behind the design
 - `WORKER-MODES.md` — the two modes and the authorship invariant
 - `HARNESS-INTEGRATION.md` — the contract a harness codes against (`/v1/capabilities`)
-- `MEASURING-DECISIONS.md` — the decision log, measured
-- `DEMO-2026-10-28.md` — the permission boundary on real runs, with numbers
+- `DEMO.md` — run the demo, and what the real runs proved
+- `FAILURES.md` — what has already gone wrong on the training path, and the probe that guards it
 
 ## License
 

@@ -297,13 +297,44 @@ async def test_a_capped_answer_is_reported_as_length_not_stop(tmp_path) -> None:
         await gw.close()
 
 
-async def test_v1_messages_rejects_block_types_it_cannot_relay(tmp_path) -> None:
-    """A tool result must not vanish silently.
+async def test_v1_messages_relays_tool_results_to_the_worker(tmp_path) -> None:
+    """A tool result is part of the conversation, not a block to drop.
 
-    `/v1/messages` has no Anthropic-native tool relay. Keeping only the text
-    blocks meant a client's tool result was dropped and the model answered a
-    conversation it never saw — plausible, wrong, and with no error.
+    `/v1/messages` used to reject this because it had no Anthropic-native tool
+    relay; the result is now converted to a `role: "tool"` message and the
+    worker sees the same loop the harness is running.
     """
+    local = FakeLocal(["the file says hello"])
+    gw, router, base = await _start(tmp_path, local=local)
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await _post(
+                client,
+                base,
+                "/v1/messages",
+                {
+                    "model": "router",
+                    "max_tokens": 256,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "read it"},
+                                {"type": "tool_result", "tool_use_id": "t1", "content": "hello"},
+                            ],
+                        }
+                    ],
+                },
+                {"x-api-key": "test", "anthropic-version": "2023-06-01"},
+            )
+        assert res.status_code == 200
+        sent = local.prompt_history[-1]
+        assert any(m.get("role") == "tool" and m.get("tool_call_id") == "t1" for m in sent)
+    finally:
+        await gw.close()
+
+
+async def test_v1_messages_rejects_an_image_block_it_cannot_show_the_worker(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, local=FakeLocal(["should not run"]))
     try:
         async with httpx.AsyncClient() as client:
@@ -318,8 +349,11 @@ async def test_v1_messages_rejects_block_types_it_cannot_relay(tmp_path) -> None
                         {
                             "role": "user",
                             "content": [
-                                {"type": "text", "text": "run it"},
-                                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+                                {"type": "text", "text": "what is this?"},
+                                {
+                                    "type": "image",
+                                    "source": {"type": "base64", "media_type": "image/png", "data": "x"},
+                                },
                             ],
                         }
                     ],
@@ -327,8 +361,7 @@ async def test_v1_messages_rejects_block_types_it_cannot_relay(tmp_path) -> None
                 {"x-api-key": "test", "anthropic-version": "2023-06-01"},
             )
         assert res.status_code == 400
-        assert "tool_result" in res.json()["error"]["message"]
-        assert "/v1/chat/completions" in res.json()["error"]["message"]
+        assert "image" in res.json()["error"]["message"]
     finally:
         await gw.close()
 
@@ -498,6 +531,35 @@ async def test_wildcard_bind_accepts_lan_ip_hosts_but_not_dns_names(tmp_path) ->
             assert tailscale.status_code == 200
             dns = await client.get(f"{base}/health", headers={"host": "evil.example"})
             assert dns.status_code == 403
+    finally:
+        await gw.close()
+
+
+async def test_an_explicit_public_host_allows_a_tunnel(tmp_path, monkeypatch) -> None:
+    """A tunnel's Host/Origin are accepted only when named in the environment.
+
+    The gateway normally refuses a DNS name it does not own, which is what
+    stops DNS rebinding. A reverse proxy or quick tunnel terminates the public
+    name itself, so the operator lists that name explicitly; an unlisted DNS
+    name still gets 403.
+    """
+    monkeypatch.setenv("OUTFALL_ALLOWED_HOSTS", "demo.trycloudflare.com, other.example")
+    gw, _, base = await _start(tmp_path, local=FakeLocal(["ok"]), auth_token="secret")
+    try:
+        async with httpx.AsyncClient() as client:
+            tunnel = await client.get(f"{base}/health", headers={"host": "demo.trycloudflare.com"})
+            assert tunnel.status_code == 200
+            # A browser POST carries Origin as well as Host; both must pass.
+            post = await _post(
+                client,
+                base,
+                "/api/config",
+                {},
+                headers={"host": "demo.trycloudflare.com", "origin": "https://demo.trycloudflare.com"},
+            )
+            assert post.status_code == 401  # no token — the host/origin gate passed
+            rogue = await client.get(f"{base}/health", headers={"host": "evil.example"})
+            assert rogue.status_code == 403
     finally:
         await gw.close()
 

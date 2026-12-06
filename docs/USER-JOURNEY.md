@@ -16,8 +16,8 @@ knowledge a user does not have:
 - that tool relay quietly needs Ollama, not the bundled llama.cpp;
 - which port, which key, which config file.
 
-An agent can discover those by reading `src/`. A person cannot. This doc removes
-that requirement, and it names the limitation we were hiding.
+An agent can discover those by reading `python/src/outfall/`. A person cannot. This doc
+removes that requirement, and it names the limitation we were hiding.
 
 ---
 

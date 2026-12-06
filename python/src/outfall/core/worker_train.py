@@ -387,7 +387,7 @@ _NO_DATASET_PACKAGE = (
     "(python/tools/rewrite_dataset) is not shipped in the wheel.\n"
     "  git clone https://github.com/6yte96/outfall && cd outfall/python\n"
     "  uv sync --all-extras && uv run outfall train data\n"
-    "See docs/QUICK-TRAIN.md. Everything else — serve, chat, init, status — "
+    "See docs/TRAINING-SETUP.md. Everything else — serve, chat, init, status — "
     "works from an installed wheel."
 )
 
@@ -927,7 +927,7 @@ def register(gguf_path: Path, name: str = "outfall-worker", models_dir: str | No
     This stage used to run `ollama create` and write a Modelfile, which meant
     the whole training pipeline ended by handing the result to a host the router
     refuses to serve: Ollama templates, so the worker it produced could not
-    relay a tool call (`docs/WORKER-CONTRACT.md` §3, `docs/ROADMAP.md` §0.1).
+    relay a tool call (`docs/WORKER-CONTRACT.md` §3, `docs/history/ROADMAP.md` §0.1).
     The model trained for tool turns was being installed somewhere tool turns do
     not survive.
 

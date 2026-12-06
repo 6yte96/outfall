@@ -2,7 +2,7 @@
 # Publish a trained worker so the codespace runner can fetch it -- and prove the
 # fetch works **anonymously**, because that is the only kind `POST
 # /api/codespace/up` does: the bootstrap curls `modelUrl` with no credentials
-# (docs/HANDOFF.md §7k). A dataset the CLI creates is private by default, so this
+# (docs/history/HANDOFF.md §7k). A dataset the CLI creates is private by default, so this
 # one asks for public explicitly and then checks it the way the codespace will.
 #
 # Usage: kaggle/publish_worker.sh <out-dir> [slug]
@@ -123,7 +123,7 @@ PY
 rm -f "$headers"
 
 echo
-echo "serve it on a codespace (the gateway owns the tunnel; see docs/HANDOFF.md §7k):"
+echo "serve it on a codespace (the gateway owns the tunnel; see docs/history/HANDOFF.md §7k):"
 echo "  curl -sS -X POST http://127.0.0.1:8787/api/codespace/up \\"
 echo "    -H \"Authorization: Bearer \$OUTFALL_TOKEN\" -H 'Content-Type: application/json' \\"
 echo "    -d '{\"modelUrl\": \"$url\", \"modelId\": \"$name\", \"machine\": \"standardLinux32gb\"}'"

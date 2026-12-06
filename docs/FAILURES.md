@@ -7,10 +7,10 @@ mistake — it is the hour of GPU, the day of a stale artifact, or the fine-tune
 thrown away at the last step.
 
 Three docs, three jobs: [`STATUS.md`](STATUS.md) is *where the product is*,
-[`HANDOFF.md`](HANDOFF.md) §7k is *the narrative of how it got there* (dates,
+[`history/HANDOFF.md`](history/HANDOFF.md) §7k is *the narrative of how it got there* (dates,
 measurements, which run), and this file is *the rules*. Product-side failures that are
 not about this path are in [`WORKER-MODES.md`](WORKER-MODES.md) §5 (delegation
-authorship, which was wrong once while every test passed) and `HANDOFF.md` §8.
+authorship, which was wrong once while every test passed) and `history/HANDOFF.md` §8.
 
 ---
 

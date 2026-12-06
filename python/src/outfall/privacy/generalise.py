@@ -63,7 +63,8 @@ _PATH_RE = re.compile(
     # match, and so does a bare `/tmp`. (An earlier form spelled the roots as
     # `/home/` and then required another `/`, so every real home path silently
     # failed to match — the rule looked right and matched nothing.)
-    rf"(?:~|/home|/Users|/root|/opt|/srv|/var|/tmp|/mnt|/media|/etc|/usr)"
+    rf"(?:~|/home|/Users|/root|/opt|/srv|/var|/tmp|/mnt|/media|/etc|/usr"
+    rf"|/app|/data|/workspace|/workspaces|/code|/project|/projects|/www|/kaggle)"
     rf"(?:/[\w.\-@+]+)*"
     rf"|(?:\./|\.\./)[^\s'\"`,;:()\[\]]+"
     rf"|[\w.\-]+/[\w./\-]+\.(?:{_SOURCE_EXT}|md|txt|ya?ml|toml|json|ini|cfg|env|lock|sql|"
@@ -108,7 +109,18 @@ _SCP_REMOTE_RE = re.compile(r"\b[\w.-]+@[\w.-]+:[\w.-]+/[\w.-]+(?:\.git)?\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 # Version-control and CI references.
-_VCS_RE = re.compile(r"\b(?:[0-9a-f]{7,40})\b(?=\s|$)")  # commit-ish
+#
+# A commit-ish must look like one: a bare hex run is not enough. `defaced` is
+# seven characters of `[a-f]`, and `1234567` / `20241029` are ordinary numbers;
+# the first form of this rule rewrote all three as `[commit]` and corrupted
+# perfectly answerable tasks ("the wall was defaced" -> "the wall was
+# [commit]"). Requiring at least one hex letter *and* one digit keeps real
+# short/full SHAs (`a1b2c3d`, `a1b2c3d4e5f6a7b8`, 40-char ids) while leaving
+# prose and counters alone. Pure-digit runs are no longer commit-ish; a real
+# all-digit SHA is not a shape worth corrupting every date and count for.
+_VCS_RE = re.compile(
+    r"\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b(?=\s|$)"
+)
 _ISSUE_RE = re.compile(r"\b(?:[A-Z]{2,}-\d+|#\d+)\b")
 
 # Environment variable names reveal infrastructure shape.
@@ -129,10 +141,15 @@ _IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b(?::\d+)?\b")
 
 # Bare hostnames / internal DNS names. Two labels with a plausible TLD, or a
 # single label under a private TLD. A bare "example.com" or "acme.io" identifies
-# the deployment.
+# the deployment. The list is the common public suffixes plus the private ones;
+# a TLD that is also a source extension (`py`, `rs`, `pl`, `md`) is left to the
+# path rule above, which consumes `setup.sh` and `main.rs` as files before this
+# rule could mistake them for hosts.
 _HOST_RE = re.compile(
     r"\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:"
     r"com|net|org|io|ai|co|dev|app|cloud|internal|local|corp|lan|int|test|stage|prod"
+    r"|xyz|me|sh|de|uk|us|ca|au|fr|nl|se|no|ch|be|at|it|es|in|jp|cn|br"
+    r"|tech|systems|services|site|online|store|info|biz|network|agency"
     r")\b(?::\d+)?",
     re.IGNORECASE,
 )

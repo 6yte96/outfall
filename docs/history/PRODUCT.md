@@ -1,8 +1,8 @@
 # Outfall - Local‑First AI Router with Privacy Gate
 
 > **Status: the original product description, kept for its detail on the design and the
-> privacy gate.** Where it disagrees with [`STATUS.md`](STATUS.md), STATUS wins, and the
-> front door is [`../README.md`](../README.md). The dependency block and the test count
+> privacy gate.** Where it disagrees with [`STATUS.md`](../STATUS.md), STATUS wins, and the
+> front door is [`../README.md`](../../README.md). The dependency block and the test count
 > below are from the first Python release.
 
 A complete, self‑contained AI router that answers every request locally first and only delegates hard work to frontier LLMs through a privacy gate that redacts outbound conversations and audits everything.

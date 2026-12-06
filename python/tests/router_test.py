@@ -94,15 +94,17 @@ async def test_worker_refusal_is_returned_not_paid_for(tmp_path) -> None:
 
     The router used to regex the worker's prose for `\bi can't\b` and treat a
     match as a reason to make a billable remote call — so "I'm a small model and
-    can't do that" cost the user money and still produced nothing useful. Now
-    only an explicit DELEGATE line escalates, and the worker owns the rest.
+    can't do that" cost the user money and still produced nothing useful. Now a
+    refusal gets **one bounded nudge** to write a DELEGATE line; with no line the
+    refusal stands and no remote is called.
     """
-    local = FakeLocal(["I can't access your machine."])
+    local = FakeLocal(["I can't access your machine.", "I can't access your machine."])
     remote = FakeRemote("openai")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
     res = await router.chat("set up a web server")
     assert res.text == "I can't access your machine."
     assert len(remote.calls) == 0
+    assert len(local.prompt_history) == 2  # the nudge, not a paid call
 
 
 async def test_does_not_delegate_instructional_answers(tmp_path) -> None:

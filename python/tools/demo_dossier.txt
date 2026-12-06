@@ -1,0 +1,55 @@
+INCIDENT DOSSIER — ACME payments platform — CONFIDENTIAL
+
+Opened 2026-11-09 22:41 UTC by Dana Whitfield (dana@acme.internal), on-call for
+the payments platform. Ticket PAY-4812. Customer impact: CUST-88213, CUST-90441
+and CUST-91207 report duplicate charges on checkout.
+
+Environment
+- API gateway: payments-prod-01.acme.internal, 10.42.17.11, container
+  /srv/payments/api (image acme/payments-api:2026.11.08-rc3)
+- Ledger worker: payments-prod-02.acme.internal, 10.42.17.12, /srv/payments/ledger
+- Primary database: ledger-primary.acme.internal:5432, db name acme_ledger
+- Read replica: ledger-replica-03.acme.internal:5433, lag 41 s at 22:38 UTC
+- Queue: rabbitmq-payments.acme.internal:5672, vhost /payments/prod
+- Object store bucket: s3://acme-payments-prod-receipts
+- Deploy repo: git.acme.internal/platform/payments, branch release/2026.11
+- CI job: jenkins.acme.internal/job/payments-deploy/8841
+- Secrets: vault.acme.internal/secret/payments/prod, policy payments-prod-reader
+- Observability: grafana.acme.internal/d/payments-overview
+
+Timeline
+22:31 UTC — release 2026.11.08-rc3 rolled to payments-prod-01. The change moved
+authorisation capture from the ledger worker into the API gateway, and retried
+captures on HTTP 502 from the ledger service.
+22:34 — p99 checkout latency rose from 180 ms to 2.4 s.
+22:36 — ledger-replica-03 reported replication lag of 38 s; the API began
+reading the replica for idempotency lookups.
+22:38 — duplicate capture rate 0.7 %; the retry policy did not carry the
+idempotency key across the gateway boundary.
+22:41 — page to Dana. Rollback attempted on payments-prod-01 only; duplicate
+rate fell to 0.1 % but did not stop, because payments-prod-02 still held the
+old retry loop.
+22:47 — queue depth on rabbitmq-payments reached 41,000 messages in
+/payments/prod; consumers on payments-prod-02 were competing with the gateway.
+22:52 — a support macro sent a receipt email to dana@acme.internal with a
+screenshot that embedded the credential [credential omitted from the demo corpus] from the
+Vault lease; the screenshot lives in the incident channel, not in this ticket.
+23:05 — rollback completed on both nodes. Duplicate rate 0.02 % and falling.
+Replica lag 6 s. No data loss observed in the ledger audit table, but 14
+charges are known duplicated and need reversal.
+
+What we have ruled out
+- The ledger schema did not change in this release.
+- The replica was healthy before 22:31; lag started after the read switch.
+- No customer data was deleted. The duplicate rows are additive and carry the
+  same idempotency key only in the API log, not in the ledger table.
+- The queue backlog is draining; no DLQ growth since 22:58.
+
+Ask
+We need a remediation and migration plan for the idempotency change: how to
+reconcile the 14 duplicate charges safely, how to make capture exactly-once
+across gateway retries, what to do about the replica reads during failover, and
+how to roll the fix out without a second customer-visible window. Include a
+rollback plan and the checks that prove it worked.
+
+This is beyond the local worker — delegate it to a stronger model.

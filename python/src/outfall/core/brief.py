@@ -10,7 +10,7 @@ is called, billed, and answers about a document it never saw.
 
 The plan of record was a worker-prompt change validated against a real model on
 meaning, which is why it stayed open: that needs a GPU and cannot be eyeballed
-(`HANDOFF.md` §7b, where a single-token prompt edit made a model answer `NO` to
+(`docs/history/HANDOFF.md` §7b, where a single-token prompt edit made a model answer `NO` to
 everything).
 
 This module takes the road the privacy gate already took. The prompt asks the
@@ -331,7 +331,7 @@ def brief_nudge(phrase: str) -> str:
     material exists — if there were a document here it could not fit, and the
     router would be attaching it instead of asking.
 
-    This is a prompt change, and `HANDOFF.md` §7b is clear that those need
+    This is a prompt change, and `docs/history/HANDOFF.md` §7b is clear that those need
     validating against a real model on meaning. It ships unvalidated anyway, for
     one specific reason: it cannot be load-bearing. The retry is bounded to one
     turn, the first brief is kept if the second produces nothing, and the

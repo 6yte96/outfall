@@ -50,6 +50,21 @@ BUILTIN_PATTERNS: list[_Builtin] = [
         "critical",
     ),
     _Builtin("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b"), "critical"),
+    # Provider key families the generic `sk-` rule never matched. Each one was
+    # verified to cross the gate verbatim before this rule existed — the prefix
+    # is what makes the shape unmistakable, so no model or heuristic is needed.
+    # (Stripe's `pk_` keys are publishable and deliberately not matched.)
+    _Builtin(
+        "stripe-key",
+        re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b"),
+        "critical",
+    ),
+    # Slack bot/user/app/refresh tokens: `xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`, `xoxs-`.
+    _Builtin("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"), "critical"),
+    # Google API keys are exactly `AIza` + 35 URL-safe characters.
+    _Builtin("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"), "critical"),
+    _Builtin("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b"), "critical"),
+    _Builtin("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b"), "critical"),
     _Builtin(
         "jwt",
         re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b"),
@@ -110,10 +125,16 @@ BUILTIN_PATTERNS: list[_Builtin] = [
     # Plain-text credentials. A password is not key-shaped, so the rules above
     # never saw `password=Sup3rS3cret!` and "block on critical" never fired.
     # Keep the key name; redact only the value (value_group=1).
+    #
+    # The lookbehind excludes a *letter* but not `_` or a digit, because the
+    # shape that actually appears in logs and compose files is prefixed:
+    # `DB_PASSWORD=`, `MYSQL_ROOT_PASSWORD=`, `MY_REFRESH_TOKEN=`. A leading
+    # `\b` could not match after `_` (a word character), so those env-var forms
+    # were invisible to a rule that claimed to cover them.
     _Builtin(
         "password",
         re.compile(
-            r"\b(?:password|passwd|pass|pwd|secret|token|api[_-]?key)\s*[:=]\s*"
+            r"(?<![A-Za-z])(?:password|passwd|pass|pwd|secret|token|api[_-]?key)\s*[:=]\s*"
             r"(\"[^\"]+\"|'[^']+'|\S+)",
             re.IGNORECASE,
         ),

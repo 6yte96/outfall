@@ -54,7 +54,7 @@ are clean. Each behavioural change has a Python test that pins it.
 > accepted for config compatibility, but neither sits on a live outbound path. The
 > findings below are kept as history. The current boundary is
 > `core/handover.py` + `privacy/crossing.py`; see
-> [`WORKER-MODES.md` §5](WORKER-MODES.md) and
+> [`WORKER-MODES.md` §5](../WORKER-MODES.md) and
 > [`DEMO-2026-10-28.md`](DEMO-2026-10-28.md).
 
 ---

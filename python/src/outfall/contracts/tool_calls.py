@@ -5,7 +5,7 @@ wire-shape boundary, not a tool surface: it normalizes what a model produced int
 a single canonical form so every hop (provider → router → gateway → harness)
 agrees, and serializes it for the audit trail. A second converter used to live
 here for Ollama's object-shaped arguments; it went with the Ollama provider
-(`docs/ROADMAP.md` §0.1) — every host the product speaks to now takes the
+(`docs/history/ROADMAP.md` §0.1) — every host the product speaks to now takes the
 OpenAI wire form, where arguments are a JSON string.
 
 Canonical form is OpenAI's `message.tool_calls` entry —:

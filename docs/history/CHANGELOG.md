@@ -6,6 +6,227 @@ All notable changes to outfall are tracked here. Format follows
 
 ## [Unreleased]
 
+### Added — an opt-in reasoning switch for thinking models
+
+`local.reasoningEffort` and a provider's `reasoningEffort` are forwarded as
+`reasoning_effort`; Ollama maps `"none"` to `think: false`. A thinking model on
+the worker or the provider leg can otherwise spend its whole output budget on
+hidden reasoning and return empty `content` while the call looks successful — a
+delegated task then reports "no specialist answered" for no visible reason.
+Unset by default, so a host that does not know the field never receives it.
+Pinned by `providers_test.py::test_reasoning_effort_is_opt_in` and the provider
+round-trip in `providers_api_test.py`.
+
+### Fixed — remote markdown renders in the dashboard chat
+
+A remote answer is markdown, and the chat body printed it as text, so headings,
+lists, tables and code fences arrived as plain punctuation. The SPA now has a
+small dependency-free renderer for the safe subset (headings, emphasis, lists,
+tables, fenced and inline code, blockquotes, links). It escapes the answer
+first, so model output cannot inject HTML, and turns a link into an anchor only
+for `http(s)`, `mailto` and relative targets. It formats while the answer
+streams, throttled to avoid re-parsing thousands of characters per token.
+Pinned by `dashboard_test.py::test_the_chat_renders_remote_markdown`.
+
+### Fixed — a reload cannot be served yesterday's dashboard
+
+The SPA is edited in place, so `app.js` keeps its URL. `cache-control: no-cache`
+still let a proxy (or a tab that never revalidated) serve the old bytes after a
+change. The HTML now stamps `/dashboard/app.js?v=<mtime>` and
+`/dashboard/styles.css?v=<mtime>`, and assets are `no-store, no-cache,
+must-revalidate, max-age=0` with `Pragma: no-cache`. One hard reload clears the
+old page; after that a normal reload gets the new URL whenever a file changes.
+
+### Fixed — Usage keeps refreshing while it is open
+
+The Usage tab loaded the request log once on tab switch and then showed that
+snapshot until the user pressed refresh or left and came back, so a new remote
+call left the provider share and the call count frozen. It now polls every 5 s
+while the tab is visible (the same pattern as Audit), and stops when another tab
+is open or the document is hidden.
+
+### Fixed — Usage counts calls, not requests; provider share is a share
+
+A delegated request writes two request-log entries — one local worker call and
+one remote call — and the Usage tab labelled their sum "requests"/"turns", so one
+delegated turn looked like two. The Provider share bars were scaled to the
+busiest provider rather than to the total, which made one provider always read as
+100 %. The labels now say **calls**, the route mix says local/remote calls, and
+each provider shows its percentage of remote calls (the percentages sum to 100).
+The underlying `summarise_usage()` numbers were already correct; only the view
+was wrong.
+
+### Fixed — a dead worker endpoint no longer looks alive
+
+`stats()` repeated the flag set at load time, so a Colab tunnel that had been
+recycled still reported `ready` and the next request failed with a 530. The
+status endpoint now probes the worker (`GET /models`, 3 s timeout, cached for
+10 s) and reports `error` with the reason; the dashboard shows `unreachable` in
+the Worker panel and header. The Worker tab also pre-fills the endpoint editor
+with the current base URL and sends `nCtx` on connect, so changing a dead tunnel
+is an edit-and-connect rather than a hunt through Config. Pinned by
+`local_providers_test.py`, `completion_host_test.py` and
+`dashboard_test.py::test_status_probes_the_worker_endpoint`.
+
+### Fixed — a settings save no longer deletes provider accounts, quota or pricing
+
+`ConfigManager.update()` replaced a provider row with exactly the keys the patch
+carried, and the settings form renders only the fields it can edit. Changing a
+model silently dropped `accounts`, `quota` and a custom price table from a
+config the form never showed. Provider rows are now patched — unmentioned keys
+keep their stored value — and a provider with no price table stays unpriced
+instead of becoming 0/0. Pinned by
+`dashboard_test.py::test_a_settings_provider_edit_keeps_accounts_and_quota`.
+
+### Fixed — delegation events kept their attempt list
+
+The `DelegationRun` extraction renamed the `attempted` payload key to
+`run.attempted` in the `fallback` and `delegation_sent` events. Nothing in the
+suite read that field, so a green run hid it; `/api/events` consumers lost the
+list. Pinned by
+`fallback_test.py::test_delegation_events_carry_the_attempt_list_under_its_own_key`.
+
+### Changed — settings, usage charts, and a live request-flow diagram
+
+The Config tab is no longer a JSON textarea first: a structured settings form
+now edits the worker, providers, delegation targets and defaults, privacy,
+teacher, knowledge, logs, response style and system prompt. It sends only the
+sections that changed as one patch, keeps the existing danger-confirmation
+flow, and leaves Advanced JSON as the escape hatch for custom privacy patterns,
+accounts and quotas. The API grew the matching keys (`style`, `requestLog`,
+`knowledge`, `teacher`, `local.grammar`) so a field the form renders cannot be
+silently dropped, and `POST /api/config` rebuilds the live request/decision
+logs and knowledge store instead of waiting for a restart.
+
+The Usage tab now answers "what happened?" with a daily tokens/calls chart, a
+local-vs-remote donut, and per-provider share bars before the exact tables. And
+the Status tab has a request-flow diagram (harness → gateway → worker → gate →
+remote) whose path lights up from live SSE events — worker answers, gate checks,
+and worker-authored briefs each animate the leg they just took.
+
+### Changed — provider keys are now a real management surface
+
+The provider tab is split into **Configured** and **Catalog**. Configured rows
+carry the masked key, base URL, model chips, delegation routes, per-provider
+calls/failures/cost from the request log, pricing and live credential health
+(untested / live / degraded / dead / cooling down). Catalog entries are compact
+tiles; clicking one opens an add/edit modal with type, base URL, models, default
+model, key, pricing and enabled state. Test, edit, enable/disable and
+danger-confirmed remove are one row per provider, and provider filters now use
+the same chip component as Events and Audit.
+
+`POST /api/providers/key` became a true partial update: missing fields keep the
+stored value instead of falling back to the catalog default and force-enabling
+the provider. `GET /api/providers` now includes pricing, quota and per-account
+health. Pinned by a test that disables a provider, edits its models, and checks
+the custom base URL, key and disabled state all survive.
+
+### Changed — the dashboard is a warm rail-and-card control room
+
+The top-bar-plus-tabs dashboard is replaced with a persistent left rail
+(sections grouped Workspace / Providers / Observability / System), a quiet page
+header carrying the current section and gateway chips, and elevated warm cards
+on a faint grid — the visual language of 9router, rebuilt in the product's own
+vanilla SPA. No build step and no new runtime dependency: `index.html`,
+`styles.css` and the shell helpers in `app.js` are the whole change. It ships
+with a light/dark toggle that persists an explicit choice (and follows the OS
+when set to system), an off-canvas rail on narrow screens, and the same
+`#tabs .tab` hooks, so every existing loader and event stream still works.
+
+### Fixed — a tool turn tells the worker to call a tool
+
+`_relay_local` replaced the harness system prompt with the *prose* worker
+prompt, which says “answer directly … do not describe what you would do”. On a
+real tool turn that is the wrong instruction: a steel-worker model described
+the call in prose (`ographer\nwrite({…})`) instead of emitting a call, and the
+harness correctly refused to execute prose. Relay turns now use a dedicated
+`_relay_prompt`: identify as Outfall's worker, call exactly one offered tool
+with schema-shaped arguments, let the harness run it and return the result, and
+answer directly only when no tool is needed. Pinned in
+`harness_surface_test.py::test_tools_reach_the_worker_and_calls_come_back`.
+
+### Fixed — a large project prompt made pi answer in one token
+
+A pi session in this repo sends its project instructions (`AGENTS.md`) and tool
+schemas in its system prompt. pi budgets its `maxTokens` against the provider's
+advertised `contextWindow`; at `nCtx 4096 + 8192` that budget was 12K, so a
+project prompt of ~10K plus pi's 4K safety reserve clamped the request to **one
+output token**. The worker was fine — its actual prompt was 858 tokens because
+Outfall replaces the harness system prompt — but pi showed `Yes` and “Response
+was truncated before completion”. `outfall connect pi` now advertises at least
+`PI_MIN_WINDOW = 32768` (and accepts `--pi-window N` to override it). The router
+still enforces the worker's real `local.nCtx`, so a genuinely too-large turn is a
+clear 400 rather than a silent truncation. Pinned by
+`test_the_window_is_large_enough_for_pis_own_project_prompt`.
+
+### Fixed — a CPU Colab runtime no longer crashes the worker cell
+
+`kaggle/colab_worker.py` probes for a GPU with `nvidia-smi -L`; on a CPU
+runtime that binary does not exist, so `subprocess.run` raised
+`FileNotFoundError` and the cell died before choosing the CPU build. The probe
+now treats a missing driver as "no GPU" (the accelerator gate still refuses a
+CUDA build that cannot see its device). Pinned by
+`test_a_machine_without_nvidia_smi_is_a_cpu_machine`.
+
+### Fixed — the gate stopped rewriting ordinary words as commits
+
+The generalisation floor classified any 7–40 character `[0-9a-f]` run as a
+commit id, so `"the wall was defaced"` crossed as `"the wall was [commit]"` and
+`1234567` / `20241029` were mangled the same way — privacy-safe, but it
+corrupted the very brief the remote was meant to act on. A commit-ish now needs
+at least one hex letter *and* one digit. Three ordinary sentences were added to
+`privacy_corpus_test.py` (20 total), so the over-redaction rate stays pinned at
+zero for these shapes too.
+
+### Fixed — the harness contract now says what the code does
+
+The docs claimed a relay turn preserved the harness's system prompt. It does
+not: `_relay_local` replaces it with Outfall's worker prompt, and the test suite
+has pinned that behaviour all along. `AGENTS.md`, `STATUS.md`,
+`WORKER-MODES.md`, `HARNESS-INTEGRATION.md` and `GET /v1/capabilities` now state
+the replacement explicitly; tool definitions and `tool` / `assistant.tool_calls`
+history are still passed through unchanged.
+
+### Changed — smaller delegation core, bounded bookkeeping
+
+`_delegate` (540 lines) is split into `_prepare_handover`, `_gate_payload` and
+`_attempt_chain` (182 lines left in `_delegate`); the two chat gateways share one
+SSE pump (`gateway/util.py:pump_until_done`). The per-task ASK dedupe cache and
+ask counter are LRU-bounded instead of growing for the life of a gateway, and
+`core/escalation.py`'s `decide()` now backs the relay guide decision instead of
+being a tested-but-unwired copy of it.
+
+### Added — the dashboard's Usage tab, an OpenRouter-shaped credits view
+
+The dashboard had runners, crossings and audit, but nothing that answered the
+first question after a day of delegation: *what did it serve, and what did it
+cost*. The Usage tab (between Events and Audit) reads the request log back:
+totals by tier (calls, tokens in/out, cost, errors — turns "remote cost $X;
+local turns are free by design"), a per-provider table, and a 14-day trend.
+The numbers cannot disagree with the CLI: `GET /api/usage` and `outfall usage`
+now share one parser, which moved beside the writer (`core/request_log.py`
+gains `read_entries` + `summarise_usage` + `log_path_for`) — a second JSONL
+parser somewhere else would have been a silent opponent of every future
+writer change. View: KPI row, provider table, trend bars — all vanilla, no
+charting dependency.
+
+### Added — the worker runs on Colab, protocol-aligned
+
+`kaggle/colab_worker.py` serves the worker from a free Colab GPU as a bare
+completion engine — the one-runner arrangement, mirrored from the codespace
+bootstrap: pinned b11724 CUDA build with its `cudart-llama-…` companion, the
+accelerator gate (`--list-devices`) run in the cell, the default model URL and
+n_ctx 4096, a `/props` read-back and a smoke generation before anything is
+handed over. Colab has no inbound network, so a cloudflared quick tunnel carries
+the endpoint and `llama-server --api-key` closes it; the cell prints the WORKER
+CONNECT block in the dialect the dashboard reads (`model`) and the config-file
+patch in the dialect it merges (`modelPath`) — `connect_endpoint` 400s a
+missing `model`, so one shared block would fail both ways. The cell's asset
+chooser and handoff are under test against the same real-b11724 fixture the
+product's resolver uses (`colab_worker_test.py`). The adapter A/B relay
+(`kaggle/relay_worker.py`) is unchanged in purpose but is now bearer-gated —
+a public tunnel URL found once is a URL anyone can call.
+
 ### Fixed — three acquisition bugs, found by running on a real GPU
 
 A free Colab T4 executed the acquisition path for the first time: this
