@@ -11,7 +11,7 @@ This is the **site structure**, not the landing page. It answers two questions a
 visitor has in the first five seconds — *what do you do?* and *what does it cost?* —
 in language a non-technical buyer can repeat to their boss.
 
-Copy rules and the claim list live in `product/releases/0.2.0.md`; this file adds
+Copy rules and the claim list live in `product/releases/0.3.0.md`; this file adds
 the pages, the navigation, the plain-language rules, and the build order.
 
 ---
@@ -136,7 +136,7 @@ must answer with evidence, not adjectives.
 | 7 | How to check us | *Read the rules, run the demo, read the tests. Every claim on this site has a command behind it.* |
 
 This page carries the beta number (37.5 % against our 80 % bar) in a bordered
-block, verbatim from `releases/0.2.0.md` §8. It is the most credible thing on the
+block, verbatim from `releases/0.3.0.md` §8. It is the most credible thing on the
 site.
 
 ### 3.4 Get started (`/get-started`)
@@ -279,7 +279,7 @@ The window closes **Fri 2026-12-19**; today is day 2 of week 1.
 
 **Floor copy is final now.** The hero, the three beats, the three tiers, the
 receipt and the beta block do not change when toggles land — only the numbers
-and the install command do (toggles 1–6 in `releases/0.2.0.md` §8a).
+and the install command do (toggles 1–6 in `releases/0.3.0.md` §8a).
 
 ---
 
@@ -301,7 +301,7 @@ and the install command do (toggles 1–6 in `releases/0.2.0.md` §8a).
 ## 9. Handover checklist for the site team
 
 - [ ] Hero: one line + one sub-line, from §3.1, no fourth sentence
-- [ ] Every number on the site matches `releases/0.2.0.md` §9 exactly
+- [ ] Every number on the site matches `releases/0.3.0.md` §9 exactly
 - [ ] The beta block appears verbatim on Home and Trust
 - [ ] Trust page: the three tiers, the receipt, the limits — in that order
 - [ ] Pricing: one plan, "pre-revenue and beta", no invented tiers
