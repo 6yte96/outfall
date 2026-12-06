@@ -69,7 +69,7 @@ already have uv, so they are the ones the installer is actually for.
 
 ```bash
 # the version lives in python/pyproject.toml; the tag must match it
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
 That runs `release.yml`: the full suite, ruff, mypy, a tag-vs-version check, `uv

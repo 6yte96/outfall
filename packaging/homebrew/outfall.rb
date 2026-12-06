@@ -28,7 +28,7 @@ class Outfall < Formula
   license "MIT"
   head "https://github.com/6yte96/outfall.git", branch: "master"
 
-  # url "https://files.pythonhosted.org/packages/.../outfall-0.2.0.tar.gz"
+  # url "https://files.pythonhosted.org/packages/.../outfall-0.3.0.tar.gz"
   # sha256 "..."
 
   depends_on "python@3.12"

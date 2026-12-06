@@ -1,8 +1,12 @@
 # Outfall — roadmap
 
-**Draft for lead review, 2026-11-28.** Owner: Product Designer. Every product
-claim cites `docs/STATUS.md` (2026-11-28) or `docs/DEMO.md`; market statements are
-labelled **hypothesis** because there is no customer evidence yet.
+**Draft for lead review, 2026-11-28; direction recorded 2026-12-06.** Owner:
+Product Designer. Every product claim cites `docs/STATUS.md` (2026-11-28) or
+`docs/DEMO.md`; market statements are labelled **hypothesis** because there is no
+customer evidence yet.
+
+**Lead direction, 2026-12-06:** the wheel and the boundary engine are the
+release. The worker fine-tune is a separate bet and does not gate 0.3.0.
 
 ## The bet in one line
 
@@ -58,20 +62,19 @@ control (multi-user keys, approval, policy), not safety.
 | # | Bet | Why now | Confidence | Release criterion | Status |
 |---|---|---|---|---|---|
 | 1 | **An honest public story** | The front door described the gate as redacting "the outbound conversation" and guide mode as automatic; both contradict the invariant and the mechanism docs | High — it is a writing fix, and the drift was measurable | every public claim traces to STATUS / DEMO / a verdict; `docs_test.py` green | **draft in this pass** — `README.md` and `docs/WHAT-IS-OUTFALL.md` corrected; awaiting lead approval |
-| 2 | **Publish the boundary story (0.2.0)** | The gate, the ledger, the harness seam and the gateway are measured and pinned; the worker's competence is not, and can be sold separately | High for the boundary; **hypothesis** for demand | merge; a verification verdict on the release package; release brief; PyPI publisher and tag | blocked on lead merge + verdict |
-| 3 | **The worker earns the tool turn** | Stock phi4-mini scores **37.5 %** on `six_tool_call%` against an **> 80 %** bar. That gap is the difference between an architecture and an observable product | Medium — the fifth adapter was recovered, but conversion failed twice | > 80 % on the same 30 rows and host, with `tool_result%`, `no_tool_needed%`, `tool_absent%` unregressed, then the six-tool turn through the gateway | blocked on a scored adapter |
+| 2 | **Publish the wheel-first boundary release (0.3.0)** | The gate, the ledger, the harness seam and the gateway are measured and pinned; the installable wheel is the product's front door | High for the boundary; **hypothesis** for demand | PR merged; version 0.3.0; clean-machine wheel verdict; PyPI publisher; release notes; site on the install CTA | **unblocked 2026-12-06** — PR #2 merged, version set; blocked on verdict + PyPI + site |
+| 3 | **The worker earns the tool turn** | Stock phi4-mini scores **37.5 %** on `six_tool_call%` against an **> 80 %** bar. That gap is the difference between an architecture and an observable product | Medium — the fifth adapter was recovered, but conversion failed twice | > 80 % on the same 30 rows and host, with `tool_result%`, `no_tool_needed%`, `tool_absent%` unregressed, then the six-tool turn through the gateway | **not on the 0.3.0 path**; blocked on a scored adapter |
 | 4 | **Delegation becomes the default path** | Tool-turn delegation is wired, but a stock worker often will not emit the `DELEGATE` line; the dataset needs the tool-turn rows STATUS names | Low until #3 | a delegated tool turn observed on a real harness run | not started |
 | 5 | **Enterprise control surface** | Multi-user keys, approval before a crossing, per-team policy | Low — hypothesis, no design partner | a named design partner and a written requirement | out of scope |
 
-**A note on the order.** This puts the 0.2.0 boundary release before the worker
-measurement. `docs/STATUS.md` lists the fine-tune decision before publishing. Both
-are defensible; the product reason for this order is that the boundary story is
-complete and measured now, while the worker story is not, and publishing the
-boundary does not require a number we do not have. If the lead prefers the STATUS
-order, bet 2 moves after bet 3 — and until the measurement exists, the site must
-not imply a working tool loop.
+**A note on the order.** This puts the 0.3.0 boundary release before the worker
+measurement. `docs/STATUS.md` listed the fine-tune first; the lead chose the
+wheel-first order on 2026-12-06. The reason: the boundary and the install are
+complete and measured now, while the worker story is not, and the wheel does not
+require a number we do not have. The site must still not imply a working tool
+loop.
 
-## Message hierarchy for the 0.2.0 story
+## Message hierarchy for the 0.3.0 story
 
 Lead with what is measured. This order is a constraint on the site handoff, not a
 suggestion:
@@ -86,7 +89,7 @@ suggestion:
    unsupported fields 400 instead of being dropped. *(Harness tests.)*
 4. **The worker is yours and the frontier is interchangeable.** *(Config and
    provider design; no lock-in by construction.)*
-5. **The worker gets better over time.** *Not a 0.2.0 claim.* It becomes one when
+5. **The worker gets better over time.** *Not a 0.3.0 claim.* It becomes one when
    the tool bar is measured and the verification verdict exists.
 
 If the site has one sentence, it is #1. If it has a second, it is #2. Do not lead
@@ -94,10 +97,10 @@ with #5.
 
 ## What would change the order
 
-- **A scored adapter below 80 %** → keep bet 2 (the boundary is still true), drop
-  "grows with you" from the public story until it is measured, and re-scope bet 3
-  to dataset and prompt work. The roadmap does not get to assume the fine-tune
-  works.
+- **A scored adapter below 80 %** → bet 2 still ships (the boundary is still
+  true); drop "grows with you" from the public story until it is measured, and
+  re-scope bet 3 to dataset and prompt work. The roadmap does not get to assume
+  the fine-tune works, and it does not hold the wheel.
 - **A gate regression** → everything stops. The gate is the product.
 - **A harness-seam break reported by a real user** → compatibility moves above
   bet 3.
