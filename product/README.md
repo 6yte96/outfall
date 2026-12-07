@@ -15,6 +15,18 @@ its two-week cut: no second host, no tool-path measurement.
 Still before the tag: the clean-machine wheel verdict, the PyPI pending publisher,
 release notes, and the site's swap from waitlist to install.
 
+**Target worker (2026-12-06):** 256k–512k context on a host the user controls;
+the 4B/4K numbers are a baseline, not the architecture. The architecture is
+exploratory; the hard invariants are the boundary, the deterministic gate, the
+ledger before the call, harness-owned execution, swappable models, and claims
+that never exceed the mechanism.
+
+**The bet (2026-12-06):** protect user data, control what leaves, personalized
+intelligence. The 0.3.0 gate covers inference; training usually happens in a GPU
+sandbox, so the next architecture bet is a training-export gate/consent/ledger
+and a local lessons loop before sandbox weights. Cost and budget are operational,
+not the bet.
+
 | Artifact | File | State |
 |---|---|---|
 | Roadmap | `roadmap.md` | draft for lead review; wheel-first order recorded 2026-12-06 |
@@ -22,6 +34,13 @@ release notes, and the site's swap from waitlist to install.
 | **Story — the inversion** | `story.md` | **canonical, 2026-12-02** — ownership thesis, the five inversions, the flywheel, the 5 percent; the site and application cut from this |
 | Beta window plan — compressed to 0.3.0 | `plans/2026-11-28-beta-3-week.md` | **active, revised 2026-12-06** — week 1 slipped; the two-week cut is in force |
 | Release brief + page package — 0.3.0, the Boundary Beta | `releases/0.3.0.md` | **revised 2026-12-06** — wheel-first; version collision resolved; mechanics and claims updated |
+| **Architecture gaps — the product read** | `architecture-gaps-2026-12-06.md` | **diagnosis, 2026-12-06** — seven structural gaps behind the current troubles; questions for the Architect, decisions for the lead |
+| **Product brief — Phase 2: the hybrid harness** | `briefs/2026-12-06-hybrid-harness.md` | **superseded 2026-12-06** by the universal hybrid blueprint; retained for the hybrid/harness history |
+| **Harness evaluation — mini-swe-agent, Pi, OpenCode** | `handoffs/2026-12-06-harness-evaluation.md` | **verdict, 2026-12-06** — Pi package for phase 1; OpenCode the full-harness alternative; mini-swe-agent a research baseline, not the harness |
+| **Phase 1 blueprint — the universal hybrid** | `plans/2026-12-06-phase-1-blueprint.md` | **rewritten 2026-12-06** — universal base URL first, Pi reference client second; memory/constitution/receipts; external-harness G3 before Pi; D1–D16 |
+| **Model, OS, runner — the target stack** | `handoffs/2026-12-07-model-os-runner.md` | **recommendation, 2026-12-07** — Linux + vLLM + Qwen3-Coder-30B-A3B (256k); macOS + MLX/Ollama + Qwen3.8-27B; two managed runners: mistral.rs portable, vLLM target; other endpoints BYO; llama.cpp rejected; 512k optional server; bake-off at G0 |
+| **Freehand evaluation — license, security, fit** | `handoffs/2026-12-07-freehand-evaluation.md` | **evaluated, 2026-12-07** — MIT/Python/alpha; strong external base-URL harness, not the reference; no sandbox/no approvals; frontier-model benchmarks; test in G3 |
+| **Re-conception — from router/gateway to the owned agent** | `plans/2026-12-06-agent-native-reconception.md` | **discussion, 2026-12-06** — agent-native frame: memory, constitution, capabilities, provenance receipts; the base URL is the universal port, Pi the reference client; the gateway blueprint is paused |
 | Site correction handoff — wheel-first release | `handoffs/2026-12-06-0.3.0-wheel-first-handoff.md` | **ready** — the waitlist-to-install swap, the claims table, the do-not-say list |
 | PyPI publisher runbook | `handoffs/2026-12-06-pypi-publisher-runbook.md` | **ready** — the four fields and the pending-publisher path |
 | Landing page brief — the evidence catalog | `handoffs/2026-11-28-landing-page-brief.md` | draft — the fuller claims/asset reference; superseded **for 0.3.0** by the release brief above |

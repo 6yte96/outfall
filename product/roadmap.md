@@ -8,10 +8,38 @@ customer evidence yet.
 **Lead direction, 2026-12-06:** the wheel and the boundary engine are the
 release. The worker fine-tune is a separate bet and does not gate 0.3.0.
 
+**Target worker, 2026-12-06.** The product target is a **256k–512k context
+worker on a host the user controls**, not the 4B/4K demo. The 37.5 % score and
+the 4K window are baseline measurements. The fine-tune is one experiment; a
+target-class stock model may clear the bar without it. The architecture is
+exploratory, but the hard invariants are fixed: the worker authors what crosses,
+the gate is deterministic and before the call, the ledger is prepared before the
+call, the harness executes tools, the worker and frontier are swappable, and no
+public claim exceeds the mechanism.
+
+**The lifecycle bet, 2026-12-06.** The bet is data protection, user control, and
+personalized intelligence. The 0.3.0 gate covers inference; training usually
+happens in a GPU sandbox (Colab, Kaggle, a rented box). The next architecture bet
+is a **training-export gate, consent, and ledger**, plus a local lessons loop
+before sandbox weights. This sits before the enterprise surface, not after it.
+Cost and budget are operational hygiene, not the bet.
+
+**Phase 2, 2026-12-06.** The first product phase after 0.3.0 is the **hybrid
+harness**: the local worker owns the task and the tools; the frontier is used as
+a **guide** (procedure, implemented locally) or a **plan-only subagent** (brief
+in, result out). The harness distribution is a proven open-source base plus an
+Outfall package: **Pi** is recommended (MIT, minimal core, custom providers,
+extension hooks, RPC/SDK); **Aider** is the Python-only fork fallback;
+**OpenHands SDK** is the fallback if a tool-using subagent must ship first. The
+gateway remains for bring-your-own-harness. Detail:
+`briefs/2026-12-06-hybrid-harness.md`.
+
 ## The bet in one line
 
-Outfall sells **control over what an AI agent may take out of your machine**, and
-the record that proves it. The worker is yours; the frontier is borrowed capability.
+Outfall sells **control over what an AI agent may take out of your machine**, the
+record that proves it, and a worker that becomes yours. The worker is yours; the
+frontier is borrowed capability; the personalized model is trained where you
+authorize it, not on your device by default.
 
 ## Who it is for
 
@@ -19,7 +47,7 @@ the record that proves it. The worker is yours; the frontier is borrowed capabil
 |---|---|---|---|
 | **The harness developer** — one machine, 16 GB, at least one provider key, drives pi / Codex-style / Claude-Code-style clients | "Let the agent work on my private repo without shipping the repo to a vendor" | The conversation never crosses; tool turns stay local; the answer still comes back | A delegated run kept 90.56 % of a 4,574-char task local (DEMO, 2026-10-28); three wire surfaces relay tools; 1014 tests |
 | **The security / platform owner** — must approve AI traffic leaving the company | "One control point, with evidence" | The crossing record is written before every call; the gate is deterministic and audited | The prepared-crossing path is pinned; the privacy corpus is 0/23 leaks, 0/25 over-redactions |
-| **The tinkerer** — wants a local model to grow into their work | "Own the model, not rent it" | Worker is swappable; notes are local; the training path is in the repo | Dataset, trainer, export and Kaggle kernel exist; **no scored tuned worker yet** |
+| **The privacy-first professional** — wants a local model to grow into their work | "Own the model, control what it learns from, and rent it out only when I choose" | Worker is swappable; notes are local; training happens in a sandbox the user authorizes | Dataset, trainer, export and Kaggle kernel exist as a maintainer prototype; **no productized sandbox flow, no scored tuned worker** |
 
 Not the user yet: teams that need multi-user auth, approval flows, vision or file
 input, or a hosted offering. Those are out of this roadmap, not deferred inside it.
