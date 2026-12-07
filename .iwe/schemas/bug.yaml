@@ -1,0 +1,31 @@
+$schema: https://document-schema.org/draft/2026-06/schema
+description: >-
+  One bug ticket, opened before the fix, with severity and reproduction.
+maxDepth: 3
+frontmatter:
+  type: object
+  additionalProperties: false
+  required: [type, severity, status, created, generated]
+  properties:
+    type: { const: bug }
+    severity:
+      enum: [P0, P1, P2, P3]
+    status:
+      enum: [open, fixed, wontfix]
+    created:
+      type: string
+      format: date
+    completed:
+      type: string
+      format: date
+    description:
+      type: string
+    tags:
+      type: array
+      items: { type: string }
+    generated:
+      type: object
+      required: [by, at]
+      properties:
+        by: { type: string }
+        at: { type: string }

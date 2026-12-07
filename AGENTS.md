@@ -385,3 +385,57 @@ Rules:
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
 - After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
 - A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
+
+<!-- BEGIN ecosys -->
+## Team ecosystem (IWE)
+
+This project uses an isolated team graph at `docs/team/` with its own `.iwe/config.toml`.
+Run `iwe` from this directory.
+
+- Start: `iwe retrieve -k index -d 2 -c 1`, then `state`, then `product`.
+- End: rewrite `docs/team/state.md` in place (gates and history inside), run
+  `/home/byte/Area_51/agents/check-contract.py <phase>` until it prints `CONTRACT OK`, then post the
+  shift note.
+- Gate: `/home/byte/Area_51/agents/verify-state.sh` must print `STATE OK`.
+- Safety: no permission prompts, so background runs never wait for an active tab. The guard still
+  denies recursive delete of `/` or the home root, force-push to `main`/`master`, and raw disk writes.
+- One project, one graph. No cross-project links.
+
+Default agent: Builder (generalist: any task end to end).
+
+Team: 6yte96 (product lead and supervisor), Architect (stack, contracts, security), Frontend
+Builder (UI, states, SEO surface files), Backend Builder (backend, data, app-level infra, CI
+config), QA (release verdict, independent index verification), SEO Engineer (index diagnosis, SEO
+strategy, SEO file changes), DevOps Engineer (deployment infra, release ops, rollback, incidents),
+Maintainer (team config and hiring).
+
+Core chain: 6yte96 -> Architect -> Frontend Builder + Backend Builder -> QA -> DevOps -> 6yte96.
+SEO is cross-cutting. Maintainer is outside the product.
+
+Commands: `/build`, `/scope`, `/arch`, `/ui`, `/be`, `/attack`, `/deploy`, `/ship`, `/next`, `/shift`,
+`/research`, `/second-opinion`, `/seo`, `/ops`, `/ecosys`, `/hire`, `/team`.
+<!-- END ecosys -->
+
+## Team roles → Outfall surfaces
+
+The team is global (`~/.config/opencode/agents`); this project supplies the state
+and contracts in `docs/team/`. Do not add project-local agent modes: a local id
+shadows the global role of the same name, and the researched team is one team,
+not a per-project fork.
+
+| Global role | Outfall surface |
+|---|---|
+| **Builder** | default; small end-to-end changes, fixes, verification |
+| **6yte96** | product lead; `docs/team/state.md`, `product/`, release gates |
+| **Architect** | `docs/ARCHITECTURE-LENS.md`, wire contracts, harness surface, threat model |
+| **Backend Builder** | `python/src/outfall/` runtime, router, gateway, privacy, providers, CLI; their tests |
+| **Frontend Builder** | `python/src/outfall/gateway/site/` dashboard SPA; the marketing site is a separate repo |
+| **QA** | `python/tests/`, the privacy corpus, the harness surfaces, the release verdict |
+| **DevOps Engineer** | wheel, PyPI, Codespaces, runner acquisition, release and rollback |
+| **SEO Engineer** | not used in this repo; `outfall-site` owns the public site |
+| **Maintainer** | global team config; no product code |
+
+The Outfall-specific rules — pure Python, the deterministic gate on the path, the
+worker authors what leaves, tool turns stay local — are in this file and
+`docs/ARCHITECTURE-LENS.md`. They constrain every role; they are not a second set
+of roles.

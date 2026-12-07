@@ -1,0 +1,31 @@
+$schema: https://document-schema.org/draft/2026-06/schema
+description: >-
+  A deployment, runbook, or incident record for production operations.
+maxDepth: 3
+frontmatter:
+  type: object
+  additionalProperties: false
+  required: [type, created, generated]
+  properties:
+    type:
+      enum: [deployment, runbook, incident]
+    env:
+      enum: [staging, production]
+    status:
+      enum: [planned, running, deployed, rolled_back, resolved]
+    severity:
+      enum: [P0, P1, P2, P3]
+    created:
+      type: string
+      format: date
+    description:
+      type: string
+    tags:
+      type: array
+      items: { type: string }
+    generated:
+      type: object
+      required: [by, at]
+      properties:
+        by: { type: string }
+        at: { type: string }

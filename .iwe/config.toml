@@ -1,0 +1,58 @@
+version = 7
+
+[markdown]
+refs_extension = ".md"
+date_format = "%b %d, %Y"
+
+[markdown.formatting]
+wrap_column = 80
+
+[workspace]
+path = "docs/team"
+date_format = "%Y-%m-%d"
+
+[search]
+language = "english"
+
+[schemas.research]
+match = "research/**"
+
+[schemas.spec]
+match = "spec.md"
+
+[schemas.decision]
+match = "architecture/**"
+
+[schemas.plan]
+match = "plans/**"
+
+[schemas.learning]
+match = "learnings/**"
+
+[schemas.bug]
+match = "bugs/**"
+
+[schemas.release]
+match = "releases/**"
+
+[schemas.operations]
+match = "operations/**"
+
+[schemas.seo]
+match = "seo/**"
+
+[schemas.hub]
+match = [
+  "index",
+  "architecture",
+  "research",
+  "plans",
+  "bugs",
+  "releases",
+  "operations",
+  "seo",
+  "learnings",
+]
+
+[schemas.tracker]
+match = ["product", "brief", "state"]

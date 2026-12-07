@@ -1,4 +1,12 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "default_agent": "plan"
+  "default_agent": "Builder",
+  "agents": {
+    "build": {
+      "disabled": true
+    },
+    "plan": {
+      "hidden": true
+    }
+  }
 }

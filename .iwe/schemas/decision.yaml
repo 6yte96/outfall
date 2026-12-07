@@ -1,0 +1,26 @@
+$schema: https://document-schema.org/draft/2026-06/schema
+description: >-
+  An architecture decision with its context, the alternatives rejected, and the consequences.
+maxDepth: 3
+frontmatter:
+  type: object
+  additionalProperties: false
+  required: [type, status, created, generated]
+  properties:
+    type: { const: decision }
+    status:
+      enum: [proposed, accepted, superseded]
+    created:
+      type: string
+      format: date
+    description:
+      type: string
+    tags:
+      type: array
+      items: { type: string }
+    generated:
+      type: object
+      required: [by, at]
+      properties:
+        by: { type: string }
+        at: { type: string }
