@@ -1,9 +1,9 @@
 # Outfall status
 
-**2026-11-28.** The state of the product, what is verified, the two numbers that
-decide the next step, and what to do in order. Read this page cold; the deep
-references are linked at the end. History is in [`history/`](history/README.md)
-and is not maintained.
+**2026-12-07.** The state of the product, what is verified, the two numbers that
+decide the next step, and what to do in order. The live team state is
+[`team/state.md`](team/state.md); this page is the product/engineering summary.
+History is in [`history/`](history/README.md) and is not maintained.
 
 ## What it is
 
@@ -82,82 +82,80 @@ The bar is **> 80 %** on the same rows and host, with `tool_result%`,
 zero. A pattern change that hides more context fails the suite; so does one that
 starts mangling prose.
 
-## Current work: the worker fine-tune
+## Current work: 0.3.0 — the Boundary Beta, wheel-first
 
-Goal: phi4-mini should know Outfall's identity, protocol and privacy from its
-weights and clear the 80 % bar on llama.cpp.
+The release is the **installable wheel and the boundary engine**. The worker
+fine-tune is a separate bet and does not gate 0.3.0. The lead's direction is
+recorded in `docs/team/state.md` (2026-12-06) and the release brief is
+`product/releases/0.3.0.md`.
 
-Built and tested: the dataset (464 rows, 360 train / 104 held-out, rows carry
-`render_worker_prompt()` output verbatim), the protocol module shared by inference
-and the dataset builder, the trainer (rendered prompt + target, `<|end|>` stop,
-device-derived precision, nf4 weights on a 16 GB card), GGUF export, and a
-hermetic Kaggle kernel (weights from a model mount, tools from a dataset, source
-from `git ls-files`; no network needed).
+Shipped into the release branch:
 
-The fourth and fifth runs trained (`never leaks machine 75.0 → 91.7`) and then died
-in conversion; the adapter from the fifth was recovered. The sixth run carries the
-tokenizer-description fix and prints the runtime's `tokenizer_class` in its first
-minute. There is **no tuned adapter yet**; the worker today is stock at 37.5.
+- version `0.3.0` and the 3.14 classifier; `uv.lock`, package `__init__`,
+  dashboard version, packaging examples;
+- PR #2 merged (`ac57443`), PR #3 (`6b6250d`), PR #4 (`e610a30`); `master` green;
+- the wheel was built and clean-installed: 95 files, `outfall --help`,
+  `outfall.__version__ == 0.3.0`;
+- the installed-wheel demo: dashboard 200 (40,956 bytes), the handover guard
+  refused a whole-task brief, the crossing ledger wrote prepared + result rows,
+  and the audit row was written.
 
-The two end stages are reproducible without a GPU: `python -m
-rewrite_dataset.build 4` regenerates exactly 464 rows (360 / 104), and
-`rewrite_dataset.evaluate` scores any completion host through the router's own
-parser. So the bar is one command once an adapter exists; training, export and
-the real score still need the 16 GB card.
+Still before the tag:
 
-Then, in order:
-
-1. download `out/`, publish the GGUF publicly, fetch it anonymously and compare
-   byte for byte (`kaggle/publish_worker.sh`);
-2. boot the 16 GB codespace with the new `modelUrl` and read `servedModel` back;
-3. score the same 30 rows against 37.5; pass = > 80 with the other rates intact;
-4. rerun the six-tool turn through the gateway against the tuned worker.
-
-Every trap that path has already paid for is in [`FAILURES.md`](FAILURES.md), with
-the probe that now stands in front of it. Read that page before touching it.
+1. **PyPI pending publisher** — the lead owns the account; runbook in
+   `product/handoffs/2026-12-06-pypi-publisher-runbook.md`.
+2. **Clean-machine QA acceptance** on the wheel — `docs/USER-JOURNEY.md` §6
+   #1–#5.
+3. **The site swap** — `outfall-site` moves from the waitlist to the install
+   action; `product/handoffs/2026-12-06-0.3.0-wheel-first-handoff.md`.
+4. **The release call and `v0.3.0` tag** — only after the verdict and the
+   publisher exist.
 
 ## Repo state
 
-- Branch **`architecture`**, ahead of `master` and pushed, not merged.
+- Branch **`release/0.3.0`**; `master` is green.
 - **1014 tests**, `ruff` clean, `mypy --strict` clean.
-- CI runs in `python/` (the old workflow ran at the repo root and failed before a
-  test); `.github/workflows/release.yml` builds and verifies the wheel on a `v*`
-  tag, and refuses a tag that disagrees with `pyproject.toml`.
-- The Kaggle snapshot is `git ls-files`: commit the module you intend to train
-  before starting a run.
+- CI runs in `python/`: 3.12/3.13/3.14 + build green on PRs #3/#4.
+  `.github/workflows/release.yml` builds and verifies the wheel on a `v*` tag,
+  and refuses a tag that disagrees with `pyproject.toml`.
+- The Kaggle snapshot is `git ls-files`; the fine-tune is off the release path.
 - State is single-process files (quota, audit, request log, decision log,
   crossings). Fine for one gateway.
+- Wheel proof is in `product/releases/0.3.0.md` and `docs/team/state.md`; the
+  Python suite is the same hermetic 1014-test suite.
 
 ## Next, in order
 
-1. **Open a PR for `architecture`** (pushed) stacked on PR #1
-   (`one-runner-llamacpp`), or merge #1 first and rebase. Run the suite before
-   pushing.
-2. **Demo the product** with [`DEMO.md`](DEMO.md): local worker, gateway,
-   dashboard, one delegated turn, the crossing ledger.
-3. **Take Phase 2's measurement** (the GBNF grammar is built, not measured); the
-   runbook is [`history/COLAB-MEASURE.md`](history/COLAB-MEASURE.md). Check the
-   `dev` line from `outfall init` names `CUDA0: Tesla T4`; if not, the gate
-   refused and nothing should be scored.
-4. **Decide the fine-tune from that number**, not before it.
-5. **Publish** after the merge: PyPI trusted publisher, tag, `brew
-   update-python-resources`.
+1. **PyPI pending publisher** — the lead adds it; the runbook is
+   `product/handoffs/2026-12-06-pypi-publisher-runbook.md`.
+2. **Clean-machine QA verdict** — run `docs/USER-JOURNEY.md` §6 #1–#5 on the
+   `0.3.0` wheel; the verdict names the command and its output.
+3. **Site swap** — `outfall-site` moves from the waitlist to the install action,
+   then removes the invite-only copy.
+4. **Tag and publish** — `v0.3.0` only after the verdict and publisher exist;
+   then the 7-day review.
+5. **The worker fine-tune** — a separate bet. There is no tuned adapter; the
+   worker is stock at 37.5. The release does not wait for it.
 6. **Then** M12 (agent-to-agent layer, message bus, MCP) and the prompt-side half
-   of brief self-sufficiency, both of which want a known-good worker first.
+   of brief self-sufficiency.
 
-Needs a human: merging PR #1 and the stacked PR, the PyPI trusted publisher, the
-Homebrew tap, and any key that may have been shared.
+Needs a human: the PyPI publisher, the clean-machine run, the site swap, and the
+release call.
 
 ## Known gaps
 
-- No tuned adapter; the worker is stock at 37.5. The runtime now fits the tool
-  surface and supplies call/result state, which removes the context failures
-  around the model — it does not make the model choose the right tool. That is
-  still the fine-tune's measurement.
+- The 0.3.0 wheel is not published yet: the PyPI pending publisher, the
+  clean-machine QA verdict, and the site swap are still open.
+- The live site still asks for a waitlist and says invite-only until the T+0
+  swap.
+- The full `USER-JOURNEY` §6 acceptance run needs a real worker/host; the wheel
+  half is green, the worker half is not run.
+- No tuned adapter; the worker is stock at 37.5. The runtime fits the tool
+  surface and supplies call/result state, but it does not make the model choose
+  the right tool.
 - Transparent tool-turn delegation is wired (`core/tool_plan.py`), but it needs
-  the worker to emit the `DELEGATE` line. A stock model often will not; the
-  dataset needs tool-turn delegation rows before the tuned worker can use it
-  reliably.
+  the worker to emit the `DELEGATE` line. The dataset needs tool-turn delegation
+  rows before the tuned worker can use it reliably.
 - Vision/file inputs are refused and OpenAI-hosted tools are reported as
   ignored. The worker is text-only; an MCP client harness can execute its own
   tools and send the results back.
@@ -170,6 +168,9 @@ Homebrew tap, and any key that may have been shared.
 - `nCtx` changes the worker: above 4096 llama.cpp swaps Phi's long-rope factors
   and calls come back as prose (15/15 at 4096, 0/20 at 8192).
 - M12 is planned, not started.
+- The phase-1 architecture is not decided: the tool-turn role, worker competence
+  as a single point, the missing lessons loop, and single-tenant evidence storage
+  are open questions in `docs/team/state.md`, not yet a blueprint.
 
 ## Commands
 

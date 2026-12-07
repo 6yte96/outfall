@@ -1,6 +1,6 @@
 # Outfall landing page handoff
 
-**2026-12-02. From the Product Designer to the `outfall-site` team.**
+**2026-12-02. From the 6yte96 to the `outfall-site` team.**
 This file is the whole public argument: the story, the review of the live page,
 and the copy to ship. Visual design is yours and does not need to change.
 

@@ -1,7 +1,15 @@
-# Product — the Product Designer's workspace
+# Product — the 6yte96 workspace
 
-This folder holds **decisions and public handoffs**, not code. The Product
-Designer writes here; the lead approves; the delivery seats consume.
+This folder holds **decisions and public handoffs**, not code. 6yte96 writes
+here; the lead approves; the delivery roles consume. The team's live state is
+`docs/team/state.md`; this folder holds the product artifacts that state
+references.
+
+**Role migration (2026-12-07).** The project now uses the global nine-role team.
+Historical docs may still name the retired seats; the current mapping is
+Product Designer → 6yte96, Solution Architect → Architect, Systems Engineer /
+Training Engineer → Backend Builder, Verification & Demo → QA. Live docs below
+use the current roles.
 
 ## Current state (2026-12-06)
 
@@ -63,7 +71,7 @@ Every public claim carries a source and a verified date. Allowed sources:
 
 - a measured number in `docs/STATUS.md`;
 - a recorded run in `docs/DEMO.md`;
-- a verification verdict from the Verification & Demo Engineer;
+- a verification verdict from QA;
 - a command in the repo with its output.
 
 No source, no claim. If the only source is the lead's memory, write the brief
@@ -71,15 +79,15 @@ without the claim and ask.
 
 ## The what / how / whether boundary
 
-- **Product Designer** — what, for whom, why, and when. Market shape, feature
+- **6yte96** — what, for whom, why, and when. Market shape, feature
   set, release scope, packaging, message.
-- **Solution Architect** — how. Contracts, invariants, architecture, technical
+- **Architect** — how. Contracts, invariants, architecture, technical
   risk, falsifiers.
 - **Lead** — whether. Priority, merge, release, risk acceptance.
 
-The Product Designer does not specify implementation. The Solution Architect
-does not change the roadmap. A release brief is not approved until the architect
-has named the technical risk and verification has named the proof.
+6yte96 does not specify implementation. The Architect does not change the
+roadmap. A release brief is not approved until the Architect has named the
+technical risk and QA has named the proof.
 
 ## Handoff to outfall-site
 
@@ -102,11 +110,11 @@ owner re-run it there. Do not edit the site from this repo.
 ## Release flow
 
 ```text
-Product brief  →  Solution Architect names the risk and the falsifier
-               →  Engineering builds; Verification proves
+Product brief  →  Architect names the risk and the falsifier
+               →  Engineering builds; QA proves
                →  Release brief with verified claims
                →  Site handoff to outfall-site and public owners
                →  Lead makes the release call
 ```
 
-A release brief without a verification verdict is a draft, not a release.
+A release brief without a QA verdict is a draft, not a release.

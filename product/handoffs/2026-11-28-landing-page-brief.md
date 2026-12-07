@@ -6,13 +6,13 @@
 > fuller evidence catalog and asset runbook it references.
 
 **Status: draft v0.1, pre-verdict. Build from it; do not publish from it.**
-There is no Verification & Demo verdict on a release package yet, and this repo's
+There is no QA verdict on a release package yet, and this repo's
 rule is that a handoff without a verdict is a draft, not a release. The lead
 approves; the release owner publishes.
 
 | | |
 |---|---|
-| **Owner** | Product Designer |
+| **Owner** | 6yte96 |
 | **Audience of this file** | `outfall-site` — the landing page team |
 | **Product** | Outfall, `architecture` branch, 2026-11-28 |
 | **Evidence base** | `docs/STATUS.md`, `docs/DEMO.md`, and commands re-run on 2026-11-28 (named inline) |
@@ -441,7 +441,7 @@ per-team policy, a hosted or managed offering, pricing.
    which still described guide mode as automatic and the worker as already
    learning. Both await the lead's approval.
 3. **Publish gate:** nothing from §6 leaves draft status for the site until a
-   Verification & Demo verdict exists on the release package.
+   QA verdict exists on the release package.
 
 ---
 

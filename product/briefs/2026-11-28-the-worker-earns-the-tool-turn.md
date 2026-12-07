@@ -1,6 +1,6 @@
 # The worker earns the tool turn
 
-**Product brief — proposed, 2026-11-28.** Owner: Product Designer. Decision:
+**Product brief — proposed, 2026-11-28.** Owner: 6yte96. Decision:
 **proposed** (not approved). Every number below is sourced; nothing is projected.
 
 ## The problem
@@ -111,8 +111,8 @@ run on a clean install. Only then may a release brief or the site call the worke
 
 | Seat | Owns |
 |---|---|
-| Product Designer | scope, message, what not to say, this brief |
-| Solution Architect | names the technical risk and the falsifier before build |
-| Training Engineer | dataset, run, export |
-| Verification & Demo Engineer | the score and the gateway run |
+| 6yte96 | scope, message, what not to say, this brief |
+| Architect | names the technical risk and the falsifier before build |
+| Backend Builder | dataset, run, export |
+| QA | the score and the gateway run |
 | Lead | the release call |

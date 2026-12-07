@@ -1,6 +1,6 @@
 # The inversion
 
-**Outfall, in one page. 2026-12-02. Owner: Product Designer.**
+**Outfall, in one page. 2026-12-02. Owner: 6yte96.**
 The canonical story. The website, the application, and the pitch cut from this
 file. Present tense for what exists, future tense for what it becomes. No dashes.
 

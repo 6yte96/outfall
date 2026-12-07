@@ -15,10 +15,11 @@ And when a task genuinely needs more power, you should be able to borrow the bes
 frontier model in the world without handing it the keys to your business.
 
 > **Outfall is a local-first AI agent layer. A small AI model that runs with you —
-> the worker — handles your requests first. It answers what it can, asks for
-> guidance when it is stuck, and writes a brief when the work needs a frontier
-> model. You decide what may leave. Everything that does leave is recorded. Over
-> time, the worker learns your work and needs the frontier less.**
+> the worker — handles your requests first. It answers what it can, takes a
+> teacher's procedure when you ask for one, and writes a brief when the work
+> needs a frontier model. You decide what may leave. Everything that does leave
+> is recorded. The direction is that the worker learns your work — locally, as an
+> asset you own — and needs the frontier less.**
 
 ### The words in this page
 

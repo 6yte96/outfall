@@ -1,6 +1,6 @@
 # Startup program application — the idea answers
 
-**2026-11-29. Answer bank for the idea section. Owner: Product Designer.**
+**2026-11-29. Answer bank for the idea section. Owner: 6yte96.**
 Every answer carries a tag: **[proven]** = a run in this repo, **[judgment]** = a
 defensible position, **[hypothesis]** = not yet tested. Nothing here invents a
 user, a customer, revenue, a TAM, or an affiliation.

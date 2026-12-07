@@ -1,6 +1,6 @@
 # Landing page proposal — outfall.operivora.com
 
-**2026-12-02. Owner: Product Designer. For the site team and the lead.**
+**2026-12-02. Owner: 6yte96. For the site team and the lead.**
 Reviewed: the live page as served today. Text only. Visual design is not in scope
 here and does not need to change.
 

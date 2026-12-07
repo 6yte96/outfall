@@ -1,6 +1,6 @@
 # PyPI publisher runbook — `outfall` 0.3.0
 
-**Owner:** lead (the PyPI account). **Prepared by:** Product Designer.
+**Owner:** lead (the PyPI account). **Prepared by:** 6yte96.
 **Date:** 2026-12-06. **Blocks:** the wheel install path and the release CTA.
 
 ## What is already true

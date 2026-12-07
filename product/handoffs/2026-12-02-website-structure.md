@@ -6,7 +6,7 @@
 > becomes the plan the day the beta opens; the Pricing page is deferred until
 > there is something to price.
 
-**2026-12-02. Owner: Product Designer. Audience: the site team, then the lead.**
+**2026-12-02. Owner: 6yte96. Audience: the site team, then the lead.**
 This is the **site structure**, not the landing page. It answers two questions a
 visitor has in the first five seconds — *what do you do?* and *what does it cost?* —
 in language a non-technical buyer can repeat to their boss.

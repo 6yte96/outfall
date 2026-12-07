@@ -1,7 +1,7 @@
 # Outfall — roadmap
 
 **Draft for lead review, 2026-11-28; direction recorded 2026-12-06.** Owner:
-Product Designer. Every product claim cites `docs/STATUS.md` (2026-11-28) or
+6yte96. Every product claim cites `docs/STATUS.md` (2026-11-28) or
 `docs/DEMO.md`; market statements are labelled **hypothesis** because there is no
 customer evidence yet.
 
@@ -121,7 +121,7 @@ with #5.
 
 ## The release boundary
 
-A release brief is written only after the Solution Architect names the technical
+A release brief is written only after the Architect names the technical
 risk, verification names the proof, and the lead decides. Until then this roadmap
 and the current product brief are the whole public commitment. A release brief
 without a verification verdict is a draft, not a release.

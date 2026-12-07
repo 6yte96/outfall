@@ -1,6 +1,6 @@
 # Pre-launch one-pager — copy deck
 
-**2026-12-02. Owner: Product Designer. Build time: hours.**
+**2026-12-02. Owner: 6yte96. Build time: hours.**
 Derived from `product/story.md`. No dashes. No pricing page, no release, no
 install CTA. Sell the inversion, prove the load bearing wall.
 
