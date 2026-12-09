@@ -41,6 +41,9 @@ local answer.
 
 ## 3. Worker host contract
 
+`local` is the worker/trust boundary, not the machine: a remote GPU host is
+configured here. Pi only points at Outfall.
+
 `local` config (the existing `LocalModelConfig`):
 
 | Field             | Value for 0.3.0                                            |

@@ -132,6 +132,8 @@ generated:
   delegate falls back, GPU justified.
 - 2026-12-09: Pi prompt overlay; Groq Qwen3.8-27B simple/guide pass, tool 429,
   128k 413; provider UA fix.
+- 2026-12-09: remote worker config clarified — worker in Outfall `local` (trust
+  boundary), Pi only points at Outfall.
 - 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook;
   pre-box plan (guide route, eval adapter, Pi recipe).
 - 2026-12-07: Logits evaluated as provider/training partner, not runner;

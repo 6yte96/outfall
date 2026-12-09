@@ -179,6 +179,9 @@ Record: decode tok/s, TTFT, GPU, driver, image digest, model revision,
 
 ## 8. Wire Outfall
 
+`local` is the worker and the trust boundary, not the physical machine: a GPU
+host on the network is configured here. Pi only points at Outfall.
+
 `~/.outfall/config.json` — the fields are the existing `LocalModelConfig`; no
 product code:
 
