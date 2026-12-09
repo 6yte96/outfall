@@ -50,6 +50,39 @@ jobs:
       - name: Build distributions
         run: uv build
 
+      # Metadata is part of the product: a wheel can import fine and still be
+      # unpublishable, unlicensed, or missing the dashboard.
+      - name: Check the distributions
+        run: uvx twine check dist/*
+
+      - name: The wheel carries everything an install reads
+        run: |
+          uv run python - <<'EOF'
+          import glob
+          import sys
+          import zipfile
+
+          wheel = glob.glob("dist/outfall-*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          required = [
+              "outfall/py.typed",
+              "outfall/gateway/site/index.html",
+              "outfall/gateway/site/app.js",
+              "outfall/gateway/site/styles.css",
+          ]
+          missing = [name for name in required if name not in names]
+          # PEP 639 places the file under dist-info/licenses/, not dist-info/.
+          licenses = [n for n in names if ".dist-info/" in n and n.endswith("/LICENSE")]
+          if not licenses:
+              missing.append("dist-info/licenses/LICENSE")
+          forbidden = [n for n in names if n.startswith(("tests/", "tools/")) or "__pycache__" in n]
+          print(f"{wheel}: {len(names)} files; license: {licenses}")
+          if missing or forbidden:
+              print(f"missing: {missing}", file=sys.stderr)
+              print(f"must not ship: {forbidden}", file=sys.stderr)
+              sys.exit(1)
+          EOF
+
       # The wheel is what users get, so it is exercised the way they get it:
       # installed into a clean environment, outside the checkout. This is the
       # check that caught `outfall train` raising ModuleNotFoundError and
@@ -61,6 +94,14 @@ jobs:
             python -c "import outfall; print('import ok', outfall.__version__)"
           uv run --isolated --with "$GITHUB_WORKSPACE"/python/dist/outfall-*.whl -- \
             outfall --help > /dev/null && echo "console script ok"
+
+      # The sdist is a separate artifact with a separate file list: it can build
+      # a wheel that works while itself omitting a file the build needs.
+      - name: The installed sdist has to work
+        run: |
+          cd /tmp
+          uv run --isolated --with "$GITHUB_WORKSPACE"/python/dist/outfall-*.tar.gz -- \
+            outfall --help > /dev/null && echo "sdist console script ok"
 
       - uses: actions/upload-artifact@v4
         with:

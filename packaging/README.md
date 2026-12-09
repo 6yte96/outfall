@@ -8,7 +8,7 @@ How outfall reaches a machine. One command, three artifacts
 
 | channel | state | blocked on |
 |---|---|---|
-| **PyPI + `uv`** | **ready** — `uv build` produces a wheel and an sdist, metadata is complete, `py.typed` ships, the console script runs from a clean venv, and `.github/workflows/release.yml` does all of that on a `v*` tag | a trusted publisher configured on PyPI for this repo (workflow `release.yml`, environment `pypi`), then push the tag |
+| **PyPI + `uv`** | **ready after the 0.3.0 packaging pass** — `uv build` produces a wheel and an sdist that both carry `LICENSE`, `twine check` passes, `py.typed` and the dashboard ship, the console script runs from a clean venv installed from either artifact, and `.github/workflows/release.yml` asserts all of that on a `v*` tag | a trusted publisher configured on PyPI for this repo (workflow `release.yml`, environment `pypi`), then push the tag |
 | **Homebrew tap** | formula drafted (`homebrew/outfall.rb`) | `brew update-python-resources` to generate `url`, `sha256` and the per-dependency `resource` blocks — which needs the sdist on PyPI first |
 | **winget** | **not viable yet** | a native installer. See below. |
 | native installers | not started | Phase 3's last item; needs signing and notarization |
@@ -65,6 +65,41 @@ already have uv, so they are the ones the installer is actually for.
   (`llama_release.PINNED_BUILD`) and fetched; vendoring it would make the wheel
   a C++ project.
 
+## Production package smoke
+
+The release workflow runs these; run them by hand before a tag when the packaging
+changed:
+
+```bash
+# 1. build and check the metadata
+cd python
+rm -rf dist && uv build
+uvx twine check dist/*
+
+# 2. the wheel, in a clean venv outside the checkout
+W=$(mktemp -d); python -m venv "$W/venv"
+"$W/venv/bin/pip" install dist/outfall-0.3.0-py3-none-any.whl
+"$W/venv/bin/outfall" --help
+"$W/venv/bin/pip" check
+"$W/venv/bin/python" -c "import outfall; print(outfall.__version__)"
+
+# 3. the sdist, the same way
+S=$(mktemp -d); python -m venv "$S/venv"
+"$S/venv/bin/pip" install dist/outfall-0.3.0.tar.gz
+"$S/venv/bin/outfall" --help
+"$S/venv/bin/pip" check
+
+# 4. the installed gateway, no worker, a minimal config
+"$W/venv/bin/outfall" serve --config /tmp/outfall-minimal.json --port 0 --api-key test-token
+# then, against the port it printed:
+#   /health, /dashboard, /dashboard/app.js  -> 200 (the real asset, not the fallback)
+#   /v1/models, /api/status                 -> 401 without the token, 200 with it
+```
+
+The full evidence from the 0.3.0 run — hashes, install matrix, server output,
+what still needs the GPU worker box or the PyPI publisher — is in
+[`REPORT-0.3.0.md`](REPORT-0.3.0.md).
+
 ## Releasing
 
 ```bash
@@ -73,11 +108,12 @@ git tag v0.3.0 && git push origin v0.3.0
 ```
 
 That runs `release.yml`: the full suite, ruff, mypy, a tag-vs-version check, `uv
-build`, an installed-wheel smoke test from outside the checkout, then `uv publish
---trusted-publishing always`. No API token lives in the repository — PyPI mints a
-short-lived one from the workflow's OIDC identity, which is also why the publisher
-has to be configured there first. Until it is, the publish job fails at its last
-step and nothing has been uploaded.
+build`, `twine check`, a wheel-content assertion (license, `py.typed`, dashboard;
+no tests or caches), installed-wheel and installed-sdist smoke tests from outside
+the checkout, then `uv publish --trusted-publishing always`. No API token lives in
+the repository — PyPI mints a short-lived one from the workflow's OIDC identity,
+which is also why the publisher has to be configured there first. Until it is,
+the publish job fails at its last step and nothing has been uploaded.
 
 The tag check is not ceremony: PyPI does not allow a version to be replaced, so a
 tag that disagrees with `pyproject.toml` burns a version number permanently.

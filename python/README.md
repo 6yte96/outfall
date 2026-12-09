@@ -71,7 +71,8 @@ pi --provider outfall --model router "design an exactly-once settlement ledger"
 ```
 
 `model: router` is the default: the worker tries first and escalates when it must.
-`model: local` forces the worker and never leaves the machine.
+`model: local` forces the worker and never leaves the machine. `model: guide`
+consults the frontier for a guide, and the worker applies it locally.
 
 ## What you get
 
@@ -96,17 +97,20 @@ pi --provider outfall --model router "design an exactly-once settlement ledger"
 
 ## Status
 
-`0.3.0` — early, and honest about it. Pure Python, 1014 tests, ruff + mypy strict
-clean. Verified end to end with pi: local answers, gated delegation (90.6 % of a
-4,574-character dossier stayed local, no PII in the crossed payload), worker-borrowed
-instructions on a failed tool, and a crossing ledger written before every call.
+`0.3.0` — early, and honest about it. Pure Python, 1,040 tests, ruff + mypy strict
+clean. Verified end to end with pi: local answers, gated delegation (in one
+recorded run on one synthetic task, 90.6 % of a 4,574-character dossier stayed
+local, with no PII in the crossed payload), worker-borrowed instructions on a
+failed tool, and a crossing ledger written before every call.
 
 The worker fine-tune is roadmap, not shipped: today's quality is whatever local
 model you point it at.
 
 ## Documentation
 
-The full docs live in the repository, `docs/`:
+Public docs live at <https://outfall.operivora.com>.
+
+If you are working from a source checkout, the same material is in `docs/`:
 
 - `STATUS.md` — what works, what is measured, what is next
 - `ARCHITECTURE-LENS.md` — the ownership thesis and the decisions behind the design
@@ -117,4 +121,4 @@ The full docs live in the repository, `docs/`:
 
 ## License
 
-See `LICENSE` in the repository.
+MIT. The license ships with the package (`LICENSE`).

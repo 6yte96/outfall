@@ -266,11 +266,51 @@ def test_the_declared_status_matches_what_the_readme_claims(pyproject: dict) -> 
 
 
 def test_the_project_links_somewhere_a_user_can_go(pyproject: dict) -> None:
+    """The source is private and there is no changelog, so neither is a public URL.
+
+    Every advertised link has to lead somewhere a user can actually go: the
+    public site, not a 404 or a login wall.
+    """
     urls = pyproject["project"]["urls"]
-    assert {"Homepage", "Repository", "Issues"} <= set(urls)
+    assert urls["Homepage"] == "https://outfall.operivora.com"
+    assert urls["Documentation"] == "https://outfall.operivora.com"
     for name, url in urls.items():
-        assert url.startswith("https://"), f"{name} is not https"
-        assert "6yte96/outfall" in url, f"{name} points at the wrong repo: {url}"
+        assert url.startswith("https://"), f"{name} is not https: {url}"
+        assert "github.com/6yte96" not in url, f"{name} leaks the private repository: {url}"
+        assert "changelog" not in url.lower(), f"{name} points at a changelog that does not exist: {url}"
+
+
+# ---------------------------------------------------------------------------
+# the published artifact's metadata
+# ---------------------------------------------------------------------------
+
+
+def test_the_license_is_mit_and_ships_with_the_package(pyproject: dict) -> None:
+    """An expression without the file is metadata only; PyPI shows no license text.
+
+    The canonical text lives at the repository root. The copy under `python/`
+    exists because the build root is `python/`, and this test is what keeps the
+    two byte-identical.
+    """
+    project = pyproject["project"]
+    assert project["license"] == "MIT"
+    assert "LICENSE" in project["license-files"]
+    packaged = (PYTHON_ROOT / "LICENSE").read_bytes()
+    canonical = (PYTHON_ROOT.parent / "LICENSE").read_bytes()
+    assert packaged == canonical, "python/LICENSE drifted from the repository LICENSE"
+
+
+def test_the_sdist_carries_the_license(pyproject: dict) -> None:
+    """A source distribution that cannot show its license is not redistributable."""
+    sdist = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]
+    assert "LICENSE" in sdist["include"]
+
+
+def test_the_readme_describes_this_release() -> None:
+    """Soft checks on the PyPI page: no stale count, and the guide id is real."""
+    readme = (PYTHON_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "1014" not in readme and "1,014" not in readme, "the README still carries the pre-0.3.0 test count"
+    assert "model: guide" in readme, "the harness quickstart does not name the guide id"
 
 
 def test_the_train_message_names_the_real_repository() -> None:

@@ -4,7 +4,8 @@ version = "0.3.0"
 description = "Local-first AI router: a local worker answers first, and anything that escalates is generalised on your machine before a frontier model sees it."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = [
     "llm",
     "router",
@@ -62,11 +63,8 @@ train = [
 [project.scripts]
 outfall = "outfall.cli:main"
 [project.urls]
-Homepage = "https://github.com/6yte96/outfall"
-Repository = "https://github.com/6yte96/outfall"
-Documentation = "https://github.com/6yte96/outfall/blob/master/docs/README.md"
-Issues = "https://github.com/6yte96/outfall/issues"
-Changelog = "https://github.com/6yte96/outfall/blob/master/docs/CHANGELOG.md"
+Homepage = "https://outfall.operivora.com"
+Documentation = "https://outfall.operivora.com"
 
 [dependency-groups]
 dev = [
@@ -88,7 +86,7 @@ packages = ["src/outfall"]
 # holds a 70 MB adapter tarball and dataset rows. Nobody installing the router
 # needs them, and a 70 MB source distribution is a download nobody asked for.
 [tool.hatch.build.targets.sdist]
-include = ["src/outfall", "README.md", "pyproject.toml"]
+include = ["src/outfall", "README.md", "LICENSE", "pyproject.toml"]
 exclude = ["tools", "tests", "dist"]
 
 [tool.pytest.ini_options]
