@@ -16,8 +16,8 @@ generated:
 
 ## Phase
 
-- 0.3.0 Hybrid Beta — code shots **SHIP** (BE-1/BE-3, 1,037 tests); scope
-  frozen; the worker box is the only external gate for the scorecard/E2E.
+- 0.3.0 Hybrid Beta — code **SHIP**; production package ready; Pi reference
+  customized. The worker box is the only external gate for the scorecard/E2E.
 
 ## Decisions
 
@@ -27,10 +27,8 @@ generated:
   intelligence; training is a later sandbox lifecycle. Cost/budget are
   operational.
 - 2026-12-06: product is an owned agent (worker + memory + constitution +
-  capabilities + provenance receipts), not another router/gateway/policy layer.
-  The universal base URL is the destination; the harness is the proving ground;
-  Pi is the reference client. Phase 1 blueprint: base URL first, Pi second; G3
-  external harness before G4 Pi.
+  capabilities + receipts), not another router/gateway; base URL first, Pi
+  second; G3 external harness before G4 Pi.
 - 2026-12-07: target stack — Linux/CUDA/vLLM + Qwen3-Coder-30B-A3B (256k; 512k
   optional server); macOS/MLX/Ollama + Qwen3.8-27B; Windows out; bake-off at G0.
 - 2026-12-07: runner packaging — two managed runners: **mistral.rs** (Rust/MIT,
@@ -46,9 +44,8 @@ generated:
 - 2026-12-08: component map — own the boundary/hybrid/base URL/gate/ledger/
   receipt; integrate Pi, Songe (learner), mistral.rs/vLLM, Qwen; Logits
   optional; everything else watch/BYO. Phase-1 component freeze.
-- 2026-12-08: Interoperable Context (OpenAI/Microsoft/Nvidia/Notion) validates
-  portable skills/docs but leaves memories out; Outfall pillar = owned portable
-  memory/rules/receipts + AGENTS.md/Agent Skills/MCP; 0.4.0 context export.
+- 2026-12-08: Interoperable Context validates portable skills/docs, leaves
+  memories out; Outfall owns portable memory/rules/receipts; 0.4.0 export.
 - 2026-12-08: 0.3.0 = **Hybrid Beta** (boundary + `model: guide` + delegate)
   with a **proper worker**; 5-day sprint, target Dec 12. Pi package/Songe/
   context export = 0.4.0. The phi4-mini 37.5 % is the demo baseline.
@@ -60,8 +57,11 @@ generated:
   scorecard is a gate. The tag moves if the worker gate moves; no boundary-only,
   no demo worker under the hybrid name.
 - 2026-12-09: BE-1 (guide route, Pi, private 400) and BE-3 (OpenAI eval adapter)
-  **SHIP**; QA re-check closed the P2/P3s; 1,037 tests; code `d4a6a3e`; QA
-  report `docs/team/test-report.md`.
+  **SHIP**; QA re-check closed the P2/P3s; 1,037 code tests; code `d4a6a3e`.
+- 2026-12-09: production package — LICENSE in wheel/sdist, public URLs, twine
+  PASS, **1,040 tests**; `packaging/REPORT-0.3.0.md`. Pi coding-agent CLI =
+  harness; `pi-outfall` extension (no fork) adds status/receipts/mode/private;
+  tested on Pi 1.6.0.
 
 ## Constraints
 
@@ -78,19 +78,19 @@ generated:
 - 2026-12-09: code `d4a6a3e` — guide route, private refusal (marker/
   defaultPrivate, stream/non-stream), catalog dedupe, OpenAI eval adapter; 1,037
   tests.
+- 2026-12-09: package `83ddcc7` (license/URLs/twine, 1,040 tests); Pi extension
+  `pi-outfall` at `~/.pi/agent/extensions` (own repo `e174765`).
 - Docs: ADR-001, contracts, threat-model, test-plan, the 0.3.0 plan, the worker
   runbook; scope lock rewritten 2026-12-09; site/PyPI handoffs.
-- 2026-12-09: pre-code snapshot (540 KB) at
-  `/home/byte/Area_51/out-fall/outfall-plan-archive/2026-12-09/`; code now
-  committed (`d4a6a3e`); profile warm-up kit in
-  `~/6yte96/projects/outfall/warmup/`.
+- 2026-12-09: snapshot at
+  `/home/byte/Area_51/out-fall/outfall-plan-archive/2026-12-09/`; code/package
+  committed; warm-up kit in `~/6yte96/projects/outfall/warmup/`.
 
 ## Tests
 
-- 1,037 pytest passed (2026-12-09, 61.6 s); ruff + mypy strict clean.
-- QA re-check: **SHIP**, no P0/P1; P2/P3 closed. `docs/team/test-report.md`.
-- Wheel rebuilt at `097d4fe`; clean-install; `connect pi` now lists `guide`.
-- CI PRs #3/#4: 3.12/3.13/3.14 + build green.
+- 1,040 pytest passed (2026-12-09, 61.4 s); ruff + mypy strict clean.
+- QA code-shot **SHIP**; package report `packaging/REPORT-0.3.0.md`; Pi
+  extension loaded on 1.6.0 and exercised against a live gateway.
 
 ## Risks
 
@@ -98,19 +98,20 @@ generated:
 - Worker host **not here on Dec 9**; 80 GB for 256k, 24 GB only 16–32k; a rented
   host moves the private context off-machine (`threat-model.md`); the scorecard
   is the critical path. If not serving by Dec 10, the tag moves.
+- Pi provider in `~/.pi` still lists router/local; rerun `outfall connect pi`
+  with the current base URL to add guide.
 - Story drift: lead with owned agent/control, not personalized model/cost.
 - GTM: no named case; warm-up kit ready; waitlist still live.
 
 ## Next
 
-- **Dec 9:** code SHIP and committed (`d4a6a3e`); PyPI publisher; box bring-up
-  if live; wheel/Pi verified.
+- **Dec 9:** code SHIP; package `83ddcc7`; Pi extension installed; PyPI
+  publisher; box bring-up if live.
 - **Dec 10:** scorecard; Pi/opencode; delegate + guide; private/no-provider; fix
   only blockers. **Date rule:** box not serving by end of Dec 10 → tag moves,
   scope does not.
 - **Dec 11:** hybrid E2E; QA; release notes; site staging; tag rehearsal;
   go/no-go. **Dec 12:** tag, PyPI, GitHub release, page, post.
-- **0.4.0:** Pi → Outfall → Songe → vLLM/mistral.rs; Sous Labs; G0 paused.
 
 ## Approval
 
@@ -123,7 +124,7 @@ generated:
 | Gate   | Decision | Date       | Evidence                                             |
 | ------ | -------- | ---------- | ---------------------------------------------------- |
 | scope  | approved | 2026-12-09 | scope lock frozen: hybrid + proper worker; 0.4.0 out |
-| stack  | approved | 2026-12-09 | 1,037 tests; guide/adapter SHIP (QA)                 |
+| stack  | approved | 2026-12-09 | 1,040 tests; package + Pi SHIP                       |
 | deploy | pending  |            | PyPI publisher, clean-machine verdict, site swap     |
 | ship   | pending  |            | lead release call after the verdict                  |
 
@@ -132,6 +133,8 @@ generated:
 
 - 2026-12-09: 0.3.0 scope frozen; BE-1/BE-3 SHIP (1,037); QA closed P2/P3; code
   `d4a6a3e`; snapshot 540 KB; tag moves if worker gate moves.
+- 2026-12-09: production package 1,040 tests, twine PASS; Pi extension
+  `pi-outfall` tested; no fork.
 - 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook;
   pre-box plan (guide route, eval adapter, Pi recipe).
 - 2026-12-07: Logits evaluated as provider/training partner, not runner;
@@ -145,8 +148,6 @@ generated:
   compete.
 - 2026-12-08: 0.3.0 Hybrid Beta + proper worker (vLLM/Qwen3-Coder-30B-A3B);
   5-day sprint, target Dec 12.
-- 2026-12-07: GTM grab from Logits — security buyer + developer champion,
-  demo/case/evidence, what-you-keep, owned-agent category.
 - 2026-12-07: model/OS/runner brief; runner packaging (mistral.rs portable, vLLM
   target; llama.cpp rejected after demo); Freehand evaluated as G3 candidate,
   not reference.

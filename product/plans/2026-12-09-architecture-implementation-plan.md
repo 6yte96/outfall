@@ -10,7 +10,7 @@ one independent verification; no new components, no new dependencies.
 |---|---|
 | Branch / HEAD | `release/0.3.0` / `097d4fe` |
 | Version | `0.3.0`, Python >= 3.12 |
-| Tests | 1,014 green (2026-12-08, 59.5 s); ruff + mypy strict clean |
+| Tests | 1,040 green (2026-12-09); ruff + mypy strict clean |
 | Wheel | builds; clean-venv install; `outfall --help`; version 0.3.0 |
 | `guide` route | **missing**: `resolve.py` has no `ask` kind; `/v1/models` has no `guide`; `connect pi` writes `router`, `local` only |
 | Private + guide | the router's ask dispatch already checks `private`, but returns a normal completion through `_stay`, not the contract's 400 |
@@ -154,7 +154,7 @@ uv run ruff check src tests
 uv run mypy src
 ```
 
-Pass: new tests green; 1,014 + new green; ruff/mypy clean; no unrelated diff.
+Pass: new tests green; 1,040 green; ruff/mypy clean; no unrelated diff.
 
 ## 3. Shot 2 — BE-3: the OpenAI eval adapter
 
@@ -256,7 +256,7 @@ are release execution, not code. They gate the tag; they do not change this plan
 | `guide` resolves | `pytest tests/hybrid_surface_test.py` | `ask` kind; models entry |
 | private + guide | same | 400; no provider call |
 | Pi lists guide | `pytest tests/connect_pi_test.py` | `router, local, guide` |
-| full suite | `pytest -q` | 1,014 + new green |
+| full suite | `pytest -q` | 1,040 green |
 | types/lint | `ruff`, `mypy` | clean |
 | adapter | adapter test + fake server | native call scored; prose prose |
 | live worker | runbook | scorecard, hybrid E2E (box) |
@@ -312,7 +312,7 @@ separate release gates.
   follow-up closed them: marker **and** `privacy.defaultPrivate`, stream and
   non-stream, are 400 before SSE; no-teacher is a normal 200 completion; the
   catalog dedupes; malformed native arguments score as a miss. Architect rerun:
-  **1,037** full, ruff clean, mypy clean. QA re-check is the open item.
+  **1,040** full, ruff clean, mypy clean. QA re-check is the open item.
 - The code scope is the gateway/router/CLI/evaluator files and their tests. The
   docs changes in the working tree predate the shots and are not part of the
   code verdict.

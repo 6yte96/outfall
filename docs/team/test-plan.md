@@ -26,7 +26,7 @@ has a command and an artifact; a claim without one is not a pass.
 
 ``` bash
 cd python
-uv run pytest -q                 # 1,014 + the new guide surface tests
+uv run pytest -q                 # 1,040
 uv run ruff check src tests
 uv run mypy src
 ```

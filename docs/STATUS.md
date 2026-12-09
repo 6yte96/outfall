@@ -50,7 +50,7 @@ Everything below was run, not argued.
 
 | area | state | pinned by |
 |---|---|---|
-| suite | **1014 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
+| suite | **1,040 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
 | lint / types | `ruff` clean, `mypy --strict` clean, 87 source files | `ruff check src tests`, `mypy src` |
 | permission boundary | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused; a brief pointing at uncarried material is repaired or refused | `handover_test.py`, `brief_test.py` |
 | crossing record | prepared line with the exact sanitized payload before every call; an unwritable ledger blocks the crossing | `crossing_test.py` |
@@ -122,7 +122,7 @@ Still before the tag:
 ## Repo state
 
 - Branch **`release/0.3.0`**; `master` is green.
-- **1014 tests**, `ruff` clean, `mypy --strict` clean.
+- **1,040 tests**, `ruff` clean, `mypy --strict` clean.
 - CI runs in `python/`: 3.12/3.13/3.14 + build green on PRs #3/#4.
   `.github/workflows/release.yml` builds and verifies the wheel on a `v*` tag,
   and refuses a tag that disagrees with `pyproject.toml`.
@@ -130,7 +130,7 @@ Still before the tag:
 - State is single-process files (quota, audit, request log, decision log,
   crossings). Fine for one gateway.
 - Wheel proof is in `product/releases/0.3.0.md` and `docs/team/state.md`; the
-  Python suite is the same hermetic 1014-test suite.
+  Python suite is the same hermetic 1,040-test suite.
 
 ## Next, in order
 
@@ -186,7 +186,7 @@ release call.
 
 ```bash
 cd python
-uv run pytest -q                 # 1014 passed
+uv run pytest -q                 # 1,040 passed
 uv run ruff check src tests
 uv run mypy src                  # strict
 
