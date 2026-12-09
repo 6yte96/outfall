@@ -16,8 +16,8 @@ generated:
 
 ## Phase
 
-- 0.3.0 Hybrid Beta — code **SHIP**; production package ready; Pi reference
-  customized. The worker box is the only external gate for the scorecard/E2E.
+- 0.3.0 Hybrid Beta — code/package/Pi and the free-model E2E are done; the GPU
+  worker is the only gate for the measured scorecard and the live hybrid E2E.
 
 ## Decisions
 
@@ -29,18 +29,8 @@ generated:
 - 2026-12-06: product is an owned agent (worker + memory + constitution +
   capabilities + receipts), not another router/gateway; base URL first, Pi
   second; G3 external harness before G4 Pi.
-- 2026-12-07: target stack — Linux/CUDA/vLLM + Qwen3-Coder-30B-A3B (256k; 512k
-  optional server); macOS/MLX/Ollama + Qwen3.8-27B; Windows out; bake-off at G0.
-- 2026-12-07: runner packaging — two managed runners: **mistral.rs** (Rust/MIT,
-  portable/package) and **vLLM** (target server); other OpenAI-compatible
-  endpoints are BYO, not managed; llama.cpp rejected after the demo; no hard
-  dependency; wheel pure Python.
-- 2026-12-07: Freehand = G3 external harness, not reference; Logits = optional
-  provider/training partner/competitor, not a runner; GTM buyer = security/
-  platform owner + developer champion, demo/case/evidence/what-you-keep, no
-  cost-first.
-- 2026-12-08: Songe = local continual-learning proxy (Apache-2.0); fills the
-  personalization gap; integrate/partner vs compete; 0.4.0.
+- 2026-12-07: Linux/vLLM/Qwen3-Coder-30B-A3B (256k), Mac/MLX; Windows out;
+  mistral.rs portable; llama.cpp rejected; Freehand G3, Logits optional.
 - 2026-12-08: component map — own the boundary/hybrid/base URL/gate/ledger/
   receipt; integrate Pi, Songe (learner), mistral.rs/vLLM, Qwen; Logits
   optional; everything else watch/BYO. Phase-1 component freeze.
@@ -62,6 +52,10 @@ generated:
   PASS, **1,040 tests**; `packaging/REPORT-0.3.0.md`. Pi coding-agent CLI =
   harness; `pi-outfall` extension (no fork) adds status/receipts/mode/private;
   tested on Pi 1.6.0.
+- 2026-12-09: free-model E2E (OpenRouter, free only): tool turn, guide (`ask`
+  168/168), delegate (`delegation` 553/553, ~130 s) pass; tool-turn delegate
+  falls back; paid Qwen target 402; free pools 429. GPU justified.
+  `product/handoffs/2026-12-09-free-model-e2e.md`.
 
 ## Constraints
 
@@ -91,6 +85,8 @@ generated:
 - 1,040 pytest passed (2026-12-09, 61.4 s); ruff + mypy strict clean.
 - QA code-shot **SHIP**; package report `packaging/REPORT-0.3.0.md`; Pi
   extension loaded on 1.6.0 and exercised against a live gateway.
+- Free-model E2E: Pi tool turn read/execute/summarize; guide ask 168/168;
+  delegate 553/553 (~130 s); tool-turn delegate fallback; free 429s.
 
 ## Risks
 
@@ -100,13 +96,15 @@ generated:
   is the critical path. If not serving by Dec 10, the tag moves.
 - Pi provider in `~/.pi` still lists router/local; rerun `outfall connect pi`
   with the current base URL to add guide.
+- Free API is rate-limited/slow; the exact Qwen target is paid (402). The
+  tool-turn delegate fallback is the worker-quality gap the GPU closes.
 - Story drift: lead with owned agent/control, not personalized model/cost.
 - GTM: no named case; warm-up kit ready; waitlist still live.
 
 ## Next
 
-- **Dec 9:** code SHIP; package `83ddcc7`; Pi extension installed; PyPI
-  publisher; box bring-up if live.
+- **Dec 9:** code SHIP; package `83ddcc7`; Pi extension installed; free-model
+  E2E done; PyPI publisher; box bring-up if live.
 - **Dec 10:** scorecard; Pi/opencode; delegate + guide; private/no-provider; fix
   only blockers. **Date rule:** box not serving by end of Dec 10 → tag moves,
   scope does not.
@@ -124,7 +122,7 @@ generated:
 | Gate   | Decision | Date       | Evidence                                             |
 | ------ | -------- | ---------- | ---------------------------------------------------- |
 | scope  | approved | 2026-12-09 | scope lock frozen: hybrid + proper worker; 0.4.0 out |
-| stack  | approved | 2026-12-09 | 1,040 tests; package + Pi SHIP                       |
+| stack  | approved | 2026-12-09 | 1,040 tests; package/Pi/free E2E                     |
 | deploy | pending  |            | PyPI publisher, clean-machine verdict, site swap     |
 | ship   | pending  |            | lead release call after the verdict                  |
 
@@ -134,7 +132,8 @@ generated:
 - 2026-12-09: 0.3.0 scope frozen; BE-1/BE-3 SHIP (1,037); QA closed P2/P3; code
   `d4a6a3e`; snapshot 540 KB; tag moves if worker gate moves.
 - 2026-12-09: production package 1,040 tests, twine PASS; Pi extension
-  `pi-outfall` tested; no fork.
+  `pi-outfall` tested; free-model E2E: tool/guide/delegate pass, tool-turn
+  delegate falls back, GPU justified.
 - 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook;
   pre-box plan (guide route, eval adapter, Pi recipe).
 - 2026-12-07: Logits evaluated as provider/training partner, not runner;
