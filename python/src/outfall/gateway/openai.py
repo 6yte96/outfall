@@ -39,6 +39,7 @@ from .util import (
     json_dumps,
     num,
     oai_error,
+    private_ask_refusal,
     pump_until_done,
     result_error,
     route_summary,
@@ -525,6 +526,12 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     temperature = num(body.get("temperature"))
     temperature = float(temperature) if temperature is not None else None
     target = to_target(resolve_model(model, gw.router))
+    effective_private = private or gw.router.default_private
+    refusal = private_ask_refusal(effective_private, target)
+    if refusal:
+        # Before the non-stream branch *and* the SSE generator: a stream must
+        # not start a 200 and then report this as an error frame.
+        return JSONResponse(oai_error(400, refusal, "invalid_request_error"), status_code=400)
     chat_id = f"chatcmpl-{uuid.uuid4()}"
     # OpenAI's `created` is Unix epoch seconds. The event loop's clock is
     # monotonic and starts near zero at process boot, so clients that store or

@@ -774,11 +774,14 @@ class Outfall:
             return str(explicit)
         return f"{config.source_path}.crossings.jsonl"
 
-    def _private_default(self, requested: bool) -> bool:
-        if requested:
-            return True
+    @property
+    def default_private(self) -> bool:
+        """Whether the config marks every request private by default."""
         privacy = self.config.privacy
         return bool(privacy.default_private) if privacy is not None else False
+
+    def _private_default(self, requested: bool) -> bool:
+        return requested or self.default_private
 
     def _rebuild_privacy(self) -> None:
         p = self.config.privacy
@@ -1304,12 +1307,17 @@ class Outfall:
 
         if opts.target and opts.target.get("mode") == "ask":
             if private:
-                return self._stay(
-                    task_id=task_id,
-                    text=PRIVATE_FALLBACK,
-                    reason="private",
-                    track=track,
+                # The gateway only surfaces `status` when an error event is
+                # present (`result_error`), so the 400 needs this line the same
+                # way every other refused turn in this file carries one.
+                msg = "private mode forbids the teacher path"
+                track(create_event("error", {"error": msg}))
+                return ChatResult(
+                    text=msg,
                     events=events,
+                    cost_tracker=self.cost_tracker,
+                    status=400,
+                    task_id=task_id,
                     private=True,
                 )
             result = await self._user_ask(task, opts, track, events)
@@ -3519,6 +3527,26 @@ class Outfall:
                 msg = "No remote provider configured — no teacher available."
             else:
                 msg = "ASK failed — the teacher did not answer."
+            if not self._build_teacher_chain(task):
+                # Nothing to try is a product outcome, not a failed call: the
+                # message is the answer, so it travels as normal completion text
+                # (no error-shaped body) and the event says fallback.
+                track(
+                    create_event(
+                        "fallback",
+                        {
+                            "from": "ask",
+                            "to": "worker" if self.local else "none",
+                            "reason": "no teacher available",
+                        },
+                    )
+                )
+                return ChatResult(
+                    text=msg,
+                    events=events,
+                    cost_tracker=self.cost_tracker,
+                    status=200,
+                )
             track(create_event("error", {"error": msg}))
             return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
         if out.get("from_knowledge"):

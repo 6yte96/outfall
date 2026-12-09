@@ -851,6 +851,7 @@ class LlmGateway:
 
     def model_catalog(self) -> list[dict]:
         out: list[dict] = [{"id": "router", "provider": "router", "local": False}]
+        out.append({"id": "guide", "provider": "outfall", "local": False})
         if self.router.local and self.router.local.model_id:
             out.append({"id": self.router.local.model_id, "provider": "local", "local": True})
         for p in self.router.config.providers:
@@ -860,6 +861,16 @@ class LlmGateway:
                 out.append({"id": mdl, "provider": p.name, "local": False})
             if p.default_model and p.default_model not in p.models:
                 out.append({"id": p.default_model, "provider": p.name, "local": False})
+        # First occurrence wins: the capability ids come first, so a worker or
+        # provider literally named `guide` cannot duplicate it in the catalog.
+        seen: set[str] = set()
+        unique: list[dict] = []
+        for entry in out:
+            if entry["id"] in seen:
+                continue
+            seen.add(entry["id"])
+            unique.append(entry)
+        out = unique
         for entry in out:
             profile = profile_for(str(entry["id"]))
             if profile is not None:

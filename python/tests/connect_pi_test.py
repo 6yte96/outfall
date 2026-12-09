@@ -203,6 +203,17 @@ async def test_connect_pi_writes_a_callable_provider(tmp_path, capsys) -> None:
     assert "next:       pi --provider outfall --model router" in out
 
 
+async def test_connect_pi_defaults_to_router_local_guide(tmp_path) -> None:
+    path = tmp_path / "models.json"
+    await connect.main(
+        ["pi", "--api-key", "k", "--pi-config", str(path), "--context", "4096"]
+    )
+    document = json.loads(path.read_text(encoding="utf-8"))
+    provider = document["providers"]["outfall"]
+    assert [m["id"] for m in provider["models"]] == ["router", "local", "guide"]
+    assert provider["models"][2]["name"] == "Outfall guide (frontier consult)"
+
+
 async def test_connect_pi_print_writes_nothing(tmp_path, capsys) -> None:
     path = tmp_path / "models.json"
     await connect.main(

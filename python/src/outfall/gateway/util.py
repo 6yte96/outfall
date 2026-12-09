@@ -76,6 +76,23 @@ def anthropic_error(status: int, message: str, error_type: str = "invalid_reques
     return {"type": "error", "error": {"type": error_type, "message": message}}
 
 
+#: The one refusal message for a private request that named the teacher path.
+#: Shared so the three wire surfaces cannot drift on the wording.
+PRIVATE_ASK_MESSAGE = "private mode forbids the teacher path"
+
+
+def private_ask_refusal(private: bool, target: dict[str, Any]) -> str | None:
+    """The 400 message when a private request asked for `guide`, else None.
+
+    Each surface checks this after resolving the target and parsing the private
+    marker, and before its non-stream branch or SSE generator: a refusal must
+    be a JSON 400, never a 200 stream carrying an error frame.
+    """
+    if private and target.get("mode") == "ask":
+        return PRIVATE_ASK_MESSAGE
+    return None
+
+
 def split_chunks(text: str, size: int = 32) -> list[str]:
     if size <= 0:
         return [text]

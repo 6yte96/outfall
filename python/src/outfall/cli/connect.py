@@ -142,6 +142,7 @@ def provider_block(
     labels = {
         "router": "Outfall router (worker-first)",
         "local": "Outfall local (worker only)",
+        "guide": "Outfall guide (frontier consult)",
     }
     return {
         "name": "Outfall",
@@ -351,7 +352,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         base_url=url,
         api_key=api_key,
         api_key_env=api_key_env,
-        models=models or ["router", "local"],
+        models=models or ["router", "local", "guide"],
         context_window=n_ctx,
         max_tokens=max_tokens,
         pi_window=pi_window,

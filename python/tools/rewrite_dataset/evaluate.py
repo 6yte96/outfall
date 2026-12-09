@@ -78,6 +78,12 @@ class RowResult:
     leaked: list[str] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)
     output: str = ""
+    # Live-call telemetry, filled by the OpenAI adapter when the host reports
+    # it. A scored prediction has none of these, so the defaults keep every
+    # existing row (and the offline tests) unchanged.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    elapsed_ms: int | None = None
 
     @property
     def passed(self) -> bool:
@@ -298,6 +304,22 @@ def _select_rows(
     return rows[:limit] if limit else rows
 
 
+def _select_chat_rows(dataset: Path, kinds: set[str] | None, limit: int | None) -> list[dict]:
+    """Rows a chat endpoint can score: they carry `messages` and `tools`.
+
+    The opposite of `_select_rows(rendered=False)` on purpose. A completion
+    host is handed stored bytes and never sees `messages`; a chat endpoint is
+    handed the conversation and the tool definitions. The six-tool rows carry a
+    rendered `prompt` as well, so filtering on `prompt` would exclude exactly
+    the release fixture.
+    """
+    rows = [json.loads(line) for line in dataset.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [r for r in rows if r.get("messages") and r.get("tools")]
+    if kinds:
+        rows = [r for r in rows if r["kind"] in kinds]
+    return rows[:limit] if limit else rows
+
+
 def run_ollama(
     dataset: Path,
     model: str,
@@ -441,6 +463,87 @@ def run_completions(
     return results
 
 
+def _tool_calls_as_text(message: dict) -> str:
+    """Native OpenAI tool calls → the protocol payload the scorer parses.
+
+    The scorer reads the worker's own wire format (a bare JSON array of
+    ``{"name", "arguments"}``), so a host that answers natively is converted
+    here, once, instead of teaching the scorer a second shape.
+    """
+    calls = message.get("tool_calls") or []
+    if not calls:
+        return ""
+    payload = []
+    for c in calls:
+        function = c["function"]
+        try:
+            arguments = json.loads(function["arguments"] or "{}")
+        except (json.JSONDecodeError, TypeError):
+            # A host that emits malformed arguments must not abort the whole
+            # eval: return text the parser cannot read as a call, so the row is
+            # a scored miss like any other bad reply.
+            return f"invalid tool call: {function.get('name')} returned malformed arguments"
+        payload.append({"name": function["name"], "arguments": arguments})
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def run_openai(
+    dataset: Path,
+    model: str,
+    base_url: str,
+    api_key: str,
+    limit: int | None = None,
+    kinds: set[str] | None = None,
+    required: bool = False,
+) -> list[RowResult]:
+    """Score rows against an OpenAI-compatible chat endpoint.
+
+    This is the worker host's native arm: vLLM speaks OpenAI, so the dataset's
+    ``messages`` and ``tools`` go out as the service's own protocol and the
+    reply is read back through the parser the router uses. ``required`` is the
+    constrained arm and applies to ``tool_call`` rows only — forcing a call on
+    a turn that calls for prose would measure the constraint, not the model.
+    """
+    import httpx
+
+    rows = _select_chat_rows(dataset, kinds, limit)
+    results: list[RowResult] = []
+    headers = {"Authorization": f"Bearer {api_key}"}
+    with httpx.Client(timeout=300) as client:
+        for row in rows:
+            body: dict[str, Any] = {
+                "model": model,
+                "messages": row["messages"],
+                "tools": row["tools"],
+                "tool_choice": (
+                    "required" if required and row["kind"] == "tool_call" else "auto"
+                ),
+                "parallel_tool_calls": False,
+                "temperature": 0.0,
+                "max_tokens": 400,
+            }
+            t0 = time.perf_counter()
+            resp = client.post(
+                f"{base_url.rstrip('/')}/chat/completions", json=body, headers=headers
+            )
+            resp.raise_for_status()
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            data = resp.json()
+            message = data["choices"][0]["message"]
+            text = _tool_calls_as_text(message) or (message.get("content") or "")
+            result = score_row(row, _extract(text))
+            usage = data.get("usage") or {}
+            result.prompt_tokens = usage.get("prompt_tokens")
+            result.completion_tokens = usage.get("completion_tokens")
+            result.elapsed_ms = elapsed_ms
+            results.append(result)
+            print(
+                f"  [{len(results)}/{len(rows)}] {row['seed_key']:<26} {elapsed_ms / 1000:5.1f}s",
+                flush=True,
+            )
+    return results
+
+
 def run_ollama_raw(
     dataset: Path,
     model: str,
@@ -485,13 +588,14 @@ def main() -> None:
     ap.add_argument("--model", help="run a live eval against this model")
     ap.add_argument(
         "--provider",
-        choices=("completions", "ollama", "ollama-raw"),
+        choices=("completions", "ollama", "ollama-raw", "openai"),
         default="completions",
         # The default is the runtime the product serves. It used to be `ollama`,
         # which is how a stock model came out at 50.0 here and 37.5 on the host
         # the worker actually runs on — a default that measures a different
         # runtime is a default that moves the release bar (R29).
         help="a raw completions host — the worker's real runtime and the default; "
+        "`openai` is the same worker on vLLM's native chat endpoint; "
         "`ollama` (/api/chat, prompt-era rows) and `ollama-raw` (/api/generate) are "
         "kept as comparison rigs only, since Ollama is not a worker host",
     )
@@ -499,6 +603,17 @@ def main() -> None:
     # ports and an unset --base-url silently pointing at the other one is a
     # whole eval spent talking to nothing.
     ap.add_argument("--base-url", default=None)
+    ap.add_argument(
+        "--api-key",
+        default="",
+        help="bearer key for --provider openai (vLLM's --api-key, if it has one)",
+    )
+    ap.add_argument(
+        "--required",
+        action="store_true",
+        help="--provider openai only: send tool_choice=required on tool_call rows "
+        "(the constrained arm); prose rows stay on auto",
+    )
     ap.add_argument(
         "--grammar",
         action="store_true",
@@ -522,7 +637,12 @@ def main() -> None:
         return
 
     if args.base_url is None:
-        args.base_url = "http://127.0.0.1:8899/v1" if args.provider == "completions" else "http://localhost:11434"
+        if args.provider == "completions":
+            args.base_url = "http://127.0.0.1:8899/v1"
+        elif args.provider == "openai":
+            args.base_url = "http://127.0.0.1:8000/v1"
+        else:
+            args.base_url = "http://localhost:11434"
     if args.grammar and args.provider != "completions":
         ap.error("--grammar only applies to --provider completions (the worker's real runtime)")
     arm = " + grammar" if args.grammar else ""
@@ -530,6 +650,16 @@ def main() -> None:
     if args.provider == "completions":
         results = run_completions(
             args.dataset, args.model, args.base_url, args.limit, kinds=kinds, grammar=args.grammar
+        )
+    elif args.provider == "openai":
+        results = run_openai(
+            args.dataset,
+            args.model,
+            args.base_url,
+            args.api_key,
+            args.limit,
+            kinds=kinds,
+            required=args.required,
         )
     elif args.provider == "ollama-raw":
         results = run_ollama_raw(args.dataset, args.model, args.base_url, args.limit, kinds=kinds)

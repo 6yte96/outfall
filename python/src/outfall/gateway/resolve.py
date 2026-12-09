@@ -23,6 +23,10 @@ def resolve_model(model: str | None, router: Any) -> TargetResolution:
 
     if not m or lower == "router":
         return TargetResolution(kind="auto")
+    # `guide` is the advertised consult id; `ask` is a hidden alias. Checked
+    # before the worker and provider ids so neither can shadow the capability.
+    if lower in ("guide", "ask"):
+        return TargetResolution(kind="ask")
     if lower == "local" and router.local:
         return TargetResolution(kind="worker")
     if router.local and router.local.model_id and lower == router.local.model_id.lower():
@@ -46,6 +50,8 @@ def resolve_model(model: str | None, router: Any) -> TargetResolution:
 
 
 def to_target(r: TargetResolution) -> TargetHint:
+    if r.kind == "ask":
+        return {"mode": "ask"}
     if r.kind == "remote":
         return {"mode": "remote", "provider": r.provider, "model": r.model}
     if r.kind == "worker":

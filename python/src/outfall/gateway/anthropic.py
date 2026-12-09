@@ -35,6 +35,7 @@ from .util import (
     finish_reason,
     json_dumps,
     num,
+    private_ask_refusal,
     pump_until_done,
     result_error,
     route_summary,
@@ -624,6 +625,12 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
     temperature = num(body.get("temperature"))
     temperature = float(temperature) if temperature is not None else None
     target = to_target(resolve_model(model, gw.router))
+    effective_private = private or gw.router.default_private
+    refusal = private_ask_refusal(effective_private, target)
+    if refusal:
+        # Before the non-stream branch *and* the SSE generator: a stream must
+        # not start a 200 and then report this as an error frame.
+        return JSONResponse(anthropic_error(400, refusal), status_code=400)
     msg_id = f"msg_{uuid.uuid4()}"
     before = tokens_before(gw.router)
     opts = dict(
