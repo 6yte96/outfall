@@ -14,4 +14,6 @@ One project, one production surface.
 
 ## Runbooks
 
+- [Worker host — vLLM / Qwen3-Coder-30B-A3B](operations/runbooks/worker-host.md)
+
 ## Incidents

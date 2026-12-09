@@ -73,21 +73,25 @@ Everything below was run, not argued.
 
 ## The two numbers
 
-**Worker: `six_tool_call%` = 37.5** on stock phi4-mini (llama.cpp, 16 GB, 30 rows).
-The bar is **> 80 %** on the same rows and host, with `tool_result%`,
-`no_tool_needed%` and `tool_absent%` unregressed. Ollama scores the same model at
-50.0, which is why the bar is measured on the runtime the product serves.
+**Worker: `six_tool_call%` = 37.5** on the demo worker — stock phi4-mini
+(llama.cpp, 16 GB, 30 rows). The beta re-measures on the proper worker
+(Qwen3-Coder-30B-A3B on vLLM); the bar stays **> 80 %** on the same rows, with
+`tool_result%`, `no_tool_needed%` and `tool_absent%` unregressed. The demo
+number stays published until the proper run replaces it
+(`product/handoffs/2026-12-08-proper-worker-scorecard.md`).
 
 **Gate: 0 leaks and 0 over-redactions** on the privacy corpus, both asserted at
 zero. A pattern change that hides more context fails the suite; so does one that
 starts mangling prose.
 
-## Current work: 0.3.0 — the Boundary Beta, wheel-first
+## Current work: 0.3.0 — the Hybrid Beta, wheel-first
 
-The release is the **installable wheel and the boundary engine**. The worker
-fine-tune is a separate bet and does not gate 0.3.0. The lead's direction is
-recorded in `docs/team/state.md` (2026-12-06) and the release brief is
-`product/releases/0.3.0.md`.
+The release is the **installable hybrid**: the boundary, a real worker on vLLM
+(Qwen3-Coder-30B-A3B), and consult/delegate on one base URL. The worker
+fine-tune is a separate bet; the stock proper worker's measured score gates
+0.3.0's quality claim. The lead's direction is in `docs/team/state.md`; the
+release lock is `product/releases/2026-12-08-0.3.0-lock.md` and the worker
+scorecard is `product/handoffs/2026-12-08-proper-worker-scorecard.md`.
 
 Shipped into the release branch:
 
@@ -102,13 +106,17 @@ Shipped into the release branch:
 
 Still before the tag:
 
-1. **PyPI pending publisher** — the lead owns the account; runbook in
+1. **The proper worker scorecard** — vLLM + Qwen3-Coder-30B-A3B; six-tool
+   ≥ 80 %, other rates unregressed, ≥ 20× tok/s; runtime named.
+2. **The hybrid E2E** — `model: guide` + delegate on one harness, with the
+   ledger; `product/plans/2026-12-08-hybrid-beta-contract.md`.
+3. **PyPI pending publisher** — the lead owns the account; runbook in
    `product/handoffs/2026-12-06-pypi-publisher-runbook.md`.
-2. **Clean-machine QA acceptance** on the wheel — `docs/USER-JOURNEY.md` §6
+4. **Clean-machine QA acceptance** on the wheel — `docs/USER-JOURNEY.md` §6
    #1–#5.
-3. **The site swap** — `outfall-site` moves from the waitlist to the install
+5. **The site swap** — `outfall-site` moves from the waitlist to the install
    action; `product/handoffs/2026-12-06-0.3.0-wheel-first-handoff.md`.
-4. **The release call and `v0.3.0` tag** — only after the verdict and the
+6. **The release call and `v0.3.0` tag** — only after the verdict and the
    publisher exist.
 
 ## Repo state
@@ -135,7 +143,8 @@ Still before the tag:
 4. **Tag and publish** — `v0.3.0` only after the verdict and publisher exist;
    then the 7-day review.
 5. **The worker fine-tune** — a separate bet. There is no tuned adapter; the
-   worker is stock at 37.5. The release does not wait for it.
+   beta runs the stock proper worker and must clear the scorecard. The release
+   does not wait for a tuned adapter.
 6. **Then** M12 (agent-to-agent layer, message bus, MCP) and the prompt-side half
    of brief self-sufficiency.
 
@@ -150,7 +159,8 @@ release call.
   swap.
 - The full `USER-JOURNEY` §6 acceptance run needs a real worker/host; the wheel
   half is green, the worker half is not run.
-- No tuned adapter; the worker is stock at 37.5. The runtime fits the tool
+- No tuned adapter; the demo worker was 37.5; the beta runs the stock proper
+  worker and measures it. The runtime fits the tool
   surface and supplies call/result state, but it does not make the model choose
   the right tool.
 - Transparent tool-turn delegation is wired (`core/tool_plan.py`), but it needs

@@ -13,6 +13,8 @@ and its link has moved.
 
 ## Active
 
+- [0.3.0 Hybrid Beta — task graph](plans/2026-12-08-hybrid-beta.md)
+
 ## Done
 
 ## Cancelled

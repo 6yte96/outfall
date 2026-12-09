@@ -95,13 +95,13 @@ host today (planned, not built); anyone who wants a hosted multi-tenant service
 
 ## Verified baseline (2026-11-28)
 
-| Claim                | Value                                                                                         |
-| -------------------- | --------------------------------------------------------------------------------------------- |
-| Test suite           | 1014 passing, hermetic                                                                        |
-| Lint / types         | ruff clean, mypy `--strict` clean, 87 source files                                            |
-| Worker tool accuracy | `six_tool_call%` **37.5** on stock phi4-mini (llama.cpp, 16 GB, 30 rows); the bar is **> 80** |
-| Privacy corpus       | **0/23 leaks**, **0/25 over-redactions** (both asserted at zero)                              |
-| Real delegated run   | **90.56 %** of a 4,574-char task stayed local (432 chars crossed)                             |
+| Claim                | Value                                                                                                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test suite           | 1014 passing, hermetic                                                                                                                                                            |
+| Lint / types         | ruff clean, mypy `--strict` clean, 87 source files                                                                                                                                |
+| Worker tool accuracy | `six_tool_call%` **37.5** demo (phi4-mini, llama.cpp, 16 GB, 30 rows); the proper worker (Qwen3-Coder-30B-A3B on vLLM) re-measures against the **> 80** bar; scorecard 2026-12-08 |
+| Privacy corpus       | **0/23 leaks**, **0/25 over-redactions** (both asserted at zero)                                                                                                                  |
+| Real delegated run   | **90.56 %** of a 4,574-char task stayed local (432 chars crossed)                                                                                                                 |
 
 The kept fraction is a character ratio from one run, not a savings claim.
 
