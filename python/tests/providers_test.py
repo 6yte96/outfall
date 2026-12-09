@@ -22,6 +22,30 @@ OPENAI_BASE = "https://api.openai.com/v1"
 
 
 @respx.mock
+async def test_the_openai_client_identifies_itself() -> None:
+    """Groq/Cloudflare rejects the default httpx signature (1010); the product
+    must send a real identity, not an empty one."""
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+    )
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k"))
+    try:
+        await p.call("m", [{"role": "user", "content": "hi"}])
+    finally:
+        await p.aclose()
+    req = route.calls.last.request
+    assert req.headers["user-agent"].startswith("outfall/")
+    assert req.headers["accept"] == "application/json"
+
+
+@respx.mock
 async def test_openai_non_stream() -> None:
     route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
         return_value=httpx.Response(

@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from outfall import __version__
 from outfall.contracts.tool_calls import arguments_text, normalize_tool_calls
 
 from .base import (
@@ -23,6 +24,11 @@ from .base import (
     estimate_cost,
 )
 from .sse import iter_sse_json
+
+#: Some OpenAI-compatible hosts sit behind a bot filter that rejects the default
+#: httpx signature (Groq answers Cloudflare 1010 without a UA). Identify the
+#: product instead of masquerading as a browser; `outfall/0.3.0` is accepted.
+USER_AGENT = f"outfall/{__version__}"
 
 DEFAULT_OPENAI_BASE = "https://api.openai.com/v1"
 MAX_TOKENS = 4096
@@ -62,7 +68,11 @@ class OpenAICompatProvider(IRemoteProvider):
         self._config = config
         self._client = httpx.AsyncClient(
             base_url=config.base_url or DEFAULT_OPENAI_BASE,
-            headers={"Authorization": f"Bearer {config.api_key}"},
+            headers={
+                "Authorization": f"Bearer {config.api_key}",
+                "User-Agent": USER_AGENT,
+                "Accept": "application/json",
+            },
             timeout=httpx.Timeout(
                 connect=CONNECT_TIMEOUT_SEC,
                 read=config.timeout_sec,
