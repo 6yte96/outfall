@@ -52,6 +52,7 @@ add four commands.
 | `/outfall-crossings [limit]` | `/api/crossings`: prepared/result receipts, no payloads |
 | `/outfall doctor` | Reachability and auth check |
 | `/outfall dashboard` | The dashboard URL; never the token |
+| **System prompt** | When the provider is Outfall, adds an `outfall` section + guidelines. It keeps Pi's `tools`/`rules`/`docs`; it does not set `customPrompt`, which would drop them. |
 
 It reads the token from Pi's resolved provider auth, then
 `OUTFALL_API_KEY`; it never prints it. It adds the private header only when the
@@ -86,6 +87,10 @@ conversation, or change Pi's core.
 3. **The temp provider** had `router`, `local`, `guide`; the user's current
    `~/.pi/agent/models.json` still has only `router`, `local` from an earlier
    connect. `/outfall-mode guide` will fail there until the provider is updated.
+4. **System prompt overlay** (2026-12-09): on Pi 1.6.0 the system sections are
+   `preamble, tools, rules, docs, skills, cwd, outfall`. The first attempt set
+   `customPrompt` and dropped `tools`/`rules`/`docs`; the fix adds the section
+   instead. See `product/handoffs/2026-12-09-groq-qwen3.8-27b.md`.
 
 ## Install
 
