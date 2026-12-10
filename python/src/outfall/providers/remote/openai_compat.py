@@ -58,6 +58,9 @@ class OpenAICompatConfig:
     #: Default `reasoning_effort` for this provider's calls; a caller-level
     #: option still wins. None sends no field.
     reasoning_effort: str | None = None
+    #: Default sampling temperature. None keeps TEMPERATURE (0.1); a host that
+    #: accepts only one value (SubQ requires 1) sets it in its provider config.
+    temperature: float | None = None
 
 
 class OpenAICompatProvider(IRemoteProvider):
@@ -111,7 +114,11 @@ class OpenAICompatProvider(IRemoteProvider):
             "model": model,
             "messages": messages,
             "max_tokens": opts.max_tokens or MAX_TOKENS,
-            "temperature": opts.temperature if opts.temperature is not None else TEMPERATURE,
+            "temperature": (
+                opts.temperature
+                if opts.temperature is not None
+                else (self._config.temperature if self._config.temperature is not None else TEMPERATURE)
+            ),
         }
         # OpenAI's chat schema has no top_k; sending it to a strict
         # OpenAI-compatible provider is a 400, not a hint. Anthropic and the

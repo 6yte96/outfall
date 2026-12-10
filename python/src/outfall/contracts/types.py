@@ -116,6 +116,10 @@ class ProviderConfig(BaseModel):
     #: Opt-in pass-through for a thinking model served over an OpenAI-compatible
     #: endpoint (Ollama maps "none" to think=false). Unset sends nothing.
     reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
+    #: Sampling temperature for this provider. Unset keeps the router's 0.1
+    #: default; a host that accepts only one value (SubQ requires 1) is set here
+    #: rather than special-cased in code.
+    temperature: float | None = Field(default=None)
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 

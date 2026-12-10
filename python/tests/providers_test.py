@@ -22,6 +22,36 @@ OPENAI_BASE = "https://api.openai.com/v1"
 
 
 @respx.mock
+async def test_a_provider_can_pin_its_temperature() -> None:
+    """SubQ accepts only temperature 1; the default stays 0.1 and a caller wins."""
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+    )
+    pinned = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k", temperature=1.0))
+    try:
+        await pinned.call("m", [{"role": "user", "content": "hi"}])
+        assert json.loads(route.calls.last.request.content)["temperature"] == 1.0
+        await pinned.call("m", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.3))
+        assert json.loads(route.calls.last.request.content)["temperature"] == 0.3
+    finally:
+        await pinned.aclose()
+
+    plain = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k"))
+    try:
+        await plain.call("m", [{"role": "user", "content": "hi"}])
+        assert json.loads(route.calls.last.request.content)["temperature"] == 0.1
+    finally:
+        await plain.aclose()
+
+
+@respx.mock
 async def test_the_openai_client_identifies_itself() -> None:
     """Groq/Cloudflare rejects the default httpx signature (1010); the product
     must send a real identity, not an empty one."""

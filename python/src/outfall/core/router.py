@@ -3390,7 +3390,9 @@ class Outfall:
                         target.provider,
                         target.model,
                         ask_messages,
-                        ProviderCallOptions(max_tokens=ask_cap, temperature=0.3),
+                        # No forced sampling: the provider's own default (or
+                        # a pinned temperature, e.g. SubQ's required 1) applies.
+                        ProviderCallOptions(max_tokens=ask_cap),
                     )
             except asyncio.CancelledError:
                 await self._record_ask_failure(ask_record, track, "cancelled")
