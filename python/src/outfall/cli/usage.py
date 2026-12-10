@@ -16,12 +16,26 @@ from outfall.core.request_log import log_path_for, read_entries, summarise_usage
 async def main(args: list[str], config_path: str | None = None) -> None:
     to_json = False
     log_path: str | None = None
+    # The default is the last 24 hours: the failure/success ratios are for
+    # deciding what to do now, and a lifetime average hides a regression that
+    # started today. `--all` is the history.
+    hours: float | None = 24.0
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--json":
             to_json = True
             i += 1
+        elif a == "--all":
+            hours = None
+            i += 1
+        elif a == "--hours" and i + 1 < len(args):
+            try:
+                value = float(args[i + 1])
+            except ValueError:
+                value = 24.0
+            hours = value if value > 0 else None
+            i += 2
         elif a == "--path" and i + 1 < len(args):
             log_path = args[i + 1]
             i += 2
@@ -37,7 +51,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     config = await ConfigManager.load(config_path)
     path = log_path or log_path_for(config.source_path, config.request_log)
     entries = read_entries(path)
-    summary = summarise_usage(entries)
+    summary = summarise_usage(entries, hours=hours)
     totals = summary["totals"]
 
     worker_tokens = totals["workerTokensIn"] + totals["workerTokensOut"]
@@ -60,8 +74,9 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         print(json.dumps({"path": path, **summary}, indent=2))
         return
 
+    window = f"last {hours:g}h" if hours else "all time"
     lines = [
-        f"usage log:    {path}{' (empty or missing)' if not entries else ''}",
+        f"usage log:    {path} ({window}){' (empty or missing)' if not entries else ''}",
         "",
         "TOTALS",
         f"  requests:    {totals['requests']}",

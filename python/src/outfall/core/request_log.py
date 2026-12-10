@@ -8,6 +8,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 
@@ -164,14 +165,47 @@ def read_entries(path: str) -> list[dict]:
     return entries
 
 
-def summarise_usage(entries: list[dict], days: int = 14) -> dict:
+def _timestamp(value: Any) -> datetime | None:
+    """An entry's UTC timestamp, or None when it is missing/unreadable."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def within_window(entries: list[dict], hours: float | None, *, now: datetime | None = None) -> list[dict]:
+    """Entries from the last `hours`, or every entry when `hours` is None/0.
+
+    A row whose timestamp cannot be read is excluded from a window: an
+    unprovable age is not evidence that it is recent. With no window it is
+    kept, so old logs still sum to their old totals.
+    """
+    if not hours:
+        return entries
+    cutoff = (now or datetime.now(UTC)) - timedelta(hours=hours)
+    kept: list[dict] = []
+    for entry in entries:
+        ts = _timestamp(entry.get("ts"))
+        if ts is not None and ts >= cutoff:
+            kept.append(entry)
+    return kept
+
+
+def summarise_usage(entries: list[dict], days: int = 14, hours: float | None = None) -> dict:
     """The analytics both views show: totals, per-provider, and the daily trend.
 
     Pure, so it is testable the same way the rest of `core/` is: entries in,
-    numbers out. `days` bounds the trend only — the totals and the provider
-    table describe everything ever logged, which is what "usage to date"
-    means for a single-process gateway.
+    numbers out. `hours` bounds everything (totals, providers, errors, trend)
+    to a recent window; None keeps the lifetime view. `days` bounds the trend
+    only.
     """
+    entries = within_window(entries, hours)
     calls = [e for e in entries if e["kind"] in ("worker", "remote")]
     turns = [e for e in entries if e["kind"] == "request"]
     remote = [e for e in calls if e["kind"] == "remote"]
@@ -235,7 +269,7 @@ def summarise_usage(entries: list[dict], days: int = 14) -> dict:
         for day, tokens, calls in per_day
     ]
 
-    return {"totals": totals, "providers": providers, "trend": trend}
+    return {"totals": totals, "providers": providers, "trend": trend, "hours": hours or None}
 
 
 def log_path_for(source_path: str | None, request_log: Any) -> str:

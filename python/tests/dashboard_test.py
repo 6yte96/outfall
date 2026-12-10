@@ -583,9 +583,21 @@ async def test_usage_summary_is_served_from_the_request_log(tmp_path) -> None:
     gw, router, base = await _start(tmp_path, cfg=_cfg_path(tmp_path, extra=cfg), auth_token="opensesame")
     try:
         async with httpx.AsyncClient() as client:
-            res = await client.get(f"{base}/api/usage", headers={"Authorization": "Bearer opensesame"})
+            # The default view is the last 24h; this fixture is from 2026-11-09,
+            # so it is excluded. `hours=all` is the lifetime view below.
+            res_recent = await client.get(f"{base}/api/usage", headers={"Authorization": "Bearer opensesame"})
+            assert res_recent.status_code == 200
+            recent = res_recent.json()
+            assert recent["hours"] == 24
+            assert recent["totals"]["requests"] == 0
+            assert recent["providers"] == {}
+
+            res = await client.get(
+                f"{base}/api/usage?hours=all", headers={"Authorization": "Bearer opensesame"}
+            )
             assert res.status_code == 200
             data = res.json()
+            assert data["hours"] is None
             assert data["path"].endswith("requests.jsonl")
             assert data["totals"]["requests"] == 3  # the torn line is skipped, not counted
             assert data["totals"]["remoteCalls"] == 2

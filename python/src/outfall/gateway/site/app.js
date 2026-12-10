@@ -484,7 +484,7 @@ async function loadProviders() {
   try {
     const [data, usage] = await Promise.all([
       api("/api/providers"),
-      api("/api/usage?days=14").catch(() => null),
+      api("/api/usage?days=14&hours=24").catch(() => null),
     ]);
     if (!data) return;
     state.providers = data;
@@ -2821,7 +2821,7 @@ $("decisions-refresh").addEventListener("click", loadDecisions);
 
 async function loadUsage(quiet, force) {
   try {
-    const out = await api("/api/usage?days=14");
+    const out = await api("/api/usage?days=14&hours=24");
     if (!out) return;
     // Same rule as the other pollers: identical totals do not need a repaint.
     // `force` is for the refresh button, where a click must visibly do something.
@@ -2859,7 +2859,9 @@ function renderUsage() {
     <div class="kpi"><span class="k">Model calls</span><span class="v">${fmtNum(callCount)}</span><span class="s">${fmtNum(t.workerCalls ?? 0)} local · ${fmtNum(t.remoteCalls ?? 0)} remote</span></div>
     <div class="kpi"><span class="k">Tokens</span><span class="v">${fmtNum((t.workerTokensIn ?? 0) + (t.workerTokensOut ?? 0) + (t.remoteTokensIn ?? 0) + (t.remoteTokensOut ?? 0))}</span><span class="s">in/out across both tiers</span></div>
     <div class="kpi"><span class="k">Remote cost</span><span class="v">${esc(fmtMoney(t.remoteCost ?? 0))}</span><span class="s">local turns are free by design</span></div>`;
-  $("usage-range").textContent = "last " + (u.days || 14) + " days";
+  // The ratios describe now: 24h by default (the API's window), not the log's
+  // whole history. The trend table still lists the daily buckets it has.
+  $("usage-range").textContent = u.hours ? "last " + u.hours + "h" : "all time";
   renderUsageChart(u);
   renderUsageDonut(u);
   renderUsageProviderBars(u);

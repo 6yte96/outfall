@@ -896,8 +896,18 @@ def handle_api_usage(gw: Any, request: Request) -> Any:
         days = min(int(params.get("days", "14")), 90)
     except ValueError:
         days = 14
+    # 24h by default, like the CLI: the ratios describe now, not the history.
+    # `hours=0` or `hours=all` is the lifetime view.
+    raw_hours = params.get("hours", "24")
+    hours: float | None
+    try:
+        hours = None if raw_hours.lower() == "all" else (float(raw_hours) or None)
+    except ValueError:
+        hours = 24.0
     path = log_path_for(gw.router.config.source_path, gw.router.config.request_log)
-    return JSONResponse({"path": path, "days": days, **summarise_usage(read_entries(path), days)})
+    return JSONResponse(
+        {"path": path, "days": days, **summarise_usage(read_entries(path), days, hours=hours)}
+    )
 
 
 async def handle_api_usage_reset(gw: Any, request: Request) -> Any:
