@@ -214,9 +214,19 @@ async def test_guide_on_chat_completions_reaches_the_teacher(tmp_path) -> None:
             },
         )
         assert res.status_code == 200
-        text = res.json()["choices"][0]["message"]["content"]
+        body = res.json()
+        text = body["choices"][0]["message"]["content"]
         assert text.startswith("[teacher deepseek/deepseek-chat]")
         assert len(teacher.calls) == 1
+        # The response must describe the route it took: the teacher answered,
+        # and a prepared record was written. Before this fix it said "worker"
+        # with crossed false while the ledger showed the crossing.
+        assert body["model"] == "deepseek-chat"
+        summary = body["outfall"]
+        assert summary["route"] == "guide"
+        assert summary["provider"] == "deepseek"
+        assert summary["model"] == "deepseek-chat"
+        assert summary["crossed"] is True
         kinds = [ev.type for _, ev in router.events_since(seq)]
         assert "ask_sent" in kinds
         prepared = [r for r in _ask_rows(tmp_path) if r["event"] == "prepared"]

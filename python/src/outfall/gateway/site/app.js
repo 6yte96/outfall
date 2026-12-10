@@ -2235,6 +2235,7 @@ function routeHtml(r) {
   const bits = [];
   const modelName = r.model ? String(r.model).split("/").pop() : "worker";
   if (r.route === "remote") bits.push(`<span class="rchip remote">remote · ${esc(r.provider || "?")}/${esc(modelName)}</span>`);
+  else if (r.route === "guide") bits.push(`<span class="rchip remote">guide · ${esc(r.provider || "?")}/${esc(modelName)}</span>`);
   else if (r.route === "worker") bits.push(`<span class="rchip worker">worker · ${esc(modelName)}</span>`);
   else if (r.route === "fallback") bits.push(`<span class="rchip fallback">stayed local${r.reason ? ": " + esc(r.reason) : ""}</span>`);
   else if (r.route === "error") bits.push(`<span class="rchip error">failed${r.reason ? ": " + esc(r.reason) : ""}</span>`);
@@ -2256,7 +2257,11 @@ function routeFromEvents(evs) {
   const out = { route: "worker", provider: null, model: null, reason: null, privacy: null, gated: true, cost: 0 };
   for (const ev of evs) {
     const d = ev.data || {};
-    if (ev.type === "delegation_sent" && d.provider) {
+    if (ev.type === "ask_sent" && d.provider) {
+      out.route = "guide";
+      out.provider = d.provider;
+      out.model = d.model || "";
+    } else if (ev.type === "delegation_sent" && d.provider) {
       out.route = "remote";
       out.provider = d.provider;
       out.model = d.model || "";

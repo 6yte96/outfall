@@ -122,7 +122,9 @@ def actual_model(result: Any, router: Any) -> str:
     if getattr(result, "tool_calls", None):
         return router.local.model_id if router.local else "router"
     for ev in reversed(result.events):
-        if ev.type == "delegation_sent":
+        # A guide answer comes from the teacher, not the worker; naming the
+        # worker there would be a quiet lie in the response's `model`.
+        if ev.type in ("delegation_sent", "ask_sent"):
             d = ev.data
             if isinstance(d, dict) and d.get("model"):
                 return str(d["model"])
@@ -182,6 +184,10 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
     reason: str | None = None
     privacy: dict[str, Any] | None = None
     cost = 0.0
+    # A guide crossing writes a prepared record and calls the teacher, but the
+    # final ChatResult is assembled by `_user_ask`, which does not carry
+    # `crossed`. The events are the record, so the summary reads them.
+    crossed = False
     rehydrated: list[dict[str, Any]] = []
     withheld: list[dict[str, Any]] = []
     context: dict[str, Any] | None = None
@@ -189,6 +195,12 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         d = ev.data if isinstance(ev.data, dict) else {}
         if ev.type == "delegation_sent" and d.get("provider"):
             route = "remote"
+            provider = str(d["provider"])
+            model = str(d.get("model") or "")
+        elif ev.type == "ask_sent" and d.get("provider"):
+            # The consult path: a procedure came back from the frontier. It is
+            # its own route so a guide turn never reads as a worker answer.
+            route = "guide"
             provider = str(d["provider"])
             model = str(d.get("model") or "")
         elif ev.type == "context_compacted":
@@ -207,6 +219,10 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
             withheld.extend(x for x in d.get("withheld") or [] if isinstance(x, dict))
         elif ev.type == "delegation_result" and isinstance(d.get("cost"), (int, float)):
             cost += float(d["cost"])
+        elif ev.type == "crossing_recorded":
+            crossed = True
+            provider = provider or (str(d["provider"]) if d.get("provider") else None)
+            model = model or (str(d.get("model")) if d.get("model") else None)
         elif ev.type == "fallback" and route == "worker":
             route = "fallback"
             reason = str(d.get("reason") or "")
@@ -234,7 +250,7 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
         # slice was and what a full send would have cost without reading the log.
         "taskId": result.task_id,
         "private": bool(result.private),
-        "crossed": bool(result.crossed),
+        "crossed": bool(result.crossed or crossed),
     }
     if getattr(result, "plan_delegated", False):
         summary["planDelegated"] = True
