@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-12",
+  "base_url": "https://api.tokenlab.amd.com/v1",
+  "model": "Qwen3.8-27B",
+  "runtime": {
+    "gpu": "TokenLab hosted (AMD)",
+    "vllm": "n/a (sglang-router)",
+    "revision": "Qwen3.8-27B (API)",
+    "max_model_len": 262144,
+    "kv_dtype": "n/a",
+    "parser": "native tool_calls"
+  },
+  "arms": {
+    "bar": {
+      "n": 96,
+      "tool_call%": 63.6,
+      "tool_result%": 45.8,
+      "no_tool_needed%": 100.0,
+      "tool_absent%": 50.0,
+      "structured_call%": 100.0,
+      "exact_call%": 63.6,
+      "six_tool_call%": 62.5,
+      "overall%": 67.7,
+      "held_out_overall%": 81.2
+    },
+    "six_only": {
+      "n": 72,
+      "tool_call%": 62.5,
+      "tool_result%": 35.0,
+      "no_tool_needed%": 100.0,
+      "structured_call%": 100.0,
+      "exact_call%": 62.5,
+      "six_tool_call%": 62.5,
+      "overall%": 65.3,
+      "held_out_overall%": 83.3
+    },
+    "per_seed": {
+      "call-read-file": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-search-pattern": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-run-command": {
+        "passed": 0,
+        "total": 4
+      },
+      "call-http-get": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-list-dir": {
+        "passed": 0,
+        "total": 4
+      },
+      "call-write-small-config": {
+        "passed": 0,
+        "total": 4
+      },
+      "call-read-other-file": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-search-other-pattern": {
+        "passed": 4,
+        "total": 4
+      }
+    }
+  },
+  "timing": {
+    "calls": 96,
+    "completion_tokens": 10333,
+    "elapsed_s": 575.914,
+    "output_tok_s": 17.9
+  },
+  "required": false
+}
