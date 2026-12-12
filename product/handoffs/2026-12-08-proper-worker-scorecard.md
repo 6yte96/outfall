@@ -100,6 +100,22 @@ Three arms, same rows:
    `parallel_tool_calls: false` and, where vLLM supports it, guided JSON. The
    grammar is a lever, not a claim: only the two-arm delta counts (R30).
 
+## Run it
+
+One command, three views, a required runtime line:
+
+```bash
+cd python
+uv run python tools/score_worker.py \
+  --base-url http://127.0.0.1:8000/v1 --model qwen3-coder-30b \
+  --gpu H100 --vllm 0.35.0 --revision dcaee4d4 --max-model-len 262144 \
+  --kv-dtype fp8 --parser qwen3_xml
+```
+
+It writes `packaging/scorecard-0.3.0.json` and `packaging/SCORECARD-0.3.0.md`.
+It refuses to run without the runtime labels, and it prints the real n beside
+every rate (the fixture is 72 six-tool rows, 32 calls, 18 seeds).
+
 ## The bar
 
 Ship the worker number only if all four hold:
