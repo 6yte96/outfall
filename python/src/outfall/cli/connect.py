@@ -248,7 +248,10 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     if harness != "pi":
         _fail(f"unknown harness {harness!r} (supported: pi)")
 
-    url = DEFAULT_GATEWAY_URL
+    # Resolved after the existing models.json is read: rerunning without --url
+    # must keep the provider's base URL (a tunnel, a remote gateway), not
+    # silently point Pi at localhost.
+    url: str | None = None
     api_key: str | None = None
     api_key_env: str | None = None
     models: list[str] = []
@@ -348,6 +351,12 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         max_tokens = min(4096, max(1024, n_ctx))
 
     path = models_path or pi_models_path()
+    existing = read_models(path)
+    kept_url = False
+    if url is None:
+        current = ((existing.get("providers") or {}).get(PI_PROVIDER_ID) or {}).get("baseUrl")
+        url = current or DEFAULT_GATEWAY_URL
+        kept_url = bool(current)
     block = provider_block(
         base_url=url,
         api_key=api_key,
@@ -357,7 +366,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         max_tokens=max_tokens,
         pi_window=pi_window,
     )
-    document = merge_models(read_models(path), block)
+    document = merge_models(existing, block)
     window = pi_window if pi_window is not None else pi_window_for(n_ctx)
 
     if print_only:
@@ -370,7 +379,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     lines = [
         f"pi config:  {path} (owner-only)",
         f"provider:   {PI_PROVIDER_ID}",
-        f"base url:   {block['baseUrl']}",
+        f"base url:   {block['baseUrl']}{' (kept; pass --url to change)' if kept_url else ''}",
         f"key:        {key_line}",
         f"models:     {', '.join(m['id'] for m in block['models'])}"
         f" (worker ctx {n_ctx}, pi window {window}, max out {max_tokens})",

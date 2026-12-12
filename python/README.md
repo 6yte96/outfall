@@ -97,7 +97,7 @@ consults the frontier for a guide, and the worker applies it locally.
 
 ## Status
 
-`0.3.0` — early, and honest about it. Pure Python, 1,040 tests, ruff + mypy strict
+`0.3.0` — early, and honest about it. Pure Python, 1,046 tests, ruff + mypy strict
 clean. Verified end to end with pi: local answers, gated delegation (in one
 recorded run on one synthetic task, 90.6 % of a 4,574-character dossier stayed
 local, with no PII in the crossed payload), worker-borrowed instructions on a

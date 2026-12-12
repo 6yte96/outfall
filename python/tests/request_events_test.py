@@ -169,7 +169,9 @@ def test_a_window_excludes_rows_with_an_unreadable_timestamp() -> None:
 def test_the_summary_reports_only_the_window() -> None:
     from datetime import UTC, datetime, timedelta
 
-    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    # The real clock: summarise_usage windows against now(), so a fixed date
+    # makes this test pass only on the day it was written.
+    now = datetime.now(UTC)
     recent = (now - timedelta(hours=1)).isoformat()
     old = (now - timedelta(days=3)).isoformat()
     rows = [

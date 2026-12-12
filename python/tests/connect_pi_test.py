@@ -214,6 +214,41 @@ async def test_connect_pi_defaults_to_router_local_guide(tmp_path) -> None:
     assert provider["models"][2]["name"] == "Outfall guide (frontier consult)"
 
 
+async def test_rerunning_without_url_keeps_the_existing_base_url(tmp_path, capsys) -> None:
+    """A tunnel setup must survive a plain rerun.
+
+    `connect pi` is the command people run again after a worker change; if it
+    silently reset the provider to localhost, Pi would stop reaching the
+    gateway with no error anywhere.
+    """
+    path = tmp_path / "models.json"
+    path.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "outfall": {
+                        "baseUrl": "https://tunnel.example/v1",
+                        "apiKey": "old",
+                        "models": [],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    await connect.main(["pi", "--api-key", "k", "--pi-config", str(path), "--context", "4096"])
+
+    provider = json.loads(path.read_text(encoding="utf-8"))["providers"]["outfall"]
+    assert provider["baseUrl"] == "https://tunnel.example/v1"
+    assert "kept; pass --url to change" in capsys.readouterr().out
+
+    await connect.main(
+        ["pi", "--url", "http://127.0.0.1:9000", "--api-key", "k", "--pi-config", str(path), "--context", "4096"]
+    )
+    provider = json.loads(path.read_text(encoding="utf-8"))["providers"]["outfall"]
+    assert provider["baseUrl"] == "http://127.0.0.1:9000/v1"
+
+
 async def test_connect_pi_print_writes_nothing(tmp_path, capsys) -> None:
     path = tmp_path / "models.json"
     await connect.main(
