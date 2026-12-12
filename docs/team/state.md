@@ -101,14 +101,11 @@ generated:
 
 ## Next
 
-- **Dec 9:** code SHIP; package `83ddcc7`; Pi extension installed; free-model
-  E2E done; Pi prompt overlay; PyPI publisher; box bring-up if live.
-- Pi overlay done; Groq Qwen3.8-27B limited (429/413); GPU for 128k/tool.
-- **Dec 10:** scorecard; Pi/opencode; delegate + guide; private/no-provider; fix
-  only blockers. **Date rule:** box not serving by end of Dec 10 → tag moves,
-  scope does not.
-- **Dec 11:** hybrid E2E; QA; release notes; site staging; tag rehearsal;
-  go/no-go. **Dec 12:** tag, PyPI, GitHub release, page, post.
+- **0.3.0 (now):** the worker box for the scorecard, 128k and the hybrid E2E; §6
+  on a clean host; PyPI/site/tag only after the verdict. **Date rule:** the box
+  not serving by Dec 10 → the tag moves, the scope does not.
+- **Then:** 0.4.0 Pi package/Songe/context export; 0.5 training + dataset +
+  knowledge box; **decision model last** (local only, never remote).
 
 ## Approval
 
@@ -137,6 +134,8 @@ generated:
   delegate falls back, GPU justified.
 - 2026-12-09: Pi prompt overlay; Groq Qwen3.8-27B simple/guide pass, tool 429,
   128k 413; provider UA fix.
+- 2026-12-12: roadmap order: 0.3.0 hybrid → 0.4–0.5 training/dataset/knowledge
+  box → decision model last (local only). Not part of 0.3.0.
 - 2026-12-09: remote worker config clarified — worker in Outfall `local` (trust
   boundary), Pi only points at Outfall.
 - 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook;

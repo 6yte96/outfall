@@ -70,6 +70,17 @@ The components are the supply chain, not the product.
 - a runner from scratch — vLLM/mistral.rs have it;
 - another generic router/gateway/policy layer.
 
+## Roadmap order (lead, 2026-12-12)
+
+1. **0.3.0 — hybrid:** worker + tools, consult/delegate, the boundary, one base URL.
+2. **0.4–0.5 — hybrid + training + dataset + knowledge box:** Songe as the
+   learner, the dataset builder, the knowledge/memory box and its export.
+3. **Last — decision model:** only after the learning stack. Local to the worker
+   side, never a remote call, and only as a prior/tie-breaker with the
+   deterministic floor under it.
+
+The decision model is **not** part of 0.3.0 and does not gate this release.
+
 ## Phase-1 component freeze
 
 Until G0/G1 are signed, the phase-1 set is:
