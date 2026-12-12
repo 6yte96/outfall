@@ -27,7 +27,7 @@ generated:
   training later; cost operational.
 - 2026-12-06: product is an owned agent (worker + memory + constitution +
   capabilities + receipts), not another router/gateway; base URL first, Pi
-  second; G3 external harness before G4 Pi.
+  second; G3 before G4.
 - 2026-12-07: Linux/vLLM/Qwen3-Coder-30B-A3B (256k), Mac/MLX; Windows out;
   mistral.rs portable; llama.cpp rejected; Freehand G3, Logits optional.
 - 2026-12-08: own boundary/hybrid/base URL/gate/ledger/receipt; integrate Pi,
@@ -37,13 +37,13 @@ generated:
 - 2026-12-08: 0.3.0 = **Hybrid Beta** (boundary + `model: guide` + delegate)
   with a **proper worker**; 5-day sprint, target Dec 12. Pi package/Songe/
   context export = 0.4.0. The phi4-mini 37.5 % is the demo baseline.
-- 2026-12-08: worker = Qwen3-Coder-30B-A3B-FP8 on vLLM 0.35.0 (`qwen3_xml`),
-  256k on 80 GB / 16–32k on 24 GB; a rented worker host is a **trust boundary**
-  (ADR-001, `threat-model.md`, `operations/runbooks/worker-host.md`).
+- 2026-12-08: worker = Qwen3-Coder-30B-A3B-FP8/vLLM 0.35.0; 256k@80 GB,
+  16–32k@24 GB; rented host = **trust boundary** (ADR-001, threat-model,
+  runbook).
 - 2026-12-09: 0.3.0 scope frozen (`product/releases/2026-12-08-0.3.0-lock.md`):
   hybrid in; learning/context export/Pi package/managed runners out; worker
-  scorecard is a gate. The tag moves if the worker gate moves; no boundary-only,
-  no demo worker under the hybrid name.
+  scorecard is a gate. Tag moves if the worker gate moves; no boundary-only/demo
+  worker under the hybrid name.
 - 2026-12-09: package `83ddcc7` — LICENSE, public URLs, twine PASS, 1,040 tests;
   Pi CLI = harness; `pi-outfall` extension (no fork).
 - 2026-12-09: free-model E2E (OpenRouter): tool/guide/delegate pass, tool-turn
@@ -51,14 +51,17 @@ generated:
 - 2026-12-09: Pi prompt overlay (outfall section; no customPrompt) verified;
   Groq Qwen3.8-27B (not 25B): simple/guide pass, tool 429, 128k 413. Provider UA
   fix `1c1cec0`; extension `f7fabac`.
+- 2026-12-09: launch evidence brief; novel core = worker-authored payload +
+  fail-closed ledger; no first/zero-leak/80% claims.
 
 ## Constraints
 
-- Every public claim traces to `docs/STATUS.md`, `docs/DEMO.md`, or a verdict.
-- No waitlist or "invite only" on the release page.
-- No `v0.3.0` tag until the clean-wheel verdict and the PyPI publisher exist.
-- The site is a separate repo; handoffs only.
-- No public vLLM port; the worker host is inside the trust boundary.
+- Public claims trace to `docs/STATUS.md`, `docs/DEMO.md`, or a verdict; no
+  waitlist on the release page; no `v0.3.0` tag before the wheel verdict and the
+  PyPI publisher.
+- Site = separate repo, handoffs only. No public vLLM port; the worker host is
+  inside the trust boundary.
+- A decision model runs worker-side only, never remotely.
 
 ## Changed
 
@@ -125,6 +128,8 @@ generated:
 ## History
 <!-- Newest first. Keep the newest 20. Rewrite this section; never append a second one. -->
 
+- 2026-12-09: research — prior art, validity, impact, claim matrix;
+  brief-quality ablation is the load-bearing test.
 - 2026-12-09: 0.3.0 scope frozen; BE-1/BE-3 SHIP (1,037); QA closed P2/P3; code
   `d4a6a3e`; snapshot 540 KB; tag moves if worker gate moves.
 - 2026-12-09: production package 1,040 tests, twine PASS; Pi extension
@@ -136,15 +141,14 @@ generated:
   boundary), Pi only points at Outfall.
 - 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook;
   pre-box plan (guide route, eval adapter, Pi recipe).
-- 2026-12-07: Logits evaluated as provider/training partner, not runner;
-  zero-retention inference; export boundary applies.
-- 2026-12-07: Logits competitor read; grab list prioritized (provider trust
-  labels, export, evidence, calls/task, shadow/rollback, benchmark-as-code);
-  story = owned agent vs model factory.
+- 2026-12-07: Logits = provider/training partner, not runner; zero-retention;
+  export boundary applies.
+- 2026-12-07: Logits read; grab list (trust labels, export, evidence,
+  calls/task, shadow/rollback, benchmark-as-code); story = owned agent vs model
+  factory.
 - 2026-12-08: Songe evaluated (Apache-2.0/Python): local continual-learning
-  proxy, pi/opencode, vLLM/llama.cpp/MLX; fills the personalization gap; its
-  roadmap points at the hybrid. G0/prototype stalled; integrate/partner vs
-  compete.
+  proxy, pi/opencode, vLLM/llama.cpp/MLX; fills personalization gap; roadmap
+  points at the hybrid. G0/prototype stalled; integrate vs compete.
 - 2026-12-08: 0.3.0 Hybrid Beta + proper worker (vLLM/Qwen3-Coder-30B-A3B);
   5-day sprint, target Dec 12.
 - 2026-12-07: model/OS/runner brief; runner packaging (mistral.rs portable, vLLM
