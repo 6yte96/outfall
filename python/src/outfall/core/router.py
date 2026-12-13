@@ -3622,7 +3622,9 @@ class Outfall:
             "with arguments that match its schema. The offered tools are the only ones you\n"
             "may use. The harness executes the call and sends the result back to you. Do not describe a\n"
             "call in prose, do not invent a result, and do not claim you ran or changed\n"
-            "anything you did not. When no tool is needed, answer directly and briefly."
+            "anything you did not. After a tool result, decide: if it already answers the\n"
+            "request, reply in prose with the answer; call again only when a further step is\n"
+            "genuinely needed. When no tool is needed, answer directly and briefly."
         )
         if can_delegate:
             prompt += (

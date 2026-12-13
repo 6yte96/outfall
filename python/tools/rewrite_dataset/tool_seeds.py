@@ -58,14 +58,14 @@ def _fn(name: str, description: str, **params: tuple[bool, str]) -> dict:
 READ_FILE = _fn(
     "read_file",
     "Read a file's contents from the repository",
-    path=(True, "Path to the file, relative to the repository root"),
+    path=(True, "Full path from the repository root, e.g. src/queue/worker.py"),
 )
 SEARCH_REPO = _fn(
     "search_repo",
     "Search file contents for a pattern and return the matching lines. "
     "Use list_dir to see which files exist; this reads inside them.",
-    pattern=(True, "The text or regular expression to search for"),
-    path=(False, "Subdirectory to limit the search to"),
+    pattern=(True, "The exact text or regular expression to search for, e.g. S3Client("),
+    path=(False, "Subdirectory to limit the search to, from the repository root"),
 )
 RUN_COMMAND = _fn(
     "run_command",
@@ -82,13 +82,13 @@ LIST_DIR = _fn(
     "list_dir",
     "List the immediate entries (files and folders) of one directory. "
     "Does not read file contents or search inside files.",
-    path=(False, "Directory to list; defaults to the repository root"),
+    path=(False, "Full path from the repository root, e.g. src/queue; omit for the root"),
 )
 WRITE_FILE = _fn(
     "write_file",
     "Create or overwrite a file with the given full contents. "
     "This replaces the file; there is no need to read it first.",
-    path=(True, "Path to the file, relative to the repository root"),
+    path=(True, "Full path from the repository root, e.g. config/limits.yaml"),
     content=(True, "The full contents to write"),
 )
 
@@ -96,6 +96,7 @@ WRITE_FILE = _fn(
 SIX_TOOLS: tuple[dict, ...] = (READ_FILE, SEARCH_REPO, RUN_COMMAND, HTTP_GET, LIST_DIR, WRITE_FILE)
 
 TOOL_KINDS: tuple[str, ...] = ("tool_call", "tool_result", "no_tool_needed", "tool_absent")
+
 
 
 @dataclass(frozen=True)
