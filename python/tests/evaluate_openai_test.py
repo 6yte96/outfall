@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 import respx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -190,3 +191,53 @@ def test_the_chat_selector_keeps_the_six_tool_rows() -> None:
         )
     }
     assert six[0]["seed_key"] not in rendered_false
+
+
+def test_a_transient_host_status_is_retried(tmp_path: Path) -> None:
+    """One 503 from a shared worker host must not lose the scorecard."""
+    row = _six_tool_call_row()
+    dataset = _dataset(tmp_path, [row])
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+            "name": row["expect"]["name"],
+            "arguments": json.dumps(row["expect"]["arguments"]),
+        },
+    }
+    statuses = [503, 503, 200]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = statuses.pop(0)
+        if status != 200:
+            return httpx.Response(status, json={"error": "busy"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"role": "assistant", "content": None, "tool_calls": [call]}}
+                ],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+            },
+        )
+
+    with respx.mock:
+        route = respx.post("http://host:8000/v1/chat/completions").mock(side_effect=handler)
+        results = evaluate.run_openai(dataset, "worker", "http://host:8000/v1", "k")
+
+    assert len(results) == 1 and results[0].selected_ok
+    assert route.call_count == 3
+
+
+def test_a_real_request_error_is_not_retried(tmp_path: Path) -> None:
+    row = _six_tool_call_row()
+    dataset = _dataset(tmp_path, [row])
+
+    with respx.mock:
+        route = respx.post("http://host:8000/v1/chat/completions").mock(
+            return_value=httpx.Response(400, json={"error": "bad request"})
+        )
+        with pytest.raises(httpx.HTTPStatusError):
+            evaluate.run_openai(dataset, "worker", "http://host:8000/v1", "k")
+
+    assert route.call_count == 1

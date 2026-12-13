@@ -487,6 +487,32 @@ def _tool_calls_as_text(message: dict) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+#: Transient statuses a hosted worker returns under load. Retried with
+#: backoff; a real request error (400/401/404) is not.
+RETRY_STATUS = (429, 500, 502, 503, 504)
+
+
+def _post_with_retry(client: Any, url: str, body: dict, headers: dict, attempts: int = 4) -> Any:
+    """POST once, or a few times on a transient status.
+
+    One 503 from a shared worker host used to abort the whole scorecard and
+    lose every row before it. The retry is bounded and honours Retry-After;
+    the last response is returned so the caller's raise_for_status still
+    reports the real error.
+    """
+    response = None
+    for attempt in range(attempts):
+        response = client.post(url, json=body, headers=headers)
+        if response.status_code not in RETRY_STATUS or attempt == attempts - 1:
+            return response
+        try:
+            wait = float(response.headers.get("retry-after") or 2 * (2**attempt))
+        except (TypeError, ValueError):
+            wait = 2 * (2**attempt)
+        time.sleep(min(wait, 30))
+    return response
+
+
 def run_openai(
     dataset: Path,
     model: str,
@@ -523,8 +549,8 @@ def run_openai(
                 "max_tokens": 400,
             }
             t0 = time.perf_counter()
-            resp = client.post(
-                f"{base_url.rstrip('/')}/chat/completions", json=body, headers=headers
+            resp = _post_with_retry(
+                client, f"{base_url.rstrip('/')}/chat/completions", body, headers
             )
             resp.raise_for_status()
             elapsed_ms = int((time.perf_counter() - t0) * 1000)

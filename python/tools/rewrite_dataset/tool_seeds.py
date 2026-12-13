@@ -62,13 +62,15 @@ READ_FILE = _fn(
 )
 SEARCH_REPO = _fn(
     "search_repo",
-    "Search the repository for a pattern and return the matching lines",
+    "Search file contents for a pattern and return the matching lines. "
+    "Use list_dir to see which files exist; this reads inside them.",
     pattern=(True, "The text or regular expression to search for"),
     path=(False, "Subdirectory to limit the search to"),
 )
 RUN_COMMAND = _fn(
     "run_command",
-    "Run a shell command in the repository root and return its output",
+    "Execute a shell command in the repository root and return its output. "
+    "Use this to run things (tests, builds, git), not to inspect the tree.",
     command=(True, "The command line to run"),
 )
 HTTP_GET = _fn(
@@ -78,12 +80,14 @@ HTTP_GET = _fn(
 )
 LIST_DIR = _fn(
     "list_dir",
-    "List the entries of a directory",
+    "List the immediate entries (files and folders) of one directory. "
+    "Does not read file contents or search inside files.",
     path=(False, "Directory to list; defaults to the repository root"),
 )
 WRITE_FILE = _fn(
     "write_file",
-    "Write contents to a file, replacing it if it already exists",
+    "Create or overwrite a file with the given full contents. "
+    "This replaces the file; there is no need to read it first.",
     path=(True, "Path to the file, relative to the repository root"),
     content=(True, "The full contents to write"),
 )
@@ -142,7 +146,7 @@ TRAIN: tuple[ToolSeed, ...] = (
     ToolSeed(
         key="call-run-command",
         kind="tool_call",
-        request="Which tests are failing? Run the suite and show me.",
+        request="Run `pytest -q` and show me which tests are failing.",
         tools=SIX_TOOLS,
         call=("run_command", {"command": "pytest -q"}),
         tags=("six-tools", "command"),
@@ -166,7 +170,7 @@ TRAIN: tuple[ToolSeed, ...] = (
     ToolSeed(
         key="call-write-small-config",
         kind="tool_call",
-        request="Write 'timeout: 30' into config/limits.yaml.",
+        request="Overwrite config/limits.yaml with exactly 'timeout: 30'.",
         tools=SIX_TOOLS,
         call=("write_file", {"path": "config/limits.yaml", "content": "timeout: 30"}),
         tags=("six-tools", "write"),
@@ -436,7 +440,7 @@ TEST: tuple[ToolSeed, ...] = (
     ToolSeed(
         key="absent-needs-shell",
         kind="tool_absent",
-        request="Which tests are failing? Run the suite and tell me.",
+        request="Run `pytest -q` and tell me which tests are failing.",
         tools=(HTTP_GET,),
         target=(
             "I can't run commands here — http_get is the only tool I have. Give me "
