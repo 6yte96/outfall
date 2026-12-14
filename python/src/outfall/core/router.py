@@ -38,6 +38,12 @@ from outfall.contracts.decision_record import (
 from outfall.contracts.tool_calls import serialize_tool_calls
 from outfall.core.brief import attach_material, brief_nudge, inspect_brief
 from outfall.core.config import ConfigManager
+from outfall.core.consult import (
+    CONSULT_TOOL_NAME,
+    consult_tool,
+    parse_consult_call,
+    should_offer,
+)
 from outfall.core.context_pack import build_worker_context
 from outfall.core.cost import CallRecord, CostTracker
 from outfall.core.decision import (
@@ -2029,6 +2035,25 @@ class Outfall:
             and bool(self.remotes.list())
             and not self._private_default(opts.private)
         )
+        # The consult tool is the router's own affordance, offered LAST so the
+        # harness's surface is first and unchanged. Private mode, `model:
+        # local`, a prose turn and a missing teacher all suppress it.
+        teacher_ready = bool(self._build_teacher_chain(self._relay_goal(messages)))
+        offer_consult = should_offer(
+            relay=True,
+            tools_offered=bool(opts.tools),
+            can_delegate=can_delegate,
+            has_teacher=teacher_ready,
+        )
+        worker_tools = (
+            [*(opts.tools or []), consult_tool()] if offer_consult else opts.tools
+        )
+        consult_cap = (
+            max(1, self.config.teacher.max_asks_per_task)
+            if self.config.teacher is not None
+            else 0
+        )
+        consult_used = False
         plan_note: str | None = None
         plan_used = False
         plan_result: ChatResult | None = None
@@ -2044,7 +2069,7 @@ class Outfall:
             )
             plan = build_worker_context(
                 messages,
-                opts.tools,
+                worker_tools,
                 base_prompt=self._relay_prompt(
                     parallel_tool_calls=opts.parallel_tool_calls,
                     tools_offered=bool(opts.tools),
@@ -2145,6 +2170,95 @@ class Outfall:
             )
             track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
             text = gen.text
+            relay_calls = list(gen.tool_calls or [])
+            consult_call = next(
+                (
+                    call
+                    for call in relay_calls
+                    if isinstance(call.get("function"), dict)
+                    and call["function"].get("name") == CONSULT_TOOL_NAME
+                ),
+                None,
+            )
+            if consult_call is not None:
+                relay_calls = [call for call in relay_calls if call is not consult_call]
+                call_id = str(consult_call.get("id") or "call_consult")
+                parsed = parse_consult_call(consult_call)
+                key = opts.task_id or "turn"
+                used = self._ask_counts.get(key, 0)
+                if parsed is None:
+                    messages.append(
+                        {"role": "assistant", "content": "", "tool_calls": [consult_call]}
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": (
+                                "outfall_consult arguments are invalid: expected a JSON "
+                                "object with a non-empty 'question' string."
+                            ),
+                        }
+                    )
+                    continue
+                if consult_used or used >= consult_cap:
+                    # One consult per harness turn, and the task-wide ask budget
+                    # is shared with every other teacher path. The call is not
+                    # executed and never reaches the harness.
+                    refusal = (
+                        "outfall_consult is not available again this turn: act on the "
+                        "procedure you already received, or answer directly."
+                    )
+                    messages.append(
+                        {"role": "assistant", "content": "", "tool_calls": [consult_call]}
+                    )
+                    messages.append(
+                        {"role": "tool", "tool_call_id": call_id, "content": refusal}
+                    )
+                    if not relay_calls and not text.strip():
+                        text = (
+                            "The worker asked the frontier again; only one consult is "
+                            "allowed per turn."
+                        )
+                    # Fall through so any other calls in the batch are relayed.
+                else:
+                    consult_used = True
+                    self._remember_ask_count(key, used + 1)
+                    question, context = parsed
+                    goal = f"{question}\n\n{context}" if context else question
+                    tool_names = [
+                        str((t.get("function") or {}).get("name") or "")
+                        for t in (opts.tools or [])
+                        if isinstance(t, dict)
+                    ]
+                    # No recursion: the consult request carries no tools. The
+                    # prepared ask record is written inside `_ask_help`, before
+                    # the provider call.
+                    out = await self._ask_help(
+                        goal,
+                        [name for name in tool_names if name],
+                        track,
+                        attempt=used + 1,
+                        error_class=self._tool_error_class(messages),
+                    )
+                    procedure = str(out.get("instruction") or "").strip() if out else ""
+                    messages.append(
+                        {"role": "assistant", "content": "", "tool_calls": [consult_call]}
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": procedure
+                            or "The frontier returned no procedure; act on what you already know.",
+                        }
+                    )
+                    helped = helped or bool(procedure)
+                    # The call is the router's, not the harness's: keep it out of
+                    # the relayed batch and let the worker act on the procedure.
+                    # If the same batch also carried real calls, relay those.
+                    if not relay_calls:
+                        continue
             if text:
                 # Never surface control syntax as worker prose. The DELEGATE
                 # line is a private request for a plan, not an answer.
@@ -2153,7 +2267,7 @@ class Outfall:
                     track(create_event("text", {"text": f"Worker: {shown}"}))
             decision = decide_tool_turn(
                 text,
-                has_tool_calls=bool(gen.tool_calls),
+                has_tool_calls=bool(relay_calls),
                 can_delegate=can_delegate,
                 plan_used=plan_used,
                 private=self._private_default(opts.private),
@@ -2194,7 +2308,7 @@ class Outfall:
                 plan_used = True
                 continue
             text = decision.text
-            if not text.strip() and not gen.tool_calls:
+            if not text.strip() and not relay_calls:
                 text = "The worker could not make a tool call for this step."
             if can_delegate and opts.on_token and text:
                 # The provider was asked not to stream because the first
@@ -2204,7 +2318,7 @@ class Outfall:
                 await self._replay_tokens(opts.on_token, text)
             return ChatResult(
                 text=text,
-                tool_calls=gen.tool_calls or None,
+                tool_calls=relay_calls or None,
                 events=events,
                 cost_tracker=self.cost_tracker,
                 finish_reason=gen.finish_reason,
