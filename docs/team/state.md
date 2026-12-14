@@ -98,9 +98,10 @@ generated:
 
 ## Next
 
-- **0.3.0 (now):** the worker box for the scorecard, 128k and the hybrid E2E; §6
-  on a clean host; PyPI/site/tag only after the verdict. **Date rule:** the box
-  not serving by Dec 10 → the tag moves, the scope does not.
+- **0.3.0 (now):** the worker box for the scorecard and the hybrid E2E; the
+  consult tool is in (`outfall_consult`, router-intercepted); §6 on a clean
+  host; PyPI/site/tag only after the verdict. **Date rule:** the box not serving
+  by Dec 10 → the tag moves, the scope does not.
 - **Then:** 0.4.0 Pi package/Songe/context export; 0.5 training + dataset +
   knowledge box; **decision model last** (local only, never remote).
 

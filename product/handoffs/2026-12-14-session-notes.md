@@ -61,7 +61,7 @@ Report: `docs/team/research/reliable-frontier-escalation.md`.
 - Clean wheel + `USER-JOURNEY` §6 #1–#5.
 - PyPI trusted publisher; site waitlist → demo; tag `v0.3.0`.
 - The optional `worker.examples` priming A/B.
-- `outfall_consult` at the Outfall layer (in progress).
+- `outfall_consult` at the Outfall layer: done (`router` injects it last, intercepts it, never relays it; 1,080 tests).
 - `~/.pi` provider: add `guide` with `outfall connect pi` (keeps the base URL).
 
 ## Commands that matter
