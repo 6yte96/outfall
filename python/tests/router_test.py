@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 
-from outfall.core.router import ChatMessagesOptions, ChatOptions, Outfall, RouterDeps
+from outfall.core.brief import inspect_brief
+from outfall.core.router import WORKER_EXAMPLES, ChatMessagesOptions, ChatOptions, Outfall, RouterDeps
 
 from .helpers import FakeLocal, FakeRemote
 
@@ -312,3 +314,98 @@ async def test_stops_and_unloads_local_worker(tmp_path) -> None:
     await router.stop()
     assert router.local is None
     assert router.ready() is False
+
+
+# ---------------------------------------------------------------------------
+# Opt-in few-shot priming (`worker.examples`)
+# ---------------------------------------------------------------------------
+
+# The prompt bytes before the examples switch existed, written out literally so
+# a change to the default prompt fails here. A test that recomputed the prompt
+# from the renderer would pass no matter what the renderer did.
+_REMOTE_WORKER_PROMPT_LINES = [
+    "You are the local worker inside Outfall, running as fake-1.5b on the user's own",
+    "machine.",
+    "",
+    "Answer the request yourself when you can do it well from what you already know —",
+    "general knowledge, quick math, greetings, and short rewrites. Reply directly and",
+    "briefly. Do not describe what you would do; just answer.",
+    "",
+    "Delegate when the request needs a whole component, page or app, more than about",
+    "20 lines of code, a long document, research, or a decision you are not sure of.",
+    "Reply with exactly one line and nothing else:",
+    "",
+    "DELEGATE <the task, written for someone who cannot see this machine>",
+    "",
+    "That line is the only thing the external model sees, so it must contain the work",
+    "itself: what to produce, the language and technique involved, and the failure to",
+    "fix. Write it as a complete, actionable task.",
+    "",
+    "Leave out anything that describes the machine rather than the problem — file",
+    "paths, repository and project names, hostnames, internal addresses, ticket ids.",
+    "Not 'refactor src/auth/login.ts in the acme-portal repo' but 'refactor an",
+    "authentication module that sends full card numbers to a payments API'. The second",
+    "is fully actionable; the first only describes the user's setup.",
+    "",
+    "Short answers you are confident in stay here.",
+    "",
+    "Anything you write here stays on this machine. Sensitive values (keys, emails,",
+    "personal data) are removed before anything is sent.",
+    "Never claim you read, ran, or changed anything you did not.",
+]
+
+
+async def test_worker_examples_default_off_leaves_the_prompt_byte_identical(tmp_path) -> None:
+    local = FakeLocal(["ok"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    assert router.default_worker_prompt("anything") == "\n".join(_REMOTE_WORKER_PROMPT_LINES)
+
+
+async def test_worker_examples_are_opt_in(tmp_path) -> None:
+    config = _cfg_path(tmp_path)
+    with open(config, "w") as f:
+        json.dump({"worker": {"examples": True}}, f)
+    local = FakeLocal(["ok"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(config, RouterDeps(local=local, remotes=[remote]))
+
+    prompt = router.default_worker_prompt("anything")
+    assert WORKER_EXAMPLES in prompt
+    # One block per case: a local answer, a good escalation, a bad brief.
+    assert len(re.findall(r"^Example \d+\b", prompt, re.M)) == 3
+    # The examples introduce no control token beyond the existing DELEGATE line.
+    tokens = set(re.findall(r"\b[A-Z]{3,}\b", WORKER_EXAMPLES))
+    assert tokens <= {"DELEGATE", "HTTP"}
+
+
+def test_worker_example_briefs_are_self_sufficient_and_machine_free() -> None:
+    briefs = re.findall(r"^Reply: DELEGATE (.+)$", WORKER_EXAMPLES, re.M)
+    assert len(briefs) == 2
+    good, bad = briefs
+
+    # The good brief stands on its own at the far end.
+    assert inspect_brief(good, []).travels
+    # The bad one is bad because it points at material it did not carry.
+    bad_check = inspect_brief(bad, [])
+    assert not bad_check.travels
+    assert bad_check.phrase is not None
+
+    # The good brief describes the problem, not the machine.
+    for marker in ("/", "\\", "@", "http://", "https://"):
+        assert marker not in good
+
+
+async def test_worker_examples_never_appear_when_delegation_is_not_offered(tmp_path) -> None:
+    config = _cfg_path(tmp_path)
+    with open(config, "w") as f:
+        json.dump({"worker": {"examples": True}}, f)
+
+    private_router = await Outfall.init(
+        config, RouterDeps(local=FakeLocal(["ok"]), remotes=[FakeRemote("claude")])
+    )
+    assert "Example 1" not in private_router.default_worker_prompt("x", private=True)
+
+    solo = await Outfall.init(config, RouterDeps(local=FakeLocal(["ok"])))
+    assert "Example 1" not in solo.default_worker_prompt("x")

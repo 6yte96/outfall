@@ -21,6 +21,7 @@ from outfall.contracts import (
     ResponseStyleConfig,
     RouterConfig,
     TeacherConfig,
+    WorkerConfig,
 )
 
 from .secure_io import write_private
@@ -213,6 +214,14 @@ class ConfigManager:
         self._replace(knowledge=value)
 
     @property
+    def worker(self) -> WorkerConfig | None:
+        return self._cfg.worker
+
+    @worker.setter
+    def worker(self, value: object) -> None:
+        self._replace(worker=value)
+
+    @property
     def system_prompt(self) -> str | None:
         return self._cfg.system_prompt
 
@@ -342,7 +351,7 @@ class ConfigManager:
         # Structured settings that the dashboard form edits as one object. A
         # partial patch updates the keys it names rather than replacing the
         # whole section, so a form that leaves a field alone does not erase it.
-        for key in ("knowledge", "teacher", "decisionLog"):
+        for key in ("knowledge", "teacher", "decisionLog", "worker"):
             if isinstance(patch.get(key), dict):
                 section = dict(merged.get(key) or {})
                 section.update(patch[key])

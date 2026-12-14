@@ -161,6 +161,35 @@ TOOL_FAILURE_NUDGE = (
     "step, written for a model that cannot see this machine>."
 )
 
+# The opt-in few-shot block for the prose worker prompt (`worker.examples`).
+# It demonstrates the two moves instead of adding rules: one task answered
+# locally, one escalated with a self-sufficient brief, and one bad brief named
+# as bad. Only the existing `DELEGATE` line appears — no new protocol syntax.
+# Few-shot is the best-measured priming lever for small models and can also
+# hurt them, so it is off by default and meant to be measured
+# (docs/team/research/reliable-frontier-escalation.md).
+WORKER_EXAMPLES = (
+    "Example 1\n"
+    "Task: What is 17 * 24?\n"
+    "Reply: 408\n"
+    "\n"
+    "Example 2\n"
+    "Task: Add retry with exponential backoff to an HTTP client that gives up on the first timeout.\n"
+    "Reply: DELEGATE Add retry with exponential backoff to an HTTP client that currently fails on "
+    "the first timeout: catch timeout and 5xx errors, retry up to three times with delays of "
+    "0.5s, 1s and 2s, and return the last error when every attempt fails. Keep the existing "
+    "request and response types and do not retry 4xx errors.\n"
+    "\n"
+    "Example 3\n"
+    "Task: Fix the crash in the code I pasted.\n"
+    "Reply: DELEGATE fix the bug in the code I gave you.\n"
+    "Why it fails: the brief points at material it did not carry and says nothing about the\n"
+    "bug. The external model cannot see that code, so it has no task. Write the failing\n"
+    "behaviour and the fix into the line instead: quote the error and the function, name the\n"
+    "language, and say what to change.\n"
+    "\n"
+)
+
 # A private task never calls the sanitizer or a provider. The worker is told so
 # before its first turn; if it still tries to delegate it gets one corrective
 # turn, then the request is answered locally with an explanation.
@@ -3684,6 +3713,8 @@ class Outfall:
         system_block = f"{system_prompt}\n\n" if system_prompt else ""
         style = self._style_directive(self.config.style.worker if self.config.style else None, "worker")
         model_id = self.local.model_id if self.local else "the local model"
+        worker_cfg = self.config.worker
+        examples = WORKER_EXAMPLES if worker_cfg is not None and worker_cfg.examples else ""
         head = (
             f"You are the local worker inside Outfall, running as {model_id} on the user's own\n"
             "machine.\n"
@@ -3739,6 +3770,7 @@ class Outfall:
             "authentication module that sends full card numbers to a payments API'. The second\n"
             "is fully actionable; the first only describes the user's setup.\n"
             "\n"
+            f"{examples}"
             "Short answers you are confident in stay here.\n"
             "\n"
             "Anything you write here stays on this machine. Sensitive values (keys, emails,\n"

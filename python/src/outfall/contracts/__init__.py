@@ -43,6 +43,7 @@ if TYPE_CHECKING:  # keeps the names visible to mypy and to editors
         StyleMode,
         TaskConstraints,
         TeacherConfig,
+        WorkerConfig,
     )
 
 __all__ = [
@@ -72,6 +73,7 @@ __all__ = [
     "StyleMode",
     "TaskConstraints",
     "TeacherConfig",
+    "WorkerConfig",
 ]
 
 _MODELS = "outfall.contracts.types"

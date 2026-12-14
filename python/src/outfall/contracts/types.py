@@ -388,6 +388,22 @@ class KnowledgeConfig(BaseModel):
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
 
+class WorkerConfig(BaseModel):
+    """Opt-in variations of the worker prompt.
+
+    Every switch defaults off, so a config that does not mention this section
+    renders exactly the prompt it always did.
+    """
+
+    #: Include a compact few-shot block that demonstrates answer-versus-escalate.
+    #: Off by default: few-shot is the best-measured priming lever for small
+    #: models, but it can also hurt them, so it ships opt-in and measured
+    #: (docs/team/research/reliable-frontier-escalation.md).
+    examples: bool = False
+
+    model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+
 # ---------------------------------------------------------------------------
 # Top-level router config
 # ---------------------------------------------------------------------------
@@ -404,6 +420,7 @@ class RouterConfig(BaseModel):
     decision_log: DecisionLogConfig | None = Field(default=None, alias="decisionLog")
     teacher: TeacherConfig | None = None
     knowledge: KnowledgeConfig | None = None
+    worker: WorkerConfig | None = None
     # Optional system prompt prepended to the worker prompt, defining the
     # worker's role, duty, and how Outfall should work. When set, it is placed
     # before the built-in instructions so the operator can customise the
@@ -493,4 +510,5 @@ __all__ = [
     "StyleMode",
     "TaskConstraints",
     "TeacherConfig",
+    "WorkerConfig",
 ]
