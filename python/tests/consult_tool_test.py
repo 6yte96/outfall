@@ -294,3 +294,141 @@ async def test_no_teacher_does_not_offer_the_consult_tool(tmp_path) -> None:
 
     assert _tool_names(local) == ["bash"]
     assert teacher.calls == []
+
+
+async def test_two_consults_in_one_batch_are_both_kept_from_the_harness(tmp_path) -> None:
+    """QA P1: the second call in the same batch was relayed to the harness."""
+    local = FakeLocal(
+        [
+            GenerateResult(
+                text="",
+                tool_calls=[_consult("c1", question="first"), _consult("c2", question="second")],
+            ),
+            "final answer",
+        ]
+    )
+    teacher = FakeRemote("teacher", result="the procedure")
+    router = await Outfall.init(_cfg(tmp_path), RouterDeps(local=local, remotes=[teacher]))
+    try:
+        res = await router.chat_messages(
+            [{"role": "user", "content": "do the thing"}],
+            ChatMessagesOptions(tools=[TOOL]),
+        )
+    finally:
+        await router.stop()
+
+    assert res.tool_calls is None, "no consult call may reach the harness"
+    assert len(teacher.calls) == 1, "one crossing, not two"
+    # The second call got a refusal as a tool result, not a crossing.
+    second_prompt = local.prompt_history[1]
+    refusals = [
+        m for m in second_prompt if m.get("role") == "tool" and m.get("tool_call_id") == "c2"
+    ]
+    assert refusals and "not available again" in refusals[0]["content"]
+
+
+async def test_private_mode_never_crosses_for_a_worker_emitted_consult(tmp_path) -> None:
+    """QA P1: interception ran even when the tool was not offered."""
+    local = FakeLocal(
+        [
+            GenerateResult(text="", tool_calls=[_consult(question="help me")]),
+            "done privately",
+        ]
+    )
+    teacher = FakeRemote("teacher", result="unused")
+    router = await Outfall.init(_cfg(tmp_path), RouterDeps(local=local, remotes=[teacher]))
+    try:
+        res = await router.chat_messages(
+            [{"role": "user", "content": "do the thing"}],
+            ChatMessagesOptions(tools=[TOOL], private=True),
+        )
+    finally:
+        await router.stop()
+
+    assert teacher.calls == [], "private mode crosses nothing"
+    assert res.tool_calls is None
+    assert res.private is True
+    rows = read_crossings(str(tmp_path / "config.json.crossings.jsonl"), limit=50)
+    assert [r for r in rows if r.get("kind") == "ask"] == []
+    second_prompt = local.prompt_history[1]
+    assert any(
+        m.get("role") == "tool" and "not available in this mode" in str(m.get("content"))
+        for m in second_prompt
+    )
+
+
+async def test_model_local_never_crosses_for_a_worker_emitted_consult(tmp_path) -> None:
+    local = FakeLocal(
+        [
+            GenerateResult(text="", tool_calls=[_consult(question="help me")]),
+            "done locally",
+        ]
+    )
+    teacher = FakeRemote("teacher", result="unused")
+    router = await Outfall.init(_cfg(tmp_path), RouterDeps(local=local, remotes=[teacher]))
+    try:
+        res = await router.chat_messages(
+            [{"role": "user", "content": "do the thing"}],
+            ChatMessagesOptions(tools=[TOOL], target={"mode": "worker-only"}),
+        )
+    finally:
+        await router.stop()
+
+    assert teacher.calls == []
+    assert res.tool_calls is None
+
+
+async def test_an_invalid_consult_does_not_drop_a_real_call_in_the_same_batch(tmp_path) -> None:
+    """QA P2: the validation branch `continue`d and lost the sibling call."""
+    bad = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": CONSULT_TOOL_NAME, "arguments": "{not json"},
+    }
+    real = {
+        "id": "b1",
+        "type": "function",
+        "function": {"name": "bash", "arguments": json.dumps({"command": "ls"})},
+    }
+    local = FakeLocal([GenerateResult(text="", tool_calls=[bad, real])])
+    teacher = FakeRemote("teacher", result="unused")
+    router = await Outfall.init(_cfg(tmp_path), RouterDeps(local=local, remotes=[teacher]))
+    try:
+        res = await router.chat_messages(
+            [{"role": "user", "content": "do the thing"}],
+            ChatMessagesOptions(tools=[TOOL]),
+        )
+    finally:
+        await router.stop()
+
+    assert teacher.calls == []
+    assert res.tool_calls is not None
+    assert [c["function"]["name"] for c in res.tool_calls] == ["bash"]
+
+
+async def test_auto_ask_does_not_cross_in_private_mode(tmp_path) -> None:
+    """The pre-existing hole QA flagged: _relay_guide ignored private."""
+    import json as _json
+
+    body = {
+        "providers": [
+            {"name": "teacher", "type": "openai-compat", "models": ["t"], "apiKey": "sk-x", "enabled": True}
+        ],
+        "teacher": {"targets": [{"provider": "teacher", "model": "t"}], "autoAsk": "on-tool-error"},
+        "privacy": {"enabled": True, "mode": "redact"},
+    }
+    cfg = tmp_path / "private.json"
+    cfg.write_text(_json.dumps(body))
+    failed = [{"role": "tool", "tool_call_id": "x", "content": "Traceback: boom"}]
+    local = FakeLocal(["I will handle it myself."])
+    teacher = FakeRemote("teacher", result="unused")
+    router = await Outfall.init(str(cfg), RouterDeps(local=local, remotes=[teacher]))
+    try:
+        await router.chat_messages(
+            [{"role": "user", "content": "fix it"}, *failed],
+            ChatMessagesOptions(tools=[TOOL], private=True),
+        )
+    finally:
+        await router.stop()
+
+    assert teacher.calls == [], "a private turn must not auto-ask the teacher"
