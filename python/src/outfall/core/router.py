@@ -2177,6 +2177,7 @@ class Outfall:
             )
             track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
             text = gen.text
+            consult_crossed = False
             relay_calls = list(gen.tool_calls or [])
             consult_calls = [
                 call
@@ -2245,6 +2246,10 @@ class Outfall:
                         procedure = (
                             str(out.get("instruction") or "").strip() if out else ""
                         )
+                        # A knowledge-cache hit answers locally: no provider
+                        # call, no new ledger row, so it is not a crossing.
+                        if procedure and not (out or {}).get("from_knowledge"):
+                            consult_crossed = True
                         reply = (
                             procedure
                             or "The frontier returned no procedure; act on what you already know."
@@ -2332,7 +2337,7 @@ class Outfall:
                 finish_reason=gen.finish_reason,
                 private=self._private_default(opts.private),
                 helped=helped,
-                crossed=bool(plan_result and plan_result.crossed) or consult_used,
+                crossed=bool(plan_result and plan_result.crossed) or consult_crossed,
                 crossing=plan_result.crossing if plan_result is not None else None,
                 plan_delegated=bool(plan_result and plan_result.crossed),
             )

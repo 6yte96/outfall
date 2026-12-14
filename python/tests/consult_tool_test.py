@@ -432,3 +432,45 @@ async def test_auto_ask_does_not_cross_in_private_mode(tmp_path) -> None:
         await router.stop()
 
     assert teacher.calls == [], "a private turn must not auto-ask the teacher"
+
+
+async def test_a_cache_served_consult_is_not_reported_as_crossed(tmp_path) -> None:
+    """A knowledge hit answers locally: no provider call, no new ledger row."""
+    import json as _json
+    import os as _os
+
+    from outfall.core.knowledge import KnowledgeStore
+
+    kdir = tmp_path / "knowledge"
+    kdir.mkdir()
+    KnowledgeStore(str(kdir), top_k=3, max_notes=10, staleness_days=30).write(
+        "help me", [], "cached instruction"
+    )
+    body = {
+        "providers": [
+            {"name": "teacher", "type": "openai-compat", "models": ["t"], "apiKey": "sk-x", "enabled": True}
+        ],
+        "teacher": {"targets": [{"provider": "teacher", "model": "t"}], "maxAsksPerTask": 2},
+        "privacy": {"enabled": True, "mode": "redact"},
+        "knowledge": {"dir": str(kdir), "topK": 3, "maxNotes": 10, "stalenessDays": 30},
+    }
+    cfg = tmp_path / "cache.json"
+    cfg.write_text(_json.dumps(body))
+    local = FakeLocal(
+        [
+            GenerateResult(text="", tool_calls=[_consult(question="help me")]),
+            "answered from the cached instruction",
+        ]
+    )
+    teacher = FakeRemote("teacher", result="unused")
+    router = await Outfall.init(str(cfg), RouterDeps(local=local, remotes=[teacher]))
+    try:
+        res = await router.chat_messages(
+            [{"role": "user", "content": "help me"}], ChatMessagesOptions(tools=[TOOL])
+        )
+    finally:
+        await router.stop()
+
+    assert teacher.calls == []
+    assert res.crossed is False, "a cache hit did not cross"
+    assert _os.path.exists(str(tmp_path / "cache.json.crossings.jsonl")) is False
