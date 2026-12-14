@@ -34,16 +34,13 @@ generated:
   Songe, vLLM/Qwen; Logits optional; component freeze.
 - 2026-12-08: Interoperable Context validates portable skills/docs, leaves
   memories out; Outfall owns portable memory/rules/receipts; 0.4.0 export.
-- 2026-12-08: 0.3.0 = **Hybrid Beta** (boundary + `model: guide` + delegate)
-  with a **proper worker**; 5-day sprint, target Dec 12. Pi package/Songe/
-  context export = 0.4.0. The phi4-mini 37.5 % is the demo baseline.
+- 2026-12-08: 0.3.0 = **Hybrid Beta** with a proper worker; Pi package/Songe/
+  context export = 0.4.0; phi4-mini 37.5 % is the demo baseline.
 - 2026-12-08: worker = Qwen3-Coder-30B-A3B-FP8/vLLM 0.35.0; 256k@80 GB,
   16–32k@24 GB; rented host = **trust boundary** (ADR-001, threat-model,
   runbook).
-- 2026-12-09: 0.3.0 scope frozen (`product/releases/2026-12-08-0.3.0-lock.md`):
-  hybrid in; learning/context export/Pi package/managed runners out; worker
-  scorecard is a gate. Tag moves if the worker gate moves; no boundary-only/demo
-  worker under the hybrid name.
+- 2026-12-09: 0.3.0 scope frozen: hybrid in; learning/context export/Pi
+  package/managed runners out; scorecard is a gate; tag moves if it moves.
 - 2026-12-09: package `83ddcc7` — LICENSE, public URLs, twine PASS, 1,040 tests;
   Pi CLI = harness; `pi-outfall` extension (no fork).
 - 2026-12-09: free-model E2E (OpenRouter): tool/guide/delegate pass, tool-turn
@@ -127,15 +124,17 @@ generated:
 
 - 2026-12-09: research — prior art, validity, impact, claim matrix;
   brief-quality ablation is the load-bearing test.
-- 2026-12-09: 0.3.0 scope frozen; BE-1/BE-3 SHIP (1,037); QA closed P2/P3; code
-  `d4a6a3e`; snapshot 540 KB; tag moves if worker gate moves.
 - 2026-12-09: production package 1,040 tests, twine PASS; Pi extension
   `pi-outfall` tested; free-model E2E: tool/guide/delegate pass, tool-turn
   delegate falls back, GPU justified.
 - 2026-12-09: Pi prompt overlay; Groq Qwen3.8-27B simple/guide pass, tool 429,
   128k 413; provider UA fix.
-- 2026-12-12: roadmap order: 0.3.0 hybrid → 0.4–0.5 training/dataset/knowledge
-  box → decision model last (local only). Not part of 0.3.0.
+- 2026-12-12: roadmap: 0.3.0 hybrid → 0.4–0.5 training/dataset/knowledge box →
+  decision model last (local only).
+- 2026-12-14: escalation research (`research/reliable-frontier-escalation.md`):
+  objective failure (tests/lint/schema) is the primary trigger, not the worker's
+  DELEGATE; packaged brief; one frontier call per task. Warm-up priming = A/B
+  only; mention-trigger = suggestion, never auto-call.
 - 2026-12-09: remote worker config clarified — worker in Outfall `local` (trust
   boundary), Pi only points at Outfall.
 - 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook;
