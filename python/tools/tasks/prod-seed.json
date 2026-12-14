@@ -1,0 +1,30 @@
+{
+  "seed": true,
+  "note": "Local seed only: these four task directories live under /tmp/opencode, outside this repository. They are read-only inputs with their own tests and venv; do not modify or commit them. On a machine without them the runs are reported as failed, not crashed.",
+  "tasks": [
+    {
+      "name": "interval-merge",
+      "dir": "/tmp/opencode/prod-task",
+      "prompt": "Work in this repository. Implement the interval utility so the test suite passes.\n\n# interval-merge\n\nA tiny interval utility used by a scheduling service. `merge_intervals` merges overlapping or touching half-open `[start, end)` intervals. `total_covered` returns the total length covered by a set of intervals.\n\nThe test suite is the spec. Make it pass without editing the tests.",
+      "check": ".venv/bin/python -m pytest -q tests"
+    },
+    {
+      "name": "settlement-ledger",
+      "dir": "/tmp/opencode/prod-task-2",
+      "prompt": "Work in this repository. Implement the settlement ledger so the test suite passes.\n\n# settlement-ledger\n\nAn idempotent, thread-safe settlement ledger.\n\n- `apply(key, account, amount)` applies a transfer once per key. The second call with the same key returns False and changes nothing. Amounts may be negative. Keys are global, not per account.\n- `balance(account)` is the sum applied to that account; 0 if unknown.\n- `entries()` returns the applied entries in application order as `(key, account, amount)`.\n- `reconcile(expected)` returns `{account: actual - expected}` for every account whose actual balance differs from `expected` (missing accounts count as 0).\n\nIt must be safe under concurrent `apply` calls from many threads: a key is applied exactly once even when two threads race on it.\n\nThe test suite is the spec. Make it pass without editing the tests.",
+      "check": ".venv/bin/python -m pytest -q tests"
+    },
+    {
+      "name": "miniregex",
+      "dir": "/tmp/opencode/prod-task-3",
+      "prompt": "Work in this repository. Implement `fullmatch` so the test suite passes.\n\n# miniregex\n\nImplement `fullmatch(pattern, text)` in `src/miniregex.py`: returns True when the whole text matches the pattern.\n\nSupported syntax:\n\n- literal characters; `\\.` `\\*` `\\+` `\\?` `\\|` `\\(` `\\)` `\\\\` escape a metacharacter\n- `.` matches any single character except a newline\n- postfix `*` (zero or more), `+` (one or more), `?` (zero or one)\n- `|` alternation (lowest precedence)\n- `(...)` grouping\n\nNo other syntax: an unknown escape or an unbalanced `)` is a `ValueError`. An empty pattern matches only the empty text.\n\nThe test suite is the spec. Make it pass without editing the tests.",
+      "check": ".venv/bin/python -m pytest -q tests"
+    },
+    {
+      "name": "minisql",
+      "dir": "/tmp/opencode/prod-task-4",
+      "prompt": "Work in this repository. Implement the mini SQL engine so the test suite passes.\n\n# minisql\n\nImplement `run(query: str, rows: list[dict]) -> list[dict]` in `src/minisql.py`.\n\nGrammar (case-insensitive keywords):\n\n    SELECT <cols> FROM t [WHERE <cond>] [GROUP BY <col>] [HAVING <agg-cond>]\n        [ORDER BY <col> [ASC|DESC]] [LIMIT <n>]\n\n- `<cols>`: `*`, or a comma list of column names, or aggregates COUNT(*), SUM(col), MAX(col), MIN(col) (aggregates only with GROUP BY).\n- `<cond>`: comparisons (=, !=, <, <=, >, >=) on a column and a literal (int or quoted string), joined by AND / OR, AND binding tighter.\n- WHERE compares ints as ints when both sides are ints, otherwise as strings.\n- GROUP BY produces one row per group with the group column plus the aggregates; HAVING filters on an aggregate, e.g. COUNT(*) > 2.\n- ORDER BY is stable, ASC by default; mixed int/string values sort ints first.\n- LIMIT n applies after ordering.\n- A syntax error raises ValueError with a message containing `syntax`.\n\nThe test suite is the spec. Make it pass without editing the tests.",
+      "check": ".venv/bin/python -m pytest -q tests"
+    }
+  ]
+}
