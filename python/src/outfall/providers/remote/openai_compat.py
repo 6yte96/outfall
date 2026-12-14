@@ -34,6 +34,22 @@ DEFAULT_OPENAI_BASE = "https://api.openai.com/v1"
 MAX_TOKENS = 4096
 TEMPERATURE = 0.1
 
+#: Host-side transient statuses. 429 is deliberately absent: the registry owns
+#: rate limits (failover, cooldown), so retrying one account here would hide it.
+RETRYABLE_STATUS = (500, 502, 503, 504)
+RETRY_ATTEMPTS = 3
+
+
+async def _retry_delay(attempt: int, response: Any = None) -> None:
+    import asyncio
+    import contextlib
+
+    wait = 2**attempt
+    if response is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            wait = float(response.headers.get("retry-after") or wait)
+    await asyncio.sleep(min(wait, 20))
+
 # httpx's defaults are 5s for every phase, which is a trap for this provider:
 # it is used for local workers on slow CPUs and for workers that do not live on
 # this machine at all, where one turn can take minutes. Delegation calls are
@@ -61,6 +77,10 @@ class OpenAICompatConfig:
     #: Default sampling temperature. None keeps TEMPERATURE (0.1); a host that
     #: accepts only one value (SubQ requires 1) sets it in its provider config.
     temperature: float | None = None
+    #: Retry a transient 5xx before failing. Off by default: a registry-managed
+    #: remote should fail over to another account instead. The single-host
+    #: worker turns it on.
+    retry_transient: bool = False
 
 
 class OpenAICompatProvider(IRemoteProvider):
@@ -158,44 +178,53 @@ class OpenAICompatProvider(IRemoteProvider):
             # Indexed slots: OpenAI streams tool calls as fragments — id and
             # name once, `function.arguments` split across chunks.
             tool_acc: dict[int, dict[str, str]] = {}
-            async with self._client.stream("POST", "/chat/completions", json=base) as resp:
-                resp.raise_for_status()
-                async for chunk in iter_sse_json(resp.aiter_text()):
-                    c_model = chunk.get("model")
-                    if c_model:
-                        actual_model = c_model
-                    usage = chunk.get("usage")
-                    if isinstance(usage, dict):
-                        tokens_in = usage.get("prompt_tokens", tokens_in) or tokens_in
-                        tokens_out = usage.get("completion_tokens", tokens_out) or tokens_out
-                    choices = chunk.get("choices")
-                    if choices:
-                        delta = choices[0].get("delta") or {}
-                        d = delta.get("content")
-                        if d:
-                            content.append(d)
-                            if opts.on_token:
-                                await _run_token_cb(opts.on_token, d)
-                        for pos, tc in enumerate(delta.get("tool_calls") or []):
-                            if not isinstance(tc, dict):
-                                continue
-                            idx = tc.get("index")
-                            if not isinstance(idx, int):
-                                idx = pos
-                            slot = tool_acc.setdefault(idx, {"id": "", "name": "", "args": ""})
-                            cid = tc.get("id")
-                            if isinstance(cid, str) and cid:
-                                slot["id"] = cid
-                            fn = tc.get("function")
-                            if isinstance(fn, dict):
-                                nm = fn.get("name")
-                                if isinstance(nm, str) and nm:
-                                    slot["name"] = nm
-                                args = fn.get("arguments")
-                                if isinstance(args, str):
-                                    slot["args"] += args
-                                elif args is not None:
-                                    slot["args"] += arguments_text(args)
+            # Retry a transient host status before any chunk is consumed; a
+            # failure once tokens have gone out is not retried (it would
+            # duplicate them).
+            attempts = RETRY_ATTEMPTS if self._config.retry_transient else 1
+            for _attempt in range(attempts):
+                async with self._client.stream("POST", "/chat/completions", json=base) as resp:
+                    if resp.status_code in RETRYABLE_STATUS and _attempt + 1 < attempts:
+                        await _retry_delay(_attempt, resp)
+                        continue
+                    resp.raise_for_status()
+                    async for chunk in iter_sse_json(resp.aiter_text()):
+                        c_model = chunk.get("model")
+                        if c_model:
+                            actual_model = c_model
+                        usage = chunk.get("usage")
+                        if isinstance(usage, dict):
+                            tokens_in = usage.get("prompt_tokens", tokens_in) or tokens_in
+                            tokens_out = usage.get("completion_tokens", tokens_out) or tokens_out
+                        choices = chunk.get("choices")
+                        if choices:
+                            delta = choices[0].get("delta") or {}
+                            d = delta.get("content")
+                            if d:
+                                content.append(d)
+                                if opts.on_token:
+                                    await _run_token_cb(opts.on_token, d)
+                            for pos, tc in enumerate(delta.get("tool_calls") or []):
+                                if not isinstance(tc, dict):
+                                    continue
+                                idx = tc.get("index")
+                                if not isinstance(idx, int):
+                                    idx = pos
+                                slot = tool_acc.setdefault(idx, {"id": "", "name": "", "args": ""})
+                                cid = tc.get("id")
+                                if isinstance(cid, str) and cid:
+                                    slot["id"] = cid
+                                fn = tc.get("function")
+                                if isinstance(fn, dict):
+                                    nm = fn.get("name")
+                                    if isinstance(nm, str) and nm:
+                                        slot["name"] = nm
+                                    args = fn.get("arguments")
+                                    if isinstance(args, str):
+                                        slot["args"] += args
+                                    elif args is not None:
+                                        slot["args"] += arguments_text(args)
+                break
             tool_calls = normalize_tool_calls(
                 [
                     {"id": s["id"], "function": {"name": s["name"], "arguments": s["args"]}}
@@ -203,8 +232,14 @@ class OpenAICompatProvider(IRemoteProvider):
                 ]
             )
         else:
-            resp = await self._client.post("/chat/completions", json=base)
-            resp.raise_for_status()
+            attempts = RETRY_ATTEMPTS if self._config.retry_transient else 1
+            for _attempt in range(attempts):
+                resp = await self._client.post("/chat/completions", json=base)
+                if resp.status_code in RETRYABLE_STATUS and _attempt + 1 < attempts:
+                    await _retry_delay(_attempt, resp)
+                    continue
+                resp.raise_for_status()
+                break
             data = resp.json()
             actual_model = data.get("model") or model
             choices = data.get("choices") or []

@@ -873,6 +873,9 @@ class Outfall:
                         api_key=ls.api_key or "unused",
                         base_url=ls.base_url,
                         models=[ls.model_path],
+                        # One host, so a transient 5xx is retried here rather
+                        # than failed over (there is nowhere to fail over to).
+                        retry_transient=True,
                     )
                 )
                 worker = RemoteWorkerProvider(

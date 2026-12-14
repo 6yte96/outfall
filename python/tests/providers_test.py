@@ -444,3 +444,64 @@ async def test_openai_compat_read_timeout_is_configurable() -> None:
         assert p._client.timeout.read == 42.0
     finally:
         await p.aclose()
+
+
+@respx.mock
+async def test_a_transient_5xx_is_retried_before_any_token() -> None:
+    """A 503 from a shared worker host must not kill the turn."""
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        side_effect=[
+            httpx.Response(503, json={"error": "busy"}),
+            httpx.Response(503, json={"error": "busy"}),
+            httpx.Response(
+                200,
+                json={
+                    "model": "m",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                },
+            ),
+        ]
+    )
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k", retry_transient=True))
+    try:
+        result = await p.call("m", [{"role": "user", "content": "hi"}])
+    finally:
+        await p.aclose()
+    assert result.content == "ok"
+    assert route.call_count == 3
+
+
+@respx.mock
+async def test_a_streaming_5xx_is_retried_before_the_first_chunk() -> None:
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        side_effect=[
+            httpx.Response(503, json={"error": "busy"}),
+            httpx.Response(200, text=OPENAI_STREAM),
+        ]
+    )
+    tokens: list[str] = []
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k", retry_transient=True))
+    try:
+        await p.call(
+            "m", [{"role": "user", "content": "hi"}], ProviderCallOptions(stream=True, on_token=tokens.append)
+        )
+    finally:
+        await p.aclose()
+    assert tokens == ["hel", "lo"]
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_a_rate_limit_is_left_to_the_registry() -> None:
+    """429 is an account signal: failover owns it, not a provider retry."""
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(429, json={"error": "slow down"})
+    )
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k", retry_transient=True))
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await p.call("m", [{"role": "user", "content": "hi"}])
+    finally:
+        await p.aclose()
+    assert route.call_count == 1
