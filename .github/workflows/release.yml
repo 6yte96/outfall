@@ -119,6 +119,9 @@ jobs:
     environment: pypi
     permissions:
       id-token: write
+      # A job-level `permissions` block zeroes every unlisted scope. Without
+      # contents: read, checkout of the private repo fails as "not found".
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
