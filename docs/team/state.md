@@ -16,8 +16,8 @@ generated:
 
 ## Phase
 
-- 0.3.0 Hybrid Beta — code/package/Pi, the free-model E2E and the Pi prompt
-  overlay are done; the GPU worker is the only gate for the scorecard/128k/E2E.
+- 0.3.0 **released** 2026-12-15 (PyPI + GitHub release). The site swap and the
+  measured worker scorecard/E2E remain.
 
 ## Decisions
 
@@ -117,8 +117,8 @@ generated:
 | ------ | -------- | ---------- | ---------------------------------------------------- |
 | scope  | approved | 2026-12-09 | scope lock frozen: hybrid + proper worker; 0.4.0 out |
 | stack  | approved | 2026-12-09 | 1,041 tests; package/Pi/overlay                      |
-| deploy | pending  |            | PyPI publisher, clean-machine verdict, site swap     |
-| ship   | pending  |            | lead release call after the verdict                  |
+| deploy | approved | 2026-12-15 | PyPI outfall 0.3.0; GitHub release v0.3.0            |
+| ship   | approved | 2026-12-15 | lead: "You can tag now"; v0.3.0 published            |
 
 ## History
 <!-- Newest first. Keep the newest 20. Rewrite this section; never append a second one. -->
@@ -157,4 +157,5 @@ generated:
   Mac/MLX/Qwen3.8-27B); bake-off at G0.
 - 2026-12-06: 0.3.0 wheel-first prep; PRs merged; wheel clean-installed/demo;
   pypi env; publisher pending.
-- 2026-12-04: v6 one-file state; pre-v6 history is in `.iwe/archive/v5/log.md`.
+- 2026-12-15: 0.3.0 published: PyPI + GitHub release `v0.3.0`; CI fixed first
+  (dataset generation, publish-job permissions).
