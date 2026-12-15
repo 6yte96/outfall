@@ -192,3 +192,235 @@ release gates outside this review.
 **Final verdict after follow-up: SHIP** — every P2 and P3 is closed, no P0/P1,
 the earlier gates still pass, and the scope is unchanged. The worker scorecard
 and release execution remain release gates outside this review.
+
+------------------------------------------------------------------------
+
+# Consult tool follow-up (2026-12-14)
+
+**Commit:** `25a6058`
+(`feat(hybrid): outfall_consult tool injected and intercepted at the router`).
+**Verdict: NO-SHIP** — two open P1s, one of them a privacy-boundary breach.
+Independent QA, fresh context; the builder's summary and tests were not trusted.
+
+**Environment:** Linux, Python 3.12.14, pytest 9.1.1, `uv`-managed `.venv`, no
+network. The main working tree was dirty and changing during the review (an
+unrelated provider-retry change in `providers/remote/openai_compat.py`,
+`core/router.py:873` and `tests/providers_test.py`), so the commit was checked
+out in an isolated worktree (`/tmp/opencode/outfall-qa`) and every number below
+is from that pinned checkout. The dirty tree's two ruff findings and its
+intermittent `test_registry_multi_account_failover` failure belong to that
+uncommitted retry work, not to `25a6058`.
+
+**Method:** an independent harness (not the builder's tests): a scripted local
+worker, a recording remote, and a remote that snapshots the crossing ledger at
+provider-call time. 27 checks, 24 pass, 3 fail.
+
+## Gate table
+
+| Gate                                          | Result   | Evidence                                                                                                                                                                                                                                                 |
+| --------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Full suite at the commit                      | PASS     | `uv run pytest -q` in the worktree with `PYTHONPATH=<worktree>/python/src`: `1080 passed, 1 warning`. `python/tools/data/worker_identity.jsonl` is gitignored and had to be copied in from the main checkout; without it two unrelated eval tests error. |
+| Lint at the commit                            | PASS     | `python -m ruff check src tests tools` → `All checks passed!`                                                                                                                                                                                            |
+| Types at the commit                           | PASS     | `python -m mypy src` → `Success: no issues found in 88 source files`                                                                                                                                                                                     |
+| Scope                                         | PASS     | `git show --name-only 25a6058` → exactly `core/consult.py`, `core/router.py`, `tests/consult_tool_test.py`. No Pi/version/PyPI/site/runbook change.                                                                                                      |
+| Authorship: consult-only batch                | PASS     | Harness sees `tool_calls=None`; final text is the worker's second answer; exactly one teacher call.                                                                                                                                                      |
+| Authorship: mixed batch (consult + real call) | PASS     | Only `bash` is relayed; the consult crosses once.                                                                                                                                                                                                        |
+| Authorship: second consult after retry        | PASS     | One crossing; refused call is not relayed.                                                                                                                                                                                                               |
+| Authorship: two consults in **one** batch     | **FAIL** | The second `outfall_consult` call is relayed to the harness. See Defect 1.                                                                                                                                                                               |
+| Receipt ordering                              | PASS     | Ledger at provider-call time: `['prepared']`; after: `['prepared', 'result']`.                                                                                                                                                                           |
+| No recursion                                  | PASS     | The consult provider call carries `options.tools is None`; its messages are `system` + `user` only.                                                                                                                                                      |
+| Suppression: private                          | PASS     | Worker's tool list is `['bash']` (FakeLocal's recorded options).                                                                                                                                                                                         |
+| Suppression: `model: local`                   | PASS     | `['bash']`.                                                                                                                                                                                                                                              |
+| Suppression: no teacher                       | PASS     | `['bash']`.                                                                                                                                                                                                                                              |
+| Budget: task-wide cap                         | PASS     | Cap 1, two turns sharing a `task_id`: exactly one crossing; the refusal writes no second `ask` row.                                                                                                                                                      |
+| Budget: shared with the guide path            | PASS     | A failed-tool guide ask spends the one ask; the following consult is refused (one crossing total).                                                                                                                                                       |
+| Invalid arguments                             | PASS     | No crossing; a validation tool result reaches the worker; no crash; worker's answer returned.                                                                                                                                                            |
+| Procedure round-trip                          | PASS     | The procedure arrives as a `tool` message; the final text is the worker's own answer.                                                                                                                                                                    |
+| Private / `model: local` interception         | **FAIL** | A worker-emitted consult crosses in both modes. See Defect 2.                                                                                                                                                                                            |
+| Regression: guide on three surfaces           | PASS     | `tests/hybrid_surface_test.py` (52 targeted tests pass).                                                                                                                                                                                                 |
+| Regression: private 400 before SSE            | PASS     | Same file: marker, body marker and `defaultPrivate`, stream and non-stream.                                                                                                                                                                              |
+| Regression: 24h usage window                  | PASS     | `tests/request_events_test.py`.                                                                                                                                                                                                                          |
+| Regression: priming flag default-off          | PASS     | `router_test.py::test_worker_examples_default_off_leaves_the_prompt_byte_identical`.                                                                                                                                                                     |
+
+## Defects
+
+### [P1] A second `outfall_consult` in one worker batch is relayed to the harness
+
+**File:** `python/src/outfall/core/router.py:2174-2184`, `2260-2261`,
+`2319-2322`
+
+**Repro:** a local worker returns one `GenerateResult` whose `tool_calls` holds
+two calls named `outfall_consult` (ids `c1`, `c2`), with a harness tool turn
+(`opts.tools=[bash]`) and a teacher configured. Harness:
+`/tmp/opencode/qa_consult_attack.py`, scenario `s_two_consults_one_batch`:
+
+``` bash
+cd /tmp/opencode && PYTHONPATH=/tmp/opencode/outfall-qa/python/src \
+  /home/byte/Area_51/out-fall/outfall/python/.venv/bin/python qa_consult_attack.py
+```
+
+**Expected:** `ChatResult.tool_calls` is `None` (the harness never sees the
+router's own affordance), and at most one consult crosses. **Actual:**
+`tool_calls=[{'id': 'c2', 'function': {'name': 'outfall_consult', 'arguments': '{"question": "second"}'}}]`;
+one crossing. **Cause:** `next(...)` selects one consult call and line 2184
+removes only that object from `relay_calls`; the remaining consult call makes
+`if not relay_calls: continue` false, falls through, and
+`decide_tool_turn(..., has_tool_calls=True)` returns `relay`, so line 2321
+returns it to the harness. **Impact:** the harness receives a tool call it never
+offered and may try to execute it, or echo it back into the conversation (which
+feeds Defect 2). A model that emits parallel calls, or a malformed one that
+emits two, triggers it. **Smallest fix:** drop every call named
+`outfall_consult` from `relay_calls`, not only the selected one, and handle each
+consult call under the same one-per-turn rule.
+
+### [P1] Private mode and `model: local` still cross when the worker emits `outfall_consult`
+
+**File:** `python/src/outfall/core/router.py:2174-2261` (the interception is not
+gated by `offer_consult`/`can_delegate`; `offer_consult` at 2042-2050 only
+controls the tool surface), `_ask_help` at `3334` (no private check)
+
+**Repro:** `private=True` (or `target={"mode": "worker-only"}`), a teacher
+configured, and the local worker returns one `outfall_consult` call. Harness:
+`qa_consult_attack.py`, scenario `s_boundary_interception`; evidence capture
+`qa_consult_evidence.py`.
+
+**Expected:** 0 provider calls, 0 `ask` ledger rows, no teacher text in the
+private conversation (`docs/team/contracts.md` §7: private mode means no
+provider call and no ledger row; `/v1/capabilities` promises no delegation for
+`model: local`). **Actual:** 1 provider call; `ask prepared` + `ask result`
+ledger rows, both with `private=false`; the teacher's procedure is injected into
+the private turn and the worker answers from it. The teacher received the
+sanitized envelope (`{"goal":"[project]", ...}`), so the gate did run; the
+private promise did not. **Impact:** the boundary holds only while the model
+behaves. A worker can emit this call under prompt injection from a tool result
+(threat model T6), after seeing the name in an earlier turn, or when the harness
+itself defines a tool with this name (the module docstring says the router's
+copy wins). Defect 1 can put the call into the harness conversation, which the
+worker then sees. **Smallest fix:** only intercept a consult call when
+`offer_consult` is true; otherwise relay it as an ordinary harness call (or
+return a refusal), and add the private check to `_ask_help` as the floor under
+both.
+
+## P2/P3 notes (do not block on their own)
+
+- **P2** — an invalid consult call batched with a real harness call drops the
+  real call: `router.py:2189-2203` `continue`s unconditionally, so
+  `ChatResult.tool_calls` is `None` and the worker is asked again. Evidence:
+  `qa_consult_secondary.py` (`relayed to harness: None`,
+  `worker called again: True`).
+- **P3** — the ask ledger records `private=false` even on the private crossing
+  (`_ask_help` never passes the mode to `CrossingRecord.prepared`).
+- **P3** — `ChatResult.crossed` stays `False` after a consult crossing, so a
+  consumer reading it under-reports the turn.
+- **P3** — `maxAsksPerTask` is per-request when the harness sends no `task_id`,
+  because `chat_messages` mints one per call (`router.py:1023-1024`); the "per
+  task" cap is per turn in practice. Pre-existing for the guide path.
+- **P2, pre-existing, same root cause** — `_relay_guide` (`router.py:1850-1910`)
+  also has no private-mode check, so private + failed tool +
+  `autoAsk: on-tool-error` can cross. Out of this commit's scope, but the same
+  guard should cover both paths.
+
+## Not verified without a real worker model
+
+The worker was scripted in every scenario. Unverified: whether a real
+Qwen3-Coder worker ever emits `outfall_consult` (spontaneously, after a
+procedure, or under injection), whether it applies the returned procedure, and
+whether the consult improves pass@1. A live provider crossing was not possible
+(no network). The two-consult batch needs the model to emit parallel calls; I
+proved the router's handling, not the model's likelihood.
+
+## Verdict
+
+**NO-SHIP.** Two open P1s: a consult call reaches the harness, and a
+worker-emitted consult crosses in private mode and under `model: local`. Both
+are on the release gate's veto list. The full suite, lint and types are green at
+the commit, the receipt ordering, suppression of the offer, recursion, budget
+and invalid-argument paths are correct, and the earlier gates still pass; the
+defects are in the interception's guard and batch handling, not in the consult's
+normal path. Fix, add a regression test that fails now and passes after, and
+re-run this review.
+
+------------------------------------------------------------------------
+
+# Consult tool re-run (2026-12-14)
+
+**Commit:** `70cb33a` on top of `25a6058`. **Verdict: SHIP** — both P1s are
+closed, the P2 and the private auto-ask hole are closed, and no P0/P1 remains.
+One new P3 was found (telemetry, not blocking).
+
+**Environment:** same as the first review (Linux, Python 3.12.14, `uv` venv, no
+network), checked out in the isolated worktree at the commit. **Method:** the
+same independent harness, extended to 43 checks (41 pass, 1 new P3, and the
+full-suite run below); the builder's tests were not used as evidence.
+
+## Gate table
+
+| Gate                     | Result | Evidence                                                                                                                                   |
+| ------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Full suite at the commit | PASS   | `pytest -q` → `1088 passed, 1 warning`                                                                                                     |
+| Lint at the commit       | PASS   | `ruff check src tests tools` → `All checks passed!`                                                                                        |
+| Types at the commit      | PASS   | `mypy src` → `Success: no issues found in 88 source files`                                                                                 |
+| Scope                    | PASS   | `70cb33a` changes `core/router.py` + `tests/consult_tool_test.py`; `consult.py` is from `25a6058`. No Pi/version/PyPI/site/runbook change. |
+
+## P1 closure
+
+| #   | P1 from the first review                                           | State      | Evidence (independent harness)                                                                                                                                                                                                                                                                                                                   |
+| --- | ------------------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | A second `outfall_consult` in one batch was relayed to the harness | **CLOSED** | Two consult calls in one `GenerateResult`: `ChatResult.tool_calls=None`; exactly 1 crossing; the second call gets a `not available again` tool result; the worker runs a second turn and its answer is returned; `crossed=True`. Regression test present: `consult_tool_test.py::test_two_consults_in_one_batch_are_both_kept_from_the_harness`. |
+| 2a  | A worker-emitted consult crossed in private mode                   | **CLOSED** | `private=True`: 0 provider calls, 0 `ask` ledger rows, consult not relayed, worker gets a `not available in this mode` refusal, `ChatResult.private=True`. Regression test: `test_private_mode_never_crosses_for_a_worker_emitted_consult`.                                                                                                      |
+| 2b  | The same under `model: local`                                      | **CLOSED** | `target={"mode":"worker-only"}`: 0 calls, 0 ask rows, not relayed, refusal tool result. Regression test: `test_model_local_never_crosses_for_a_worker_emitted_consult`.                                                                                                                                                                          |
+
+## P2/P3 from the first review
+
+| Finding                                         | State         | Evidence                                                                                                    |
+| ----------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------- |
+| P2: invalid consult dropped a sibling real call | **CLOSED**    | Invalid consult + `bash` in one batch: `tool_calls=['bash']`, 0 crossings. Regression test present.         |
+| P2: `_relay_guide` crossed in private mode      | **CLOSED**    | `autoAsk: on-tool-error` + failed tool result + `private=True`: 0 teacher calls. Regression test present.   |
+| P3: ledger `private` flag                       | **MOOT**      | No private crossing can be recorded now; the field is never set true, but the guarded path cannot reach it. |
+| P3: `ChatResult.crossed`                        | **PARTIAL**   | Now true on a real consult crossing (correct), but false-positive on a cache-served consult — see below.    |
+| P3: budget is per-request without a `task_id`   | **UNCHANGED** | Pre-existing; not part of this commit.                                                                      |
+
+## Regression of the first review's passes
+
+All still pass: consult-only (no consult in the result, worker's answer), mixed
+batch (only `bash` relayed), retry (one crossing), receipt ordering (prepared
+row visible at provider-call time, result after), no recursion (no tools in the
+consult provider request), suppression (private / `model: local` / no teacher),
+budget (task cap and shared with the guide path), invalid arguments, and the
+procedure round-trip.
+
+## New defect
+
+### [P3] `ChatResult.crossed` is true when the consult was served from the knowledge cache
+
+**File:** `python/src/outfall/core/router.py:2335`
+(`crossed=… or consult_used`), with `consult_used` set at `2226` before
+`_ask_help` decides whether to cross.
+
+**Repro:** consult the same question twice with the same tools; the second is
+served from the knowledge cache. Harness: `qa_consult_attack.py`, scenario
+`s_cache_serves_no_crossing`.
+
+**Expected:** `crossed` is "True only when a prepared crossing record was
+written and the provider was called" (the field's own contract); the second turn
+has no new ledger row. **Actual:** one provider call in total, one prepared
+`ask` row, but the second `ChatResult.crossed` is `True`. The same expression
+also covers an ask that was blocked before the provider call (not separately
+reproduced). **Impact:** a consumer of `crossed` over-reports a crossing. No
+privacy effect. **Smallest fix:** have `_ask_help` return whether a provider was
+actually called (or set `crossed` from a per-turn flag set only after a
+successful provider call), not from `consult_used`.
+
+## Not verified without a real worker model
+
+The worker is still scripted: whether a real worker emits `outfall_consult`,
+emits two calls in one batch, or applies the procedure is unverified, and no
+live provider crossing was possible (no network). The router's handling is what
+this review proves.
+
+## Verdict
+
+**SHIP.** No open P0/P1. Both P1s are closed with independent evidence and a
+regression test in the suite, the P2 and the private auto-ask hole are closed,
+the earlier gates still pass, and the one new finding is a P3 telemetry
+inaccuracy that does not block.
