@@ -1,23 +1,31 @@
-"""Keep the suite hermetic on a machine that has run `outfall init`.
+"""Hermetic defaults for the generated worker dataset.
 
-The runner deliberately falls back to a runtime cached by a previous
-`outfall init` (`core/runners/llamacpp.py`), and the setup wizard reports that
-runtime as installed. That is right for the product and wrong for tests that
-assert "no binary": a developer who has set up a worker would see those tests
-fail for a reason that has nothing to do with the change under test.
-
-Point both caches at the test's own `tmp_path`, so every run starts from the
-same empty state regardless of what is installed on the machine.
+`tools/data/worker_identity.jsonl` is generated and gitignored, so a clean
+checkout (CI) does not have it. Tests that score rows must not depend on a file
+that was never committed: when it is absent, build it once into a temp dir and
+point the evaluator at that instead.
 """
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
 
 @pytest.fixture(autouse=True)
-def _isolate_outfall_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OUTFALL_RUNTIME_DIR", str(tmp_path / "outfall-runtime"))
-    monkeypatch.setenv("OUTFALL_MODELS_DIR", str(tmp_path / "outfall-models"))
+def hermetic_worker_dataset(monkeypatch, tmp_path_factory):  # noqa: ANN001, ANN201
+    from rewrite_dataset import evaluate
+
+    if evaluate.DEFAULT_DATASET.exists():
+        return
+    from rewrite_dataset import build
+
+    path = tmp_path_factory.mktemp("dataset") / "worker_identity.jsonl"
+    build.write_jsonl(build.generate(4), path)
+    monkeypatch.setattr(evaluate, "DEFAULT_DATASET", path)
