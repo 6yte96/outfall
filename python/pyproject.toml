@@ -4,8 +4,8 @@ version = "0.3.0"
 description = "Local-first AI agent: a local worker answers first, and only a checked brief crosses to the frontier."
 readme = "README.md"
 requires-python = ">=3.12"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 keywords = [
     "llm",
     "router",
@@ -23,7 +23,6 @@ classifiers = [
     "Framework :: FastAPI",
     "Intended Audience :: Developers",
     "Intended Audience :: System Administrators",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
@@ -86,7 +85,7 @@ packages = ["src/outfall"]
 # holds a 70 MB adapter tarball and dataset rows. Nobody installing the router
 # needs them, and a 70 MB source distribution is a download nobody asked for.
 [tool.hatch.build.targets.sdist]
-include = ["src/outfall", "README.md", "LICENSE", "pyproject.toml"]
+include = ["src/outfall", "README.md", "LICENSE", "NOTICE", "pyproject.toml"]
 exclude = ["tools", "tests", "dist"]
 
 [tool.pytest.ini_options]

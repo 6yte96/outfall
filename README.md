@@ -118,7 +118,7 @@ other config locations.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Apache-2.0 — see [LICENSE](LICENSE). (The 0.3.0 release was MIT.)
 
 ## Development
 

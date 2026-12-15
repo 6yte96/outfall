@@ -25,7 +25,7 @@ class Outfall < Formula
 
   desc "Local-first AI router: a local worker answers first, escalations are generalised on your machine"
   homepage "https://github.com/6yte96/outfall"
-  license "MIT"
+  license "Apache-2.0"
   head "https://github.com/6yte96/outfall.git", branch: "master"
 
   # url "https://files.pythonhosted.org/packages/.../outfall-0.3.0.tar.gz"

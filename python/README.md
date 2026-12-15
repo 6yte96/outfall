@@ -121,4 +121,4 @@ If you are working from a source checkout, the same material is in `docs/`:
 
 ## License
 
-MIT. The license ships with the package (`LICENSE`).
+Apache-2.0. The license ships with the package (`LICENSE`).

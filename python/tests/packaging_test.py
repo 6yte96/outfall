@@ -285,7 +285,7 @@ def test_the_project_links_somewhere_a_user_can_go(pyproject: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_license_is_mit_and_ships_with_the_package(pyproject: dict) -> None:
+def test_the_license_is_apache_2_0_and_ships_with_the_package(pyproject: dict) -> None:
     """An expression without the file is metadata only; PyPI shows no license text.
 
     The canonical text lives at the repository root. The copy under `python/`
@@ -293,17 +293,23 @@ def test_the_license_is_mit_and_ships_with_the_package(pyproject: dict) -> None:
     two byte-identical.
     """
     project = pyproject["project"]
-    assert project["license"] == "MIT"
+    assert project["license"] == "Apache-2.0"
     assert "LICENSE" in project["license-files"]
+    assert "NOTICE" in project["license-files"]
     packaged = (PYTHON_ROOT / "LICENSE").read_bytes()
     canonical = (PYTHON_ROOT.parent / "LICENSE").read_bytes()
     assert packaged == canonical, "python/LICENSE drifted from the repository LICENSE"
+    assert b"Apache License" in packaged and b"Version 2.0" in packaged
+    notice_packaged = (PYTHON_ROOT / "NOTICE").read_bytes()
+    notice_canonical = (PYTHON_ROOT.parent / "NOTICE").read_bytes()
+    assert notice_packaged == notice_canonical, "python/NOTICE drifted from the repository NOTICE"
 
 
 def test_the_sdist_carries_the_license(pyproject: dict) -> None:
     """A source distribution that cannot show its license is not redistributable."""
     sdist = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]
     assert "LICENSE" in sdist["include"]
+    assert "NOTICE" in sdist["include"]
 
 
 def test_the_readme_describes_this_release() -> None:
