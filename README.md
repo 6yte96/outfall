@@ -4,7 +4,7 @@
 > worker's tool accuracy is below the release bar we set (see `docs/STATUS.md`), and minor
 > breaking changes are expected before 1.0.
 
-Local-first AI router for enterprises and tinkerers: a small worker model gets **every** request
+Local-first AI agent for enterprises and tinkerers: a small worker model gets **every** request
 first, answers what it can, and only ever sends a frontier LLM something the worker authored — a
 **brief** for the work, or a goal-shaped envelope when you ask for guidance. A deterministic
 **privacy gate** generalises machine context, redacts credentials, rescans and blocks, and every

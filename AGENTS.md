@@ -15,7 +15,7 @@ answered here; only dig into files when a task requires detail.
 
 ## What this project is
 
-A local-first AI router: a small worker model answers every request first, and only delegates
+A local-first AI agent: a small worker model answers every request first, and only delegates
 hard work to frontier LLMs — through a privacy gate that redacts outbound conversations and
 audits everything. The agent loop and tool calls come from the harness that drives this router,
 so the router relays tools but never executes one. Ships as a library, an

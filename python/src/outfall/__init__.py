@@ -1,4 +1,4 @@
-"""outfall — a local-first AI router with a privacy gate.
+"""outfall — a local-first AI agent with a frontier boundary and a privacy gate.
 
 The worker runs on your machine and answers what it can. When a task genuinely
 needs a stronger model, it escalates — and what crosses the boundary is

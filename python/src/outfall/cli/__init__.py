@@ -10,7 +10,7 @@ from outfall.core.errors import SourceCheckoutRequired
 
 from .validate import validate_issues
 
-HELP = """outfall — local-first AI routing core
+HELP = """outfall — local-first AI agent with a frontier boundary
 
 Usage:
   outfall <command> [options]

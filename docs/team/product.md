@@ -8,7 +8,7 @@ generated:
 
 # Product
 
-Outfall — a local-first AI router. Every claim below comes from `README.md`,
+Outfall — a local-first AI agent with a frontier boundary. Every claim below comes from `README.md`,
 `AGENTS.md`, `docs/STATUS.md`, or `python/pyproject.toml`; the verified baseline
 is dated 2026-11-28. Detail: [STATUS](../STATUS.md),
 [WHAT-IS-OUTFALL](../WHAT-IS-OUTFALL.md), [WORKER-MODES](../WORKER-MODES.md),
@@ -16,7 +16,7 @@ is dated 2026-11-28. Detail: [STATUS](../STATUS.md),
 
 ## What is it
 
-A local-first AI router in beta. A small **worker** model answers every request
+A local-first AI agent with a frontier boundary, in beta. A small **worker** model answers every request
 first and only work it cannot do is escalated to a frontier model. The harness
 that drives the router owns the agent loop and the tool calls, so the router
 relays tools but executes none: model text is inert.

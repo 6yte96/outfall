@@ -1,6 +1,6 @@
 # outfall
 
-**A local-first AI router.** A small model on your own machine answers every
+**A local-first AI agent with a frontier boundary.** A small model on your own machine answers every
 request first. Only work it genuinely cannot do is escalated to a frontier model
 — and only as a brief the worker wrote, after a deterministic gate has stripped
 the machine's context.

@@ -7,7 +7,7 @@ History is in [`history/`](history/README.md) and is not maintained.
 
 ## What it is
 
-A local-first AI router. A small **worker** model answers every request first and
+A local-first AI agent with a frontier boundary. A small **worker** model answers every request first and
 only work it cannot do is escalated to a frontier model, through a deterministic
 privacy gate that generalises machine context, redacts credentials, rescans and
 blocks. Every crossing is written to a ledger **before** the provider is called.
