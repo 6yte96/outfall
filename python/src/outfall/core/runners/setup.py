@@ -177,8 +177,19 @@ UNSLOTH_CATALOG: list[dict] = [
 ]
 
 
+VLLM_CATALOG: list[dict] = [
+    {
+        "id": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+        "size": "30B-A3B",
+        "nCtx": 262144,
+        "note": "0.3.0 target worker — FP8, 256k context on an 80 GB card",
+    },
+]
+
+
 def catalog_for(runner: str) -> list[dict]:
     return {
+        "vllm": VLLM_CATALOG,
         "llama.cpp": GGFUF_CATALOG,
         "unsloth": UNSLOTH_CATALOG,
     }.get(runner, [])
@@ -262,7 +273,7 @@ class SetupManager:
     # every accepted choice lands on the same worker host: a llama.cpp server
     # spoken to as a bare completion engine (docs/history/ROADMAP.md §0.1). `unsloth`
     # is a GGUF *builder*, so its output is served the same way.
-    _PROVIDER_MAP = {"llama.cpp": "completions", "unsloth": "completions"}
+    _PROVIDER_MAP = {"vllm": "openai", "llama.cpp": "completions", "unsloth": "completions"}
 
     async def _sync_config(self, provider: str, model: str) -> dict:
         """Write the wizard's choice into the router config.
@@ -277,6 +288,14 @@ class SetupManager:
         literal = self._PROVIDER_MAP.get(provider)
         if cfg is None or literal is None:
             return {"ok": False, "reason": "no writable router config"}
+
+        if provider == "vllm":
+            # The runner launch already patched the live config with the port
+            # it bound; this only verifies the wizard's choice matches it.
+            chosen_local = getattr(cfg, "local", None)
+            if chosen_local is None or chosen_local.provider != "openai" or chosen_local.model_path != model:
+                return {"ok": False, "reason": "the vLLM runner did not patch the worker config"}
+            return {"ok": True, "provider": "openai", "model": model}
 
         hw = await probe_async()
         update: dict[str, Any] = {
@@ -317,14 +336,29 @@ class SetupManager:
         """Everything the wizard needs in one payload."""
         llama_bin = self.manager.llamacpp.binary
         unsloth_ok = await self.manager.unsloth.available_async()
+        vllm_runner = getattr(self.manager, "vllm", None)
+        vllm_bin = vllm_runner.binary if vllm_runner is not None else None
         providers = [
+            {
+                "id": "vllm",
+                "name": "vLLM",
+                "installed": vllm_bin is not None,
+                "running": vllm_runner.running() if vllm_runner is not None else False,
+                "binary": vllm_bin,
+                "installable": False,
+                "note": (
+                    "primary GPU worker host — OpenAI-compatible chat with native tool calls"
+                    if vllm_bin is not None
+                    else "primary GPU worker host — install vLLM separately (pip install vllm), then pick it"
+                ),
+            },
             {
                 "id": "llama.cpp",
                 "name": "llama.cpp",
                 "installed": llama_bin is not None,
                 "running": self.manager.llamacpp.running(),
                 "binary": llama_bin,
-                "note": "native GGUF engine — the outfall default",
+                "note": "second worker host — GGUF served as a bare completion engine",
             },
             {
                 "id": "unsloth",
@@ -341,7 +375,7 @@ class SetupManager:
             "firstRun": self.first_run(),
             "chosen": chosen,
             "providers": providers,
-            "catalog": {"gguf": GGFUF_CATALOG, "unsloth": UNSLOTH_CATALOG},
+            "catalog": {"vllm": VLLM_CATALOG, "gguf": GGFUF_CATALOG, "unsloth": UNSLOTH_CATALOG},
             "hardware": hw.to_dict(),
             # Warn before the user commits to a worker this machine cannot run.
             "advisory": advise(hw, chosen.get("model") if chosen else None),
@@ -504,4 +538,5 @@ __all__ = [
     "MARKER_FILE",
     "SETUP_DIR",
     "UNSLOTH_CATALOG",
+    "VLLM_CATALOG",
 ]

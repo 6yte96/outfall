@@ -1,9 +1,10 @@
 """Runner manager — the control plane between the dashboard and the runners.
 
 Owns the runner drivers, the hardware probe, the task ledger (download /
-convert), and the smart-launch resolution: a GGUF pick goes to a llama.cpp
-server — the one worker host (`docs/history/ROADMAP.md` §0.1) — and the hardware probe
-decides the flags (GPU → full offload, CPU → conservative ctx).
+convert), and the smart-launch resolution. Engine order is vLLM first (an
+OpenAI-compatible chat worker host) and llama.cpp second (a bare completion
+host); a GGUF pick goes to llama.cpp and the hardware probe decides the flags
+(GPU → full offload, CPU → conservative ctx).
 """
 
 from __future__ import annotations
@@ -18,9 +19,11 @@ import httpx
 from outfall.core.router import Outfall
 from outfall.core.runners import llama_release
 from outfall.core.runners.codespace import DEFAULT_N_CTX, CodespaceRunner, strip_markers
+from outfall.core.runners.engines import ENGINE_RANK
 from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe_async
 from outfall.core.runners.llamacpp import LlamaCppRunner
 from outfall.core.runners.unsloth import UnslothRunner
+from outfall.core.runners.vllm import DEFAULT_TOOL_PARSER, VllmRunner, launch_arg_error
 from outfall.core.secure_io import write_private
 
 DEFAULT_MODELS_DIR = "~/.outfall/models"
@@ -39,6 +42,7 @@ class RunnerManager:
         state_path: str | None = None,
     ) -> None:
         self.router = router
+        self.vllm = VllmRunner()
         self.llamacpp = LlamaCppRunner(
             models_dir or os.environ.get("OUTFALL_MODELS_DIR") or DEFAULT_MODELS_DIR,
             llamacpp_bin or os.environ.get("OUTFALL_LLAMACPP_BIN"),
@@ -158,10 +162,29 @@ class RunnerManager:
         gguf_models = self.llamacpp.list_models()
         unsloth_ok = await self.unsloth.available_async()
 
+        vllm_bin = self.vllm.binary
+        vllm_entry: dict[str, Any] = {
+            "id": "vllm",
+            "name": "vLLM",
+            "rank": ENGINE_RANK["vllm"],
+            "available": vllm_bin is not None,
+            "running": self.vllm.running(),
+            "binary": vllm_bin,
+            "endpoint": self.vllm.server_url() or "127.0.0.1 (not running)",
+            "detected": vllm_bin is not None,
+            "modelCount": 0,
+            "installHint": (
+                []
+                if vllm_bin is not None
+                else ["pip install vllm (or set OUTFALL_VLLM_BIN=/path/to/vllm) — primary worker engine"]
+            ),
+        }
         runners = [
+            vllm_entry,
             {
                 "id": "llama.cpp",
                 "name": "llama.cpp",
+                "rank": ENGINE_RANK["llama.cpp"],
                 "available": self.llamacpp.binary is not None,
                 "running": self.llamacpp.running(),
                 "binary": self.llamacpp.binary,
@@ -228,16 +251,32 @@ class RunnerManager:
     # ------------------------------------------------------------------
 
     def _resolve_runner(self, model_id: str, runner_hint: str | None) -> str:
-        """One runner: llama.cpp (docs/history/ROADMAP.md §0.1).
+        """Pick the engine for a launch: vLLM (1) or llama.cpp (2).
 
         A retired hint is returned verbatim rather than coerced, so `launch`
         can say which host was asked for and why it is gone. Silently
         redirecting it would start a llama-server for a request that meant
         something else.
+
+        Auto picks llama.cpp for a GGUF file (or an Ollama-looking tag, which
+        launch refuses), and vLLM for any other model id when a `vllm` binary
+        is available. Without vLLM the fallback stays llama.cpp, preserving
+        the old error path.
         """
-        hint = (runner_hint or "auto").lower()
+        hint = (runner_hint or "auto").strip().lower()
         if hint in ("ollama", "node-llama-cpp"):
             return hint
+        if hint == "vllm":
+            return "vllm"
+        if hint in ("llama.cpp", "llamacpp", "llama_cpp"):
+            return "llama.cpp"
+        if hint in ("", "auto"):
+            if model_id.lower().endswith(".gguf") or self.llamacpp.find_model(model_id) is not None:
+                return "llama.cpp"
+            if ":" in model_id:
+                return "llama.cpp"
+            if self.vllm.binary is not None:
+                return "vllm"
         return "llama.cpp"
 
     async def _launch_llamacpp(self, model: str, n_ctx: int, n_gpu_layers: int) -> dict:
@@ -284,18 +323,89 @@ class RunnerManager:
             "error": None if self.router.local else "worker failed to load — see server logs",
         }
 
+    async def _launch_vllm(
+        self,
+        model: str,
+        n_ctx: int,
+        *,
+        tool_parser: str | None = None,
+        kv_dtype: str | None = None,
+        tensor_parallel: int | None = None,
+    ) -> dict:
+        parser = DEFAULT_TOOL_PARSER if tool_parser is None else (tool_parser.strip() or None)
+        kv = kv_dtype.strip() if isinstance(kv_dtype, str) else kv_dtype
+        if kv == "":
+            kv = None
+        err = launch_arg_error(model, parser, kv, tensor_parallel)
+        if err:
+            return {"ok": False, "error": err}
+        if model.lower().endswith(".gguf") or self.llamacpp.find_model(model) is not None:
+            return {
+                "ok": False,
+                "error": (
+                    f"{model!r} is a GGUF model. vLLM serves Hugging Face model ids or directories; "
+                    "use the llama.cpp runner for a GGUF file."
+                ),
+            }
+        if self.vllm.binary is None:
+            return {
+                "ok": False,
+                "error": (
+                    "no vllm binary — install vLLM (`pip install vllm`), set "
+                    "OUTFALL_VLLM_BIN=/path/to/vllm, or connect an existing vLLM server "
+                    "as an OpenAI-compatible host"
+                ),
+            }
+        port = self.vllm.free_port()
+        started = await self.vllm.start(
+            model,
+            port=port,
+            n_ctx=n_ctx,
+            tool_parser=parser,
+            kv_dtype=kv,
+            tensor_parallel=tensor_parallel,
+        )
+        if not started:
+            return {"ok": False, "error": self.vllm.last_error or "vllm failed to start"}
+        base_url = f"http://127.0.0.1:{port}/v1"
+        # "openai" (not "completions"): vLLM's chat endpoint is OpenAI-compatible
+        # and returns native tool calls; one host, so a transient 5xx is retried
+        # there rather than failed over.
+        patch = {
+            "local": {
+                "provider": "openai",
+                "modelPath": model,
+                "nCtx": n_ctx,
+                "nGpuLayers": -1,
+                "baseUrl": base_url,
+                "apiKey": None,
+            }
+        }
+        await self.router.apply_config(patch)
+        return {
+            "ok": True,
+            "runner": "vllm",
+            "worker": self.router.local.model_id if self.router.local else None,
+            "endpoint": base_url,
+            "error": None if self.router.local else "worker failed to load — see server logs",
+        }
+
     async def launch(
         self,
         model_id: str,
         runner_hint: str | None = None,
         n_ctx: int | None = None,
         n_gpu_layers: int | None = None,
+        *,
+        tool_parser: str | None = None,
+        kv_dtype: str | None = None,
+        tensor_parallel: int | None = None,
     ) -> dict:
         hw = await probe_async()
         runner = self._resolve_runner(model_id, runner_hint)
         ctx = n_ctx or default_n_ctx(hw)
         layers = n_gpu_layers if n_gpu_layers is not None else default_n_gpu_layers(hw)
-        if runner != "llama.cpp":
+        if runner not in ("llama.cpp", "vllm"):
             return {
                 "ok": False,
                 "error": (
@@ -304,6 +414,14 @@ class RunnerManager:
                     "(docs/WORKER-CONTRACT.md \u00a73). Launch a GGUF on llama.cpp instead."
                 ),
             }
+        if runner == "vllm":
+            return await self._launch_vllm(
+                model_id,
+                ctx,
+                tool_parser=tool_parser,
+                kv_dtype=kv_dtype,
+                tensor_parallel=tensor_parallel,
+            )
         if ":" in model_id and not model_id.lower().endswith(".gguf"):
             return {
                 "ok": False,
@@ -359,7 +477,9 @@ class RunnerManager:
         return out
 
     async def stop(self) -> dict:
+        was_vllm = self.vllm.running()
         was = self.llamacpp.running()
+        await self.vllm.stop()
         await self.llamacpp.stop()
         # A codespace worker is stopped by the same button: its tunnel is the
         # only local state, and leaving an ssh forward to a server nobody is
@@ -369,7 +489,7 @@ class RunnerManager:
             await self.codespace.stop_forward()
         return {
             "ok": True,
-            "runnerStopped": was or tunnel,
+            "runnerStopped": was or was_vllm or tunnel,
             "codespaceTunnelStopped": tunnel,
             "worker": self.router.local.model_id if self.router.local else None,
             "note": "the worker stays pointed at the stopped endpoint until the next launch",
@@ -495,6 +615,10 @@ class RunnerManager:
             if self.llamacpp.binary is None:
                 return {"ok": False, "error": "llama-server binary not found"}
             return {"ok": True, "runner": "llama.cpp", "binary": self.llamacpp.binary}
+        if runner == "vllm":
+            if self.vllm.binary is None:
+                return {"ok": False, "error": "vllm binary not found"}
+            return {"ok": True, "runner": "vllm", "binary": self.vllm.binary}
         return {"ok": False, "error": f"unknown runner '{runner}'"}
 
     async def delete_model(self, model: str, runner: str) -> dict:
@@ -617,6 +741,18 @@ class RunnerManager:
             async with httpx.AsyncClient(timeout=3) as client:
                 if (await client.get(f"{root}/api/tags")).status_code == 200:
                     provider = "openai"
+                else:
+                    # vLLM answers /version with {"version": "..."} and its
+                    # OpenAI-compatible chat endpoint returns native tool calls
+                    # (ADR-001), so it is an `openai` host, not a completion host.
+                    probe = await client.get(f"{root}/version")
+                    if probe.status_code == 200:
+                        try:
+                            meta = probe.json()
+                        except ValueError:
+                            meta = None
+                        if isinstance(meta, dict) and isinstance(meta.get("version"), str):
+                            provider = "openai"
         except Exception:
             pass
 
@@ -672,6 +808,7 @@ class RunnerManager:
         if self._probe_client is not None:
             await self._probe_client.aclose()
             self._probe_client = None
+        await self.vllm.aclose()
         await self.llamacpp.aclose()
         await self.codespace.aclose()
 

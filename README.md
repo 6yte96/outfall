@@ -94,7 +94,7 @@ user request
 | Decision | `core/decision.py` | The only routing logic in the system — `DELEGATE` parsing. Pure, no I/O. |
 | Privacy gate | `privacy/` | Machine-context generalisation (paths, hosts, repo/org names, internal addresses) + credential detector (keys, emails, PII + enterprise patterns) → rescan → block. JSONL audit log. No model in the loop. |
 | Router | `core/router.py` | Single worker turn → privacy gate → delegate phase. Observable via events, costed per tier. |
-| Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus the local worker — an Ollama host (native tool calls), a llama.cpp server spoken to as a bare completion engine, or a hosted model used as a guide-mode worker. |
+| Providers | `providers/` | Any OpenAI-compatible endpoint (OpenAI, DeepSeek, vLLM...), Anthropic, plus the local worker — a vLLM or Ollama host (native tool calls), a llama.cpp server spoken to as a bare completion engine, or a hosted model used as a guide-mode worker. |
 | Gateway | `gateway/` | FastAPI app exposing the router as OpenAI- and Anthropic-compatible endpoints, with SSE streaming, plus the bundled vanilla SPA (no build step). |
 | Contract | `contracts/types.py` | `Delegation` / `DelegationResult` — a bounded task contract: the remote returns a result, it does not run a tool loop. |
 
@@ -425,8 +425,8 @@ skips straight to SIGKILL.
 | Status | One-glance state and the live request diagram. First run opens a 3-step setup ("pick a local runner → pick a model → start the worker") |
 | Chat | Send a request the way a client would; every answer reports the route it took |
 | Models | Weights on disk; add one, then load it on the Worker tab |
-| Runtimes | llama.cpp (the worker host) and Unsloth: acquire, launch, read the log |
-| Worker | The local model that answers first — a managed llama.cpp server or an OpenAI-compatible endpoint |
+| Runtimes | vLLM (primary) and llama.cpp (second) worker engines, plus Unsloth: detect, launch, read the log |
+| Worker | The local model that answers first — a managed vLLM or llama.cpp server, or an OpenAI-compatible endpoint |
 | Provider keys | One key per vendor, masked after saving; live test and model discovery |
 | Events | Live router trace over SSE: asks, privacy, delegation, crossings |
 | Usage | Requests, model calls, tokens and cost by tier and provider — the same numbers `outfall usage` prints |

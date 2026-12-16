@@ -314,11 +314,30 @@ async def handle_runner_launch(gw: Any, request: Request) -> Any:
         return JSONResponse(oai_error(400, "runner must be a string"), status_code=400)
     n_ctx = body.get("nCtx")
     n_gpu = body.get("nGpuLayers")
+    tool_parser = body.get("toolParser")
+    if tool_parser is not None and not isinstance(tool_parser, str):
+        return JSONResponse(oai_error(400, "toolParser must be a string"), status_code=400)
+    kv_dtype = body.get("kvDtype")
+    if kv_dtype is not None and not isinstance(kv_dtype, str):
+        return JSONResponse(oai_error(400, "kvDtype must be a string"), status_code=400)
+    tensor_parallel = body.get("tensorParallel")
+    if tensor_parallel is not None and (
+        isinstance(tensor_parallel, bool) or not isinstance(tensor_parallel, int) or tensor_parallel < 1
+    ):
+        return JSONResponse(oai_error(400, "tensorParallel must be a positive integer"), status_code=400)
+    extra: dict[str, Any] = {}
+    if tool_parser is not None:
+        extra["tool_parser"] = tool_parser
+    if kv_dtype is not None:
+        extra["kv_dtype"] = kv_dtype
+    if tensor_parallel is not None:
+        extra["tensor_parallel"] = tensor_parallel
     out = await _rm(gw).launch(
         model.strip(),
         runner if isinstance(runner, str) else None,
         int(n_ctx) if isinstance(n_ctx, int) else None,
         int(n_gpu) if isinstance(n_gpu, int) else None,
+        **extra,
     )
     status = 200 if out.get("ok") else 400
     return JSONResponse(out, status_code=status)
@@ -340,8 +359,8 @@ async def handle_runner_boot(gw: Any, request: Request) -> Any:
     if body is None:
         return JSONResponse(oai_error(400, "invalid request body"), status_code=400)
     runner = body.get("runner")
-    if not isinstance(runner, str) or runner != "llama.cpp":
-        return JSONResponse(oai_error(400, "runner must be 'llama.cpp' — the one worker host"), status_code=400)
+    if not isinstance(runner, str) or runner not in ("llama.cpp", "vllm"):
+        return JSONResponse(oai_error(400, "runner must be 'vllm' or 'llama.cpp'"), status_code=400)
     out = await _rm(gw).boot(runner)
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
@@ -421,9 +440,13 @@ async def handle_runner_log(gw: Any, request: Request) -> Any:
         lines = int(request.query_params.get("lines") or 200)
     except ValueError:
         lines = 200
-    if runner != "llama.cpp":
-        return JSONResponse({"runner": runner, "lines": [], "note": "no managed log for this runner"})
-    return JSONResponse({"runner": "llama.cpp", "lines": _rm(gw).llamacpp.tail_log(max(1, min(lines, 2000)))})
+    count = max(1, min(lines, 2000))
+    if runner == "llama.cpp":
+        return JSONResponse({"runner": "llama.cpp", "lines": _rm(gw).llamacpp.tail_log(count)})
+    if runner == "vllm":
+        vllm = getattr(_rm(gw), "vllm", None)
+        return JSONResponse({"runner": "vllm", "lines": vllm.tail_log(count) if vllm is not None else []})
+    return JSONResponse({"runner": runner, "lines": [], "note": "no managed log for this runner"})
 
 
 # ---------------------------------------------------------------------------

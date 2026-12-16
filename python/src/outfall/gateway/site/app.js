@@ -1891,9 +1891,9 @@ function renderRunnerCards() {
     }
     const acts = [];
     if (!readOnly) {
-      if (r.id === "llama.cpp") {
-        if (r.running) acts.push(`<button class="btn ghost sm" data-runner-stop="llama.cpp">stop server</button>`);
-        acts.push(`<button class="btn ghost sm" data-log="llama.cpp">log</button>`);
+      if (r.id === "vllm" || r.id === "llama.cpp") {
+        if (r.running) acts.push(`<button class="btn ghost sm" data-runner-stop="${esc(r.id)}">stop server</button>`);
+        acts.push(`<button class="btn ghost sm" data-log="${esc(r.id)}">log</button>`);
       }
     }
     for (const hint of r.installHint || []) {
@@ -3238,7 +3238,7 @@ function renderSettings(cfg) {
     "Worker",
     "The model that answers first. It takes one turn; the harness owns the loop.",
     `<div class="set-grid">
-      ${setField("Provider", `<select id="set-local-provider">${setOptions([["completions", "llama.cpp / completions"], ["openai", "OpenAI compatible (Guide only)"]], local.provider)}</select>`, "A templating host cannot relay tool calls.")}
+      ${setField("Provider", `<select id="set-local-provider">${setOptions([["completions", "llama.cpp — completion host"], ["openai", "OpenAI-compatible chat (vLLM / Ollama)"]], local.provider)}</select>`, "A templating host cannot relay tool calls.")}
       ${setField("Model path", setInput("set-local-model", local.modelPath, "text", "phi4-mini-instruct-q4_k_m.gguf"))}
       ${setField("Base URL", setInput("set-local-base", local.baseUrl, "text", "http://127.0.0.1:8899/v1"))}
       ${setField("Context size", setInput("set-local-ctx", local.nCtx, "number"))}
@@ -3731,13 +3731,14 @@ $("task-pill").addEventListener("click", () => switchTab("models"));
 const wiz = {
   open: false,
   step: 1,
-  provider: null, // "llama.cpp" | "unsloth"
+  provider: null, // "vllm" | "llama.cpp" | "unsloth"
   model: null, // catalog entry ({id,size,..}) or {local:true, id, runner}
   busy: false,
   pollTimer: null,
 };
 
 function wizCatalogKey(p) {
+  if (p === "vllm") return "vllm";
   if (p === "unsloth") return "unsloth";
   return "gguf";
 }
@@ -3955,7 +3956,9 @@ function renderWizRunners() {
       if (p.installed) {
         btns.push(`<button class="btn primary sm" data-choose="${esc(p.id)}">use this runner</button>`);
       } else if (!readOnly) {
-        btns.push(`<button class="btn sm" data-install="${esc(p.id)}">install ${esc(p.name)}</button>`);
+        if (p.installable !== false) {
+          btns.push(`<button class="btn sm" data-install="${esc(p.id)}">install ${esc(p.name)}</button>`);
+        }
         btns.push(`<button class="btn ghost sm" data-choose="${esc(p.id)}">i already have it</button>`);
       }
     }
@@ -3991,7 +3994,7 @@ function renderWizModels() {
   if (!wiz.provider) return `<div class="empty">pick a runner first</div>`;
   const cat = wizCatalogKey(wiz.provider);
   const catalog = (state.setup && state.setup.catalog ? state.setup.catalog[cat] : []) || [];
-  const existing = wizExistingModels();
+  const existing = wiz.provider === "vllm" ? [] : wizExistingModels();
   const rows = [];
   for (const m of catalog) {
     const label = m.id + (m.size ? " · " + m.size : "");
@@ -4020,6 +4023,8 @@ function renderWizRun() {
   const plan = [];
   if (m.local) {
     plan.push(["runner", wiz.provider], ["model", m.id], ["action", "launch as the worker"]);
+  } else if (wiz.provider === "vllm") {
+    plan.push(["runner", "vllm"], ["model", m.id], ["action", m.nCtx ? `serve with vLLM (nCtx ${m.nCtx})` : "serve with vLLM"]);
   } else if (wiz.provider === "llama.cpp") {
     plan.push(["runner", "llama.cpp"], ["model", m.id], ["source", m.repo], ["action", "download the GGUF, then launch"]);
   } else {
@@ -4049,6 +4054,9 @@ async function wizExecute() {
       target = m.id;
       runner = m.runner || wiz.provider;
       setStatus("launching…");
+    } else if (wiz.provider === "vllm") {
+      setStatus("starting vLLM with " + m.id + "…");
+      target = m.id;
     } else if (wiz.provider === "llama.cpp") {
       setStatus("downloading " + m.file + "…");
       await api("/api/models/download", {
@@ -4089,7 +4097,7 @@ async function wizExecute() {
     const out = await api("/api/runner/launch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: target, runner }),
+      body: JSON.stringify({ model: target, runner, ...(m.nCtx ? { nCtx: m.nCtx } : {}) }),
     });
     if (!out) return;
     if (out.ok) {

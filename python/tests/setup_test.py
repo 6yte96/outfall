@@ -132,13 +132,14 @@ def test_setup_state_detects_providers(tmp_path) -> None:  # noqa: ANN001
         st = await sm.state()
         assert st["firstRun"] is True
         ids = [p["id"] for p in st["providers"]]
-        # One worker host, so the wizard offers llama.cpp and the builder that
-        # produces GGUFs for it — nothing that templates (docs/history/ROADMAP.md §0.1).
-        assert ids == ["llama.cpp", "unsloth"]
+        # The wizard offers the two managed engines in order (vLLM first,
+        # llama.cpp second) plus the builder that produces GGUFs for llama.cpp.
+        assert ids == ["vllm", "llama.cpp", "unsloth"]
         by_id = {p["id"]: p for p in st["providers"]}
+        assert by_id["vllm"]["installed"] is False
         assert by_id["llama.cpp"]["installed"] is False
         assert by_id["unsloth"]["installed"] is False
-        assert st["catalog"]["gguf"] and st["catalog"]["unsloth"]
+        assert st["catalog"]["vllm"] and st["catalog"]["gguf"] and st["catalog"]["unsloth"]
         assert "ollama" not in st["catalog"]
 
     asyncio.run(run())

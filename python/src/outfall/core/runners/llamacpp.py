@@ -345,7 +345,7 @@ class LlamaCppRunner:
             )
             return False
         if self.running():
-            return True
+            await self.stop()
         port = port or DEFAULT_PORT
         args = [
             binary,

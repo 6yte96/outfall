@@ -3,17 +3,20 @@
 The dashboard is a control plane for the machine's local models, not a status
 page.
 
-> **One runner.** The worker is served by **llama.cpp only**, as a bare
-> completion engine (`local.provider: "completions"`) — see
-> [`history/ROADMAP.md`](history/ROADMAP.md) §0.1 for why, and
-> [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) §3 for the measurement. Every
-> launch path writes that provider and nothing else, which
-> `tests/worker_host_conformance_test.py` enforces by scanning the source.
+> **Two managed worker engines, in order: vLLM first, llama.cpp second.**
 >
-> **The Ollama surface is gone** as of Phase 0b: the driver, the daemon
-> boot/stop/restart endpoint, `POST /api/models/pull`, the library catalog, the
-> wizard's `curl | sh` installer, and the dashboard controls for all of it. It
-> had become a control plane for a host the router refuses to serve.
+> 1. **vLLM** — primary GPU worker host. It speaks the OpenAI-compatible chat
+>    endpoint and returns native tool calls, so its worker config is
+>    `local.provider: "openai"` (ADR-001; `core/runners/vllm.py`).
+> 2. **llama.cpp** — second worker host. `llama-server` serves a GGUF as a
+>    bare completion engine (`local.provider: "completions"`); Outfall renders
+>    and parses the worker protocol itself (`WORKER-CONTRACT.md` §3;
+>    `core/runners/llamacpp.py`).
+>
+> Ollama stays a zero-install compatibility host for `outfall init` (also
+> `provider: "openai"`); it is not a managed runner. Every launch path in
+> `core/runners/` is checked by `tests/worker_host_conformance_test.py` to
+> write only the sanctioned providers (`openai` or `completions`).
 
 The runners still converge on the same thing — a local OpenAI-compatible
 endpoint — so the router's worker stack and the ASK/privacy/delegation pipeline
@@ -23,7 +26,8 @@ never change: the panel just points `config.local` at the live server.
 
 | runner     | role                   | detection                                                | managed process            |
 |------------|------------------------|----------------------------------------------------------|----------------------------|
-| `llama.cpp`| GGUF server            | `llama-server` binary (PATH or env) · models dir scan    | `llama-server` subprocess  |
+| `vllm`     | GPU worker host (1st)  | `vllm` binary (PATH or `OUTFALL_VLLM_BIN`)               | `vllm serve` subprocess    |
+| `llama.cpp`| GGUF worker host (2nd) | `llama-server` binary (PATH or env) · models dir scan    | `llama-server` subprocess  |
 | `unsloth`  | GGUF builder (not a server) | `import unsloth` probe via `python3` (env override)  | conversion subprocess      |
 | `codespace`| the same llama.cpp, hosted elsewhere | authenticated `gh` CLI (`gh auth status`) | codespace + `gh cs ports forward` |
 
@@ -32,6 +36,8 @@ never change: the panel just points `config.local` at the live server.
 | var                          | default                          |
 |------------------------------|----------------------------------|
 | `OUTFALL_MODELS_DIR`    | `~/.outfall/models`         |
+| `OUTFALL_VLLM_BIN`      | `vllm` via PATH                  |
+| `OUTFALL_VLLM_LOG_DIR`  | `~/.outfall/logs`                |
 | `OUTFALL_LLAMACPP_BIN`  | `llama-server` via PATH          |
 | `OUTFALL_UNSLOTH_PYTHON`| `python3`                        |
 | `OUTFALL_GH_BIN`        | `gh` via PATH                    |
@@ -40,11 +46,24 @@ never change: the panel just points `config.local` at the live server.
 
 ## Smart launch
 
-`POST /api/runner/launch {model, runner?, nCtx?, nGpuLayers?}` serves a `.gguf`
-on llama.cpp — the one worker host — and takes the
-flags from the hardware probe (`nvidia-smi` present → full offload `-ngl -1`,
-CPU-only → `-ngl 0` + conservative ctx 4096). The chosen config is hot-applied
-through `router.apply_config` — the worker reloads live, no gateway restart.
+`POST /api/runner/launch {model, runner?, nCtx?, nGpuLayers?, toolParser?, kvDtype?, tensorParallel?}`
+launches a worker on one of the two managed engines:
+
+- `runner: "vllm"` — starts `vllm serve <model>` (a Hugging Face model id or
+  directory), waits for `/v1/models` and one probe completion, then patches
+  `local.provider: "openai"` with the served URL. Defaults:
+  `toolParser: "qwen3_xml"` (pass `""` to omit the tool-call flags), `nCtx`
+  from the hardware probe unless given; `kvDtype` and `tensorParallel` are
+  optional.
+- `runner: "llama.cpp"` (or a `.gguf` model) — serves a GGUF on `llama-server`
+  and takes the flags from the hardware probe (`nvidia-smi` present → full
+  offload `-ngl -1`, CPU-only → `-ngl 0` + conservative ctx 4096), patching
+  `local.provider: "completions"`.
+
+With no `runner`, a GGUF pick goes to llama.cpp and any other model id goes to
+vLLM when a `vllm` binary is present (llama.cpp otherwise). The chosen config
+is hot-applied through `router.apply_config` — the worker reloads live, no
+gateway restart.
 
 ## Endpoints (auth: same bearer/x-api-key/?token= as the rest; read-only
 gateways get 403 on every POST)
@@ -57,10 +76,10 @@ gateways get 403 on every POST)
 | POST   | `/api/models/convert`   | `{repo, quant}` → unsloth → GGUF (task)            |
 | POST   | `/api/models/upload`    | multipart `.gguf` from the browser (40 GB cap)     |
 | POST   | `/api/runtime/acquire`  | `{accelerator?, build?, download?}` → get and prove a `llama-server` (task) |
-| POST   | `/api/runner/launch`    | `{model, runner?, nCtx?, nGpuLayers?}` smart launch|
-| POST   | `/api/runner/stop`      | stop the managed llama.cpp server                  |
-| POST   | `/api/runners/boot`     | `{runner}` validate the `llama-server` binary      |
-| GET    | `/api/runners/log`      | tail the managed `llama-server` log — survives the process |
+| POST   | `/api/runner/launch`    | `{model, runner?, nCtx?, nGpuLayers?, toolParser?, kvDtype?, tensorParallel?}` smart launch (`runner`: `vllm` or `llama.cpp`) |
+| POST   | `/api/runner/stop`      | stop the managed vLLM / llama.cpp server           |
+| POST   | `/api/runners/boot`     | `{runner}` validate the `vllm` or `llama-server` binary |
+| GET    | `/api/runners/log?runner=vllm\|llama.cpp` | tail the managed engine log — survives the process |
 | GET    | `/api/codespace`        | live inventory: `gh`, codespaces, tunnel (network) |
 | POST   | `/api/codespace/up`     | `{codespace?, repo?, machine?, idleTimeout?, modelUrl?, modelId?, llamaBuild?, llamaTarball?, nCtx?, remotePort?, localPort?, create?}` → task |
 | POST   | `/api/codespace/down`   | `{stop?, delete?}` · `delete` needs `x-confirm-danger` |

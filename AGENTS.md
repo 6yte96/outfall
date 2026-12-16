@@ -160,14 +160,14 @@ itself, so the worker still authors the brief.
 | `core/knowledge.py` | Knowledge notes / caching for repeated asks. |
 | `core/request_log.py` | JSONL usage log: one row per model call (`worker` / `remote`) and one per finished turn (`request`, with its outcome). The parser, summariser and archiver live here so `outfall usage` and `/api/usage` cannot disagree. |
 | `core/worker_train.py` | The `outfall train` path: device-aware plan, dataset staging, LoRA training, held-out eval, GGUF export. Needs the `train` extra; the gateway never imports it at runtime. |
-| `core/runners/` | **Dashboard control-plane layer** (not in TS): `setup.py` (first-run setup manager), `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, the smoke gate that proves a binary runs, and the accelerator gate that proves an accelerated build sees its device — fetching the `cudart` companion when CUDA cannot), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
+| `core/runners/` | **Dashboard control-plane layer** (not in TS): `engines.py` (managed engine order: vLLM first, llama.cpp second), `setup.py` (first-run setup manager), `llama_release.py` (**acquires `llama-server`** — target detection, release-asset resolution, digest, safe unpack, the smoke gate that proves a binary runs, and the accelerator gate that proves an accelerated build sees its device — fetching the `cudart` companion when CUDA cannot), `hardware.py` (nvidia-smi/CPU probe), `llamacpp.py` (GGUF scan + HF download + managed llama-server — engine 2), `vllm.py` (managed `vllm serve` runner — engine 1), `unsloth.py` (GGUF convert), `codespace.py` (GitHub Codespaces as a worker host, driven by `gh`), `manager.py` (snapshot + task ledger + smart launch). |
 | `providers/remote/` | `base.py` (provider interface), `openai_compat.py`, `anthropic.py`, `sse.py` (streaming SSE client). |
 | `providers/registry.py` | Account pools, round-robin, failover, cooldown-aware ordering. |
 | `providers/health.py` | Per-account status, error classification, exponential backoff. Feeds `providerHealth` on `/api/status`. |
 | `providers/catalog.py` | Curated registry of ~28 common remote providers (kind, baseUrl, default models) — "just add an API key". |
 | `providers/model_profiles.py` | **Pure** per-model `strengths` / `weaknesses`. The delegation chain is ordered by fit against the task text; this is router-side only and adds no prompt tokens. Served at `/api/model-profiles` and on each `/v1/models` entry. |
 | `providers/discovery.py` | **Model discovery** — asks a provider's `/models` for the ids a key can use (OpenAI-compatible and Anthropic shapes, paginated where the protocol is). Backs the dashboard's add-key picker via `POST /api/providers/models`; changes no config and is not on any request path. |
-| `providers/local/` | `base.py` (interface), `completion_host.py` (**the worker host** — a bare completion engine; Outfall renders the prompt and parses the reply), `llama_cpp.py` (optional in-process llama-cpp-python; templates, so not a worker host), `remote_worker.py` (wraps any OpenAI-compatible endpoint as a local worker — it relays native tool calls, but it does not render Outfall's protocol prompt). The worker host is **Ollama** behind `local.provider: "openai"` — it returns native tool calls. llama.cpp behind `local.provider: "completions"` is the legacy/`--llama-cpp` path for a protocol-trained worker (`docs/ARCHITECTURE-LENS.md` D5). |
+| `providers/local/` | `base.py` (interface), `completion_host.py` (**the worker host** — a bare completion engine; Outfall renders the prompt and parses the reply), `llama_cpp.py` (optional in-process llama-cpp-python; templates, so not a worker host), `remote_worker.py` (wraps any OpenAI-compatible endpoint as a local worker — it relays native tool calls, but it does not render Outfall's protocol prompt). The default `outfall init` host is **Ollama** behind `local.provider: "openai"` — it returns native tool calls. Managed engine order is **vLLM first** (`core/runners/vllm.py`, also `provider: "openai"`, ADR-001) then **llama.cpp second** (`provider: "completions"`, bare completion; `--llama-cpp` path) (`docs/MODEL-RUNNERS.md`, `docs/ARCHITECTURE-LENS.md` D5). |
 | `privacy/` | `detector.py` (23 built-in rules across 20 labels: keys, tokens, PII, credentials), `generalise.py` (machine context: paths, hosts, repo/org names, internal addresses), `sanitizer.py` (generalise → redact → rescan → block), `vault.py` (reversible placeholders + stream-safe rehydration of remote answers), `audit.py` (append-only JSONL of gate outcomes), `crossing.py` (**the crossing ledger** — a prepared record with the exact payload before every provider call; an unwritable record blocks the crossing). The differentiator. |
 | `gateway/gateway.py` | FastAPI app factory — ALL routes below. |
 | `gateway/openai.py`, `responses.py`, `anthropic.py` | `/v1/chat/completions`, `/v1/responses`, `/v1/messages` (streaming SSE via async generators). `responses.py` is the stateless Codex/OpenAI surface: function tools, Codex custom tools, typed events. |
@@ -407,13 +407,14 @@ Team: 6yte96 (product lead and supervisor), Architect (stack, contracts, securit
 Builder (UI, states, SEO surface files), Backend Builder (backend, data, app-level infra, CI
 config), QA (release verdict, independent index verification), SEO Engineer (index diagnosis, SEO
 strategy, SEO file changes), DevOps Engineer (deployment infra, release ops, rollback, incidents),
-Maintainer (team config and hiring).
+Legal & Licensing Steward (entity, license, trademarks, privacy/terms), Maintainer (team config and
+hiring).
 
 Core chain: 6yte96 -> Architect -> Frontend Builder + Backend Builder -> QA -> DevOps -> 6yte96.
-SEO is cross-cutting. Maintainer is outside the product.
+SEO and Legal are cross-cutting point passes. Maintainer is outside the product.
 
 Commands: `/build`, `/scope`, `/arch`, `/ui`, `/be`, `/attack`, `/deploy`, `/ship`, `/next`, `/shift`,
-`/research`, `/second-opinion`, `/seo`, `/ops`, `/ecosys`, `/hire`, `/team`.
+`/research`, `/second-opinion`, `/seo`, `/legal`, `/ops`, `/ecosys`, `/hire`, `/team`.
 <!-- END ecosys -->
 
 ## Team roles → Outfall surfaces
@@ -432,6 +433,7 @@ not a per-project fork.
 | **Frontend Builder** | `python/src/outfall/gateway/site/` dashboard SPA; the marketing site is a separate repo |
 | **QA** | `python/tests/`, the privacy corpus, the harness surfaces, the release verdict |
 | **DevOps Engineer** | wheel, PyPI, Codespaces, runner acquisition, release and rollback |
+| **Legal & Licensing Steward** | entity and ownership register, license and third-party notices, trademarks, privacy/terms drafts, ship-gate evidence |
 | **SEO Engineer** | not used in this repo; `outfall-site` owns the public site |
 | **Maintainer** | global team config; no product code |
 

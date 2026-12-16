@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -122,18 +123,37 @@ class _RouterStub:  # noqa: D401
 
 
 def test_resolve_runner() -> None:
-    """One runner. A retired hint comes back verbatim, not coerced.
+    """vLLM is engine 1, llama.cpp engine 2; retired hints come back verbatim.
 
-    Coercing it would start a llama-server for a request that asked for a
-    different host, so `launch` can say what happened instead
-    (docs/history/ROADMAP.md §0.1).
+    Auto sends a GGUF (or an Ollama-looking tag) to llama.cpp and any other
+    model id to vLLM when a `vllm` binary is available. A retired hint is
+    returned verbatim rather than coerced, so `launch` can say what happened.
     """
+    class _NoModels:
+        def find_model(self, name: str):  # noqa: ANN202
+            return None
+
+    class _NoVllm:
+        binary = None
+
+    class _HasVllm:
+        binary = "/usr/bin/vllm"
+
     m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
+    m.llamacpp = _NoModels()  # type: ignore[assignment]
+    m.vllm = _NoVllm()  # type: ignore[assignment]
     assert m._resolve_runner("qwen2.5-3b-q4_k_m.gguf", None) == "llama.cpp"
     assert m._resolve_runner("anything", "llama.cpp") == "llama.cpp"
     assert m._resolve_runner("anything", None) == "llama.cpp"
+    assert m._resolve_runner("Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8", "vllm") == "vllm"
     assert m._resolve_runner("anything", "ollama") == "ollama"
     assert m._resolve_runner("anything", "node-llama-cpp") == "node-llama-cpp"
+
+    m.vllm = _HasVllm()  # type: ignore[assignment]
+    assert m._resolve_runner("Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8", None) == "vllm"
+    assert m._resolve_runner("anything", "vllm") == "vllm"
+    assert m._resolve_runner("x.gguf", None) == "llama.cpp"
+    assert m._resolve_runner("phi4-mini:latest", None) == "llama.cpp"
 
 
 # ---------------------------------------------------------------------------
@@ -311,10 +331,23 @@ class _StubRunners:  # noqa: D401
         runner_hint: str | None = None,
         n_ctx: int | None = None,
         n_gpu_layers: int | None = None,
+        **extra: Any,
     ) -> dict:
-        if model_id == "ok-model":
-            return {"ok": True, "runner": "llama.cpp"}
+        self.last_launch = {
+            "model": model_id,
+            "runner": runner_hint,
+            "nCtx": n_ctx,
+            "nGpuLayers": n_gpu_layers,
+            **extra,
+        }
+        if model_id in ("ok-model", "vllm-model"):
+            return {"ok": True, "runner": runner_hint or "llama.cpp"}
         return {"ok": False, "error": f"model '{model_id}' not found"}
+
+    async def boot(self, runner: str) -> dict:
+        if runner in ("llama.cpp", "vllm"):
+            return {"ok": True, "runner": runner, "binary": f"/fake/{runner}"}
+        return {"ok": False, "error": f"unknown runner '{runner}'"}
 
     async def stop(self) -> dict:
         return {"ok": True}
@@ -380,6 +413,73 @@ def test_runners_endpoint_validation(tmp_path) -> None:  # noqa: ANN001
         assert client.post("/api/models/download", json={"repo": "a/b"}, headers=h).status_code == 400
         assert client.post("/api/runner/launch", json={"model": "ok-model"}, headers=h).status_code == 200
         assert client.post("/api/runner/launch", json={"model": "nope.gguf"}, headers=h).status_code == 400
+    import asyncio
+
+    asyncio.run(gw.router.stop())
+
+
+def test_runner_launch_accepts_vllm_options(tmp_path) -> None:  # noqa: ANN001
+    gw = _gateway_with_stub(tmp_path)
+    with TestClient(gw.app) as client:
+        h = {"Authorization": "Bearer t"}
+        r = client.post(
+            "/api/runner/launch",
+            json={
+                "model": "vllm-model",
+                "runner": "vllm",
+                "nCtx": 262144,
+                "toolParser": "qwen3_xml",
+                "kvDtype": "fp8",
+                "tensorParallel": 2,
+            },
+            headers=h,
+        )
+        assert r.status_code == 200, r.text
+        got = gw.runners.last_launch  # type: ignore[attr-defined]
+        assert got["runner"] == "vllm"
+        assert got["nCtx"] == 262144
+        assert got["tool_parser"] == "qwen3_xml"
+        assert got["kv_dtype"] == "fp8"
+        assert got["tensor_parallel"] == 2
+        assert client.post("/api/runner/launch", json={"model": "x", "tensorParallel": 0}, headers=h).status_code == 400
+        true_tp = client.post("/api/runner/launch", json={"model": "x", "tensorParallel": True}, headers=h)
+        assert true_tp.status_code == 400
+        bad_parser = client.post("/api/runner/launch", json={"model": "x", "toolParser": 5}, headers=h)
+        assert bad_parser.status_code == 400
+        bad_kv = client.post("/api/runner/launch", json={"model": "x", "kvDtype": 5}, headers=h)
+        assert bad_kv.status_code == 400
+    import asyncio
+
+    asyncio.run(gw.router.stop())
+
+
+def test_runner_boot_accepts_the_two_engines(tmp_path) -> None:  # noqa: ANN001
+    gw = _gateway_with_stub(tmp_path)
+    with TestClient(gw.app) as client:
+        h = {"Authorization": "Bearer t"}
+        assert client.post("/api/runners/boot", json={"runner": "vllm"}, headers=h).status_code == 200
+        assert client.post("/api/runners/boot", json={"runner": "llama.cpp"}, headers=h).status_code == 200
+        assert client.post("/api/runners/boot", json={"runner": "ollama"}, headers=h).status_code == 400
+    import asyncio
+
+    asyncio.run(gw.router.stop())
+
+
+def test_the_runner_log_tails_vllm(tmp_path) -> None:  # noqa: ANN001
+    gw = _gateway_with_stub(tmp_path)
+
+    class _WithVllmLog:
+        def tail_log(self, lines: int = 200) -> list[str]:
+            return ["vllm loading weights", "second line"][-lines:]
+
+    gw.runners.vllm = _WithVllmLog()  # type: ignore[attr-defined]
+    with TestClient(gw.app) as client:
+        h = {"Authorization": "Bearer t"}
+        r = client.get("/api/runners/log?runner=vllm", headers=h)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["runner"] == "vllm"
+        assert body["lines"][0] == "vllm loading weights"
     import asyncio
 
     asyncio.run(gw.router.stop())

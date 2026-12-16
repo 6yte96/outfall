@@ -8,18 +8,19 @@ generated:
 
 # Product
 
-Outfall — a local-first AI agent with a frontier boundary. Every claim below comes from `README.md`,
-`AGENTS.md`, `docs/STATUS.md`, or `python/pyproject.toml`; the verified baseline
-is dated 2026-11-28. Detail: [STATUS](../STATUS.md),
-[WHAT-IS-OUTFALL](../WHAT-IS-OUTFALL.md), [WORKER-MODES](../WORKER-MODES.md),
+Outfall — a local-first AI agent with a frontier boundary. Every claim below
+comes from `README.md`, `AGENTS.md`, `docs/STATUS.md`, or
+`python/pyproject.toml`; the verified baseline is dated 2026-11-28. Detail:
+[STATUS](../STATUS.md), [WHAT-IS-OUTFALL](../WHAT-IS-OUTFALL.md),
+[WORKER-MODES](../WORKER-MODES.md),
 [HARNESS-INTEGRATION](../HARNESS-INTEGRATION.md).
 
 ## What is it
 
-A local-first AI agent with a frontier boundary, in beta. A small **worker** model answers every request
-first and only work it cannot do is escalated to a frontier model. The harness
-that drives the router owns the agent loop and the tool calls, so the router
-relays tools but executes none: model text is inert.
+A local-first AI agent with a frontier boundary, in beta. A small **worker**
+model answers every request first and only work it cannot do is escalated to a
+frontier model. The harness that drives the router owns the agent loop and the
+tool calls, so the router relays tools but executes none: model text is inert.
 
 Escalation crosses a **deterministic privacy gate** — generalise machine context
 → redact credential-shaped values → rescan → block if still critical — and a
@@ -61,10 +62,12 @@ host today (planned, not built); anyone who wants a hosted multi-tenant service
 - Tests: pytest (hermetic — no network, no daemon, no GitHub), ruff, and mypy
   `--strict`. Run with `uv` from `python/`: `uv run pytest`,
   `uv run ruff check src tests`, `uv run mypy src`.
-- Worker host: Ollama behind `local.provider: "openai"` (native tool calls), or
-  llama.cpp behind `local.provider: "completions"` (a bare completion engine —
-  Outfall renders and parses the protocol itself). `outfall init` sets up and
-  proves the worker; the dashboard manages models.
+- Worker engines (runner order): vLLM first, behind `local.provider: "openai"`
+  (OpenAI-compatible chat, native tool calls; managed `vllm serve` runner in
+  ADR-001), then llama.cpp behind `local.provider: "completions"` (a bare
+  completion engine — Outfall renders and parses the protocol itself). Ollama
+  behind `openai` remains `outfall init`'s zero-install compatibility host.
+  `outfall init` sets up and proves the worker; the dashboard manages models.
 - Dashboard: plain `index.html` / `app.js` / `styles.css` served as static
   assets. **No build step, no bundler, no Node toolchain in the product.**
 - The marketing site is a separate Next.js repository (`outfall-site`) and is
