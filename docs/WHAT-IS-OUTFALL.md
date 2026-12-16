@@ -315,17 +315,21 @@ privacy filter, the receipt for everything that leaves, the connectors that let
 existing AI tools use Outfall without being rewritten, the command line, and the
 dashboard all exist and are tested. In one measured hard task, 90.56% of the
 task text stayed on the machine (432 characters crossed); worker-only and private
-runs crossed nothing. The teacher path is requested explicitly today; the worker
-does not yet ask unprompted.
+runs crossed nothing. The teacher path is available explicitly (`model: guide`,
+`?ask`), through a bounded worker-emitted `ASK` recovery turn, and through
+`teacher.autoAsk` on a failed tool result (off by default); private tasks and
+`model: "local"` turns never use it.
 
 Two limits are worth stating plainly. The privacy filter removes recognised
 sensitive detail, not every fact a person would recognise as sensitive — which is
 why private work, the brief boundary, and the record exist around it. And the
-worker's tool accuracy is the open measurement: on a stock small model it is
-below the bar we set for release. That is the next chapter — specialized training
-that makes the worker better at writing briefs and using tools, and a learning
-loop that turns the work you keep local into a model that needs the frontier
-less. That is the part that makes the promise compound.
+worker's tool accuracy is measured: the cloud worker
+(`Qwen4-35B-A3B-FP8`, one H100, vLLM) scores **87.5 %** `six_tool_call%`
+(n=32; bar ≥80) while small laptop models remain below the bar we set for
+release. That is the next chapter — specialized training that makes the worker
+better at writing briefs and using tools, and a learning loop that turns the work
+you keep local into a model that needs the frontier less. That is the part that
+makes the promise compound.
 
 ---
 

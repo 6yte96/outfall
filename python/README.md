@@ -71,14 +71,15 @@ pi --provider outfall --model router "design an exactly-once settlement ledger"
 ```
 
 `model: router` is the default: the worker tries first and escalates when it must.
-`model: local` forces the worker and never leaves the machine. `model: guide`
-consults the frontier for a guide, and the worker applies it locally.
+`model: local` forces the worker and never leaves the machine — even when the
+worker emits `DELEGATE`, `ASK`, or a tool turn fails with `teacher.autoAsk` set.
+`model: guide` consults the frontier for a guide, and the worker applies it locally.
 
 ## What you get
 
 | | |
 |---|---|
-| **Local worker** | llama.cpp behind one runner; the worker model is swappable |
+| **Local worker** | vLLM on a GPU server (`local.provider: "openai"`) or llama.cpp on a laptop (`completions`); Ollama stays the zero-install `outfall init` host; the worker model is swappable |
 | **Two modes** | *guide* — the worker borrows instruction and does the work; *delegate* — the worker writes the brief and the frontier does it |
 | **Deterministic gate** | generalise paths/hosts/repos → redact credentials → rescan → block. No model involved, so untrusted text cannot influence what is forwarded |
 | **Crossing ledger** | the exact payload is written *before* the provider call; an unwritable record blocks the call (`outfall crossings`, `GET /api/crossings`) |
@@ -97,7 +98,7 @@ consults the frontier for a guide, and the worker applies it locally.
 
 ## Status
 
-`0.3.0` — early, and honest about it. Pure Python, 1,046 tests, ruff + mypy strict
+`0.3.1` — Apache-2.0, early, and honest about it. Pure Python, 1,131 tests, ruff + mypy strict
 clean. Verified end to end with pi: local answers, gated delegation (in one
 recorded run on one synthetic task, 90.6 % of a 4,574-character dossier stayed
 local, with no PII in the crossed payload), worker-borrowed instructions on a

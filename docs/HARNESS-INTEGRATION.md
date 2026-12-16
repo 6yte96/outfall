@@ -267,7 +267,7 @@ with no remote tool relay there are no remote-authored arguments to restore.
 | Value | Behaviour |
 |---|---|
 | `router` | Local worker first; escalate when it cannot answer. **Default.** With tools present, runs the local worker only — a tool turn carries the harness conversation, not a worker-authored handover, so there is nothing to send. |
-| `local` | Force the worker. No delegation, so nothing leaves the machine. |
+| `local` | Force the worker. No delegation, so nothing leaves the machine. A `DELEGATE` gets one corrective nudge; if the worker still will not answer, the turn returns a **normal completion** with a `fallback` event — never a 500 and never a crossing. A worker-emitted `ASK` or a failed-tool auto-ask/consult never reaches a teacher either; private and local-only turns have no sanitizer/teacher/provider path. |
 | `<worker model id>` | Same as `local`, matched against the loaded model. |
 | `<provider>` or `<provider/model>` | Force one remote for a **prose** turn. Still privacy-gated. On a tools turn it is a 400: remote tool relay is retired. |
 

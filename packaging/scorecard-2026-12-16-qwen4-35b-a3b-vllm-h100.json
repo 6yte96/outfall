@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-16",
+  "base_url": "https://enigma-deb392--outfall-worker-server.us-east.modal.direct/v1",
+  "model": "qwen4-35b-a3b",
+  "runtime": {
+    "gpu": "H100",
+    "vllm": "0.1.dev26393+gf247de72b",
+    "revision": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+    "max_model_len": 262144,
+    "kv_dtype": "nvfp4",
+    "parser": "qwen4"
+  },
+  "arms": {
+    "bar": {
+      "n": 96,
+      "tool_call%": 63.6,
+      "tool_result%": 66.7,
+      "no_tool_needed%": 100.0,
+      "tool_absent%": 100.0,
+      "structured_call%": 100.0,
+      "exact_call%": 63.6,
+      "six_tool_call%": 87.5,
+      "overall%": 75.0,
+      "held_out_overall%": 100.0
+    },
+    "six_only": {
+      "n": 72,
+      "tool_call%": 62.5,
+      "tool_result%": 60.0,
+      "no_tool_needed%": 100.0,
+      "structured_call%": 100.0,
+      "exact_call%": 62.5,
+      "six_tool_call%": 87.5,
+      "overall%": 72.2,
+      "held_out_overall%": 100.0
+    },
+    "per_seed": {
+      "call-read-file": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-search-pattern": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-run-command": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-http-get": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-list-dir": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-write-small-config": {
+        "passed": 0,
+        "total": 4
+      },
+      "call-read-other-file": {
+        "passed": 4,
+        "total": 4
+      },
+      "call-search-other-pattern": {
+        "passed": 4,
+        "total": 4
+      }
+    }
+  },
+  "timing": {
+    "calls": 96,
+    "completion_tokens": 8484,
+    "elapsed_s": 54.636,
+    "output_tok_s": 155.3
+  },
+  "required": false
+}

@@ -10,7 +10,7 @@ generated:
 
 Outfall — a local-first AI agent with a frontier boundary. Every claim below
 comes from `README.md`, `AGENTS.md`, `docs/STATUS.md`, or
-`python/pyproject.toml`; the verified baseline is dated 2026-11-28. Detail:
+`python/pyproject.toml`; the verified baseline is dated 2026-12-16. Detail:
 [STATUS](../STATUS.md), [WHAT-IS-OUTFALL](../WHAT-IS-OUTFALL.md),
 [WORKER-MODES](../WORKER-MODES.md),
 [HARNESS-INTEGRATION](../HARNESS-INTEGRATION.md).
@@ -96,15 +96,15 @@ host today (planned, not built); anyone who wants a hosted multi-tenant service
 - **No tuned adapter yet.** The worker today is stock; the fine-tune is built
   and tested but the sixth training run has not produced a published adapter.
 
-## Verified baseline (2026-11-28)
+## Verified baseline (2026-12-16)
 
-| Claim                | Value                                                                                                                                                                             |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Test suite           | 1014 passing, hermetic                                                                                                                                                            |
-| Lint / types         | ruff clean, mypy `--strict` clean, 87 source files                                                                                                                                |
-| Worker tool accuracy | `six_tool_call%` **37.5** demo (phi4-mini, llama.cpp, 16 GB, 30 rows); the proper worker (Qwen3-Coder-30B-A3B on vLLM) re-measures against the **> 80** bar; scorecard 2026-12-08 |
-| Privacy corpus       | **0/23 leaks**, **0/25 over-redactions** (both asserted at zero)                                                                                                                  |
-| Real delegated run   | **90.56 %** of a 4,574-char task stayed local (432 chars crossed)                                                                                                                 |
+| Claim              | Value                                                                                                                                                                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test suite         | 1,131 passing, hermetic                                                                                                                                                                              |
+| Lint / types       | ruff clean, mypy `--strict` clean, 90 source files                                                                                                                                                   |
+| Cloud worker       | **87.5 %** `six_tool_call%` (n=32; full bar n=96) on Qwen4-35B-A3B-FP8, one H100 80 GB, vLLM `0.1.dev26393+gf247de72b`, 262,144 served context, 155.3 tok/s baseline; phi4-mini demo baseline 37.5 % |
+| Privacy corpus     | **0/23 leaks**, **0/25 over-redactions** (both asserted at zero)                                                                                                                                     |
+| Real delegated run | **90.56 %** of a 4,574-char task stayed local (432 chars crossed)                                                                                                                                    |
 
 The kept fraction is a character ratio from one run, not a savings claim.
 

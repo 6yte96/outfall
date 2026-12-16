@@ -156,7 +156,7 @@ Better hardware buys a better brief, not a safer one.
 | Worker prompt + DELEGATE contract | 2 | shipped |
 | Delegation chain, quotas, failover, cost | 2 | shipped |
 | Deterministic floor (generalise → redact → block) | both | shipped |
-| `ASK`/`AID` teacher chain, knowledge directory | 1 | shipped, user-triggered only |
+| `ASK`/`AID` teacher chain, knowledge directory | 1 | shipped; user-triggered, bounded prose auto-ask, and relay `teacher.autoAsk` |
 | **Worker authors the payload** | 2 | **shipped — §5** |
 | Worker auto-asks when stuck | 1 | shipped — prose (an `ASK` line) and relay (a failed tool result, `teacher.autoAsk`) |
 | Subagent process per delegation | 2 | not started (M12) |

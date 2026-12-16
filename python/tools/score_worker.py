@@ -34,9 +34,14 @@ from typing import Any
 
 from rewrite_dataset import evaluate
 
+try:
+    from outfall import __version__ as OUTFALL_VERSION
+except ImportError:  # tools should remain importable outside the package env
+    OUTFALL_VERSION = "dev"
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUT = REPO_ROOT / "packaging" / "scorecard-0.3.0.json"
-DEFAULT_MD = REPO_ROOT / "packaging" / "SCORECARD-0.3.0.md"
+DEFAULT_OUT = REPO_ROOT / "packaging" / f"scorecard-{OUTFALL_VERSION}.json"
+DEFAULT_MD = REPO_ROOT / "packaging" / f"SCORECARD-{OUTFALL_VERSION}.md"
 
 #: The runtime labels a scorecard cannot be read without. ``kv_dtype`` is
 #: recorded too, but not demanded: it is a server tuning choice, not an identity.
@@ -168,7 +173,7 @@ def _markdown(
     seeds: dict[str, dict[str, int]],
     timing: dict[str, Any],
 ) -> str:
-    lines = [runtime_line, "", "# Worker scorecard 0.3.0", ""]
+    lines = [runtime_line, "", f"# Worker scorecard {OUTFALL_VERSION}", ""]
     lines += [
         f"- Model: `{model}`",
         f"- Base URL: `{base_url}`",

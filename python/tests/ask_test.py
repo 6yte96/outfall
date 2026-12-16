@@ -7,14 +7,36 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from outfall.cli.chat import _ask_args, describe
 from outfall.cli.validate import validate_issues
 from outfall.contracts import RouterEvent
 from outfall.core.decision import canonical_envelope, parse_ask
 from outfall.core.knowledge import KnowledgeStore, signature_for
 from outfall.core.router import ChatMessagesOptions, Outfall, RouterDeps
+from outfall.privacy.crossing import read_crossings
 
 from .helpers import FakeLocal, FakeRemote
+
+TOOL = {
+    "type": "function",
+    "function": {
+        "name": "bash",
+        "description": "Run a shell command",
+        "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+    },
+}
+
+
+def _privacy_paths(tmp_path) -> dict:
+    return {
+        "enabled": True,
+        "mode": "redact",
+        "blockOnCritical": True,
+        "auditLogPath": str(tmp_path / "audit.jsonl"),
+        "crossingLogPath": str(tmp_path / "crossings.jsonl"),
+    }
 
 
 def _cfg(tmp_path, **extra) -> str:
@@ -174,6 +196,114 @@ async def test_worker_auto_asks_and_gets_one_recovery_turn(tmp_path) -> None:
     # The AID came back as a tool message, so the guide is what the worker saw.
     assert any(m.get("role") == "tool" and "AID" in m.get("content", "")
                for m in local.prompt_history[1])
+    # A teacher call happened, so the result must report the crossing.
+    assert result.crossed is True
+    assert result.crossing is not None
+
+
+async def test_auto_ask_marks_result_crossed_when_teacher_called(tmp_path) -> None:
+    """A recovered auto-ask turn reports the crossing it actually made."""
+    cfg = _teacher_cfg(tmp_path, privacy=_privacy_paths(tmp_path))
+    local = FakeLocal([ASK_LINE, "It's 14C and raining in Berlin."])
+    remote = FakeRemote("deepseek", result="call web_search(query='weather berlin')")
+    router = await Outfall.init(cfg, RouterDeps(local=local, remotes=[remote]))
+    try:
+        result = await router.chat_messages(
+            [{"role": "user", "content": "what's the weather in berlin?"}],
+            ChatMessagesOptions(target={"mode": "auto"}),
+        )
+    finally:
+        await router.stop()
+
+    assert len(remote.calls) == 1
+    assert result.crossed is True
+    assert result.crossing is not None
+    rows = read_crossings(str(tmp_path / "crossings.jsonl"), limit=50)
+    ask_rows = [r for r in rows if r.get("kind") == "ask"]
+    assert [r["event"] for r in ask_rows] == ["prepared", "result"]
+
+
+@pytest.mark.parametrize("target_mode", ["auto", "worker-only"])
+async def test_private_prose_ask_never_reaches_teacher_or_ledger(
+    tmp_path, target_mode: str
+) -> None:
+    """P0: a private prose ASK must not reach sanitizer, teacher or ledger."""
+    cfg = _teacher_cfg(tmp_path, privacy=_privacy_paths(tmp_path))
+    local = FakeLocal([ASK_LINE, "final local answer"])
+    remote = FakeRemote("deepseek", result="teacher guide")
+    router = await Outfall.init(cfg, RouterDeps(local=local, remotes=[remote]))
+    try:
+        result = await router.chat_messages(
+            [{"role": "user", "content": "private task"}],
+            ChatMessagesOptions(target={"mode": target_mode}, private=True),
+        )
+    finally:
+        await router.stop()
+
+    assert remote.calls == []
+    assert len(local.prompt_history) == 1
+    assert result.private is True
+    assert result.crossed is False
+    assert "ASK" not in result.text and "goal" not in result.text
+    assert "private" in result.text.lower()
+    assert read_crossings(str(tmp_path / "crossings.jsonl"), limit=50) == []
+    audit = tmp_path / "audit.jsonl"
+    assert not audit.exists() or audit.read_text().strip() == ""
+    assert not any(ev.type in {"ask_sent", "ask_result", "crossing_recorded"} for ev in result.events)
+
+
+async def test_forced_local_prose_ask_never_reaches_teacher_or_ledger(tmp_path) -> None:
+    """P1: model: local prose ASK must never call the teacher or cross."""
+    cfg = _teacher_cfg(tmp_path, privacy=_privacy_paths(tmp_path))
+    local = FakeLocal([ASK_LINE, "final local answer"])
+    remote = FakeRemote("deepseek", result="teacher guide")
+    router = await Outfall.init(cfg, RouterDeps(local=local, remotes=[remote]))
+    try:
+        result = await router.chat_messages(
+            [{"role": "user", "content": "hard task"}],
+            ChatMessagesOptions(target={"mode": "worker-only"}),
+        )
+    finally:
+        await router.stop()
+
+    assert remote.calls == []
+    assert len(local.prompt_history) == 1
+    assert result.crossed is False
+    assert "ASK" not in result.text and "goal" not in result.text
+    assert "local worker only" in result.text.lower()
+    assert read_crossings(str(tmp_path / "crossings.jsonl"), limit=50) == []
+    audit = tmp_path / "audit.jsonl"
+    assert not audit.exists() or audit.read_text().strip() == ""
+    assert not any(ev.type in {"ask_sent", "ask_result", "crossing_recorded"} for ev in result.events)
+
+
+async def test_forced_local_tool_turn_auto_ask_never_reaches_teacher(tmp_path) -> None:
+    """P1: model: local tool turn with autoAsk must not call the teacher."""
+    teacher = {
+        "targets": [{"provider": "deepseek", "model": "deepseek-chat"}],
+        "maxAsksPerTask": 2,
+        "autoAsk": "on-tool-error",
+    }
+    cfg = _teacher_cfg(tmp_path, teacher=teacher, privacy=_privacy_paths(tmp_path))
+    local = FakeLocal(["I will handle it myself."])
+    remote = FakeRemote("deepseek", result="teacher instruction")
+    router = await Outfall.init(cfg, RouterDeps(local=local, remotes=[remote]))
+    failed = [{"role": "tool", "tool_call_id": "call_1", "content": "Traceback: boom"}]
+    try:
+        result = await router.chat_messages(
+            [{"role": "user", "content": "fix it"}, *failed],
+            ChatMessagesOptions(tools=[TOOL], target={"mode": "worker-only"}),
+        )
+    finally:
+        await router.stop()
+
+    assert remote.calls == []
+    assert result.text == "I will handle it myself."
+    assert result.crossed is False
+    assert read_crossings(str(tmp_path / "crossings.jsonl"), limit=50) == []
+    audit = tmp_path / "audit.jsonl"
+    assert not audit.exists() or audit.read_text().strip() == ""
+    assert not any(ev.type in {"ask_sent", "ask_result", "crossing_recorded"} for ev in result.events)
 
 
 async def test_auto_ask_is_bounded_to_one_recovery_turn(tmp_path) -> None:

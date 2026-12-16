@@ -2,125 +2,148 @@
 type: tracker
 description: Current run state, phase, decisions, files, risks, and next role.
 generated:
-  by: agent:product-designer
-  at: 2026-12-07T00:00:00Z
+  by: agent:architect
+  at: 2026-12-16T00:00:00Z
 ---
 
 # Run State
 
 ## Goal
 
-- Ship `0.3.0` as the **Hybrid Beta**: the boundary, a real worker
-  (Qwen3-Coder-30B-A3B on vLLM), and consult/delegate on one base URL. Phase 1
-  is the universal hybrid; the fine-tune is off the critical path.
+- Ship **0.3.1**, the Apache-2.0 Hybrid Beta: boundary + crossing ledger + one
+  base URL + measured cloud worker (Qwen4-35B-A3B-FP8, one H100, vLLM).
+  Publish/verify; founder owns visibility/site.
 
 ## Phase
 
-- 0.3.0 **released** 2026-12-15 (PyPI + GitHub release). The measured worker
-  gate is **prepared for DevOps** (Modal runbook + internal wheel, 2026-12-16);
-  the box run (scorecard, 256k proof, hybrid E2E) is still open.
+- **0.3.1 release candidate** (2026-12-16): Qwen4 scorecard, 256k, E2E, dossier
+  \+ Pi, forced-local live recheck recorded. Initial QA P0/P1 (private/ local
+  `ASK` + tool auto-ask paths) fixed with tests + docs. QA re-review and
+  publish/final gates remain.
 
 ## Decisions
 
-- 2026-12-06: `0.3.0`; the product is an owned agent (worker + boundary +
-  receipts), not a router/gateway; base URL first, Pi second; vLLM/Qwen3-Coder
-  target, Mac/MLX later.
-- 2026-12-08: worker host = **trust boundary** (ADR-001, threat-model); a rented
-  host must be dedicated/controlled; synthetic or approved data only.
-- 2026-12-09: 0.3.0 scope frozen; Pi package/Songe/context export and managed
-  runner UI are 0.4.0; the worker scorecard is the release gate.
-- 2026-12-09: consult lives at the Outfall layer (`outfall_consult`); Pi is a
-  reference harness via extension, not a fork.
-- 2026-12-15: 0.3.0 published; engine relicensed Apache-2.0 for the next release
-  (0.3.0 stays MIT); open source fixed; no patent filing.
-- 2026-12-16: managed engine order **vLLM first** (`provider: "openai"`, runner
-  `core/runners/vllm.py`), **llama.cpp second** (`provider: "completions"`);
-  **placement: vLLM = servers / cloud GPU boxes, llama.cpp = laptops / local**
-  (`target` in `engines.py`, wizard/snapshot/docs); Ollama stays
-  `outfall init`'s zero-install compatibility host. Worker probes send
-  `local.apiKey`.
-- 2026-12-16: cloud GPU path = **Modal Server** with pinned vLLM image digest +
-  model revision, Modal Proxy Token auth, `--min-containers 1` for the session
-  then stop; dedicated H100 box kept as fallback.
+- 2026-12-06/09: owned agent (worker + boundary + receipts); base URL first;
+  0.3.0 scope frozen; consult at Outfall layer.
+- 2026-12-15: 0.3.0 published (MIT) then yanked; engine relicensed Apache-2.0
+  for the next release.
+- 2026-12-16: **vLLM rank 1** (`openai`, servers/cloud GPU), **llama.cpp rank
+  2** (`completions`, laptops/local); Ollama stays `outfall init` compat host;
+  worker probes carry `local.apiKey`.
+- 2026-12-16: measured worker = `Qwen/Qwen4-35B-A3B-FP8` rev `96ea0a85…`, 1×
+  H100 80 GB, image `63a160…`, vLLM `0.1.dev26393+gf247de72b`, `qwen4` parsers,
+  `nvfp4` KV, served 262,144; Modal Proxy Token auth (ADR-002, supersedes
+  ADR-001 model pin); llama.cpp is the laptop engine.
+- 2026-12-16: `model: "local"` prose `DELEGATE` → one local-only nudge, then
+  normal 200 completion + `fallback`; never 500 or crossing. Private/local `ASK`
+  (prose) and failed-tool auto-ask never reach a teacher/sanitizer/ provider or
+  write crossings/audit; fixed after QA P0/P1.
+- 2026-12-16: normal auto-ask/relay guide report `crossed=True` + crossing
+  summary when the teacher was actually called (P2 fix).
+- 2026-12-16: demo tooling fixed — Markdown/JSON plan extraction; verifier only
+  passes after a real test/assert executed.
+- 2026-12-16: version **0.3.1** Apache-2.0; 0.3.0 yanked; release by `v0.3.1`
+  tag + trusted publishing.
 
 ## Constraints
 
-- No public worker port; Modal Server auth stays on (never `--unauthenticated`;
-  never shared GPU).
-- Trust boundary: a rented worker sees the private task; synthetic/approved data
-  only; destroy the volume/disk; rotate keys.
-- Pins: model revision `dcaee4d4dfc5ee71ad501f01f530e5652438fde0`; image
-  `vllm/vllm-openai` index digest `sha256:626d4b…`; vLLM 0.35.0; parser
-  `qwen3_xml`; KV `fp8`; 262144 on 80 GB, 32k on 24 GB only.
-- Do not publish a worker number before QA verdict; runtime labels required.
-- PyPI `0.3.0` predates the vLLM runner and is MIT; use the internal wheel path.
+- No public worker port; Proxy Token auth only (never `--unauthenticated`); no
+  shared GPU; rented host = trust boundary, synthetic/approved data only; public
+  weights only in volumes; stop app, delete token, clean secrets.
+- Pins: Qwen4 FP8 rev `96ea0a85…`; image `sha256:63a160…`; vLLM
+  `0.1.dev26393+gf247de72b`; `qwen4` parser; `nvfp4`; `max_model_len` 262144 on
+  80 GB (no 24 GB Qwen4 claim; laptops use llama.cpp smaller GGUF).
+- Single operator/process/file state; no tuned adapter, MCP, multi-user, vision,
+  hosted service, price/savings claim; guide invoked, not automatic.
+- No secrets in repo/logs/evidence; never reuse 0.3.0; no worker number before
+  QA. Repo stays private until founder review of internal docs/untracked notes;
+  `outfall-site` is a separate repo.
 
 ## Changed
 
-- 2026-12-16: `2cc4cbf` feat(runner) + `0c7ab90` integrate + `4c34ac3` auth +
-  `00d2a17` engine targets: vLLM engine 1 = servers/cloud GPU boxes, llama.cpp
-  engine 2 = laptops/local; wizard/dashboard/API; worker probes carry
-  `local.apiKey` (Modal/vLLM auth); tests.
-- 2026-12-16: runbook `docs/team/operations/runbooks/worker-host.md` updated
-  with the Modal Server path, wiring, scorecard, E2E, cleanup, failure playbook;
-  handoff `product/handoffs/2026-12-16-gpu-worker-modal-handoff.md`.
-- 2026-12-16: internal build `python/dist/outfall-0.3.0-py3-none-any.whl` sha256
-  `4f08054b…48632`; sdist sha256 `35c66885…94491`; twine PASS.
-- 2026-12-15: 0.3.0 published; CI fixed; docs say local-first AI agent with a
-  frontier boundary; license notes.
+- 2026-12-16 (0.3.1 candidate): version 0.3.1 + Apache-2.0 metadata/README;
+  `core/router.py` local-only prompt/nudge/200 fallback + private/local `ASK`
+  and tool auto-ask guards + teacher crossing flag; gateway/router/ask/relay
+  tests + `demo_tooling_test.py`; `tools/agent_loop.py` + `tools/pi_demo.sh`
+  fixes; `score_worker.py` title; docs/runbook/ADR-002/contracts/STATUS/README/
+  release notes/test-plan; Qwen4 scorecards + eval/recheck evidence; QA report.
+- 2026-12-16 earlier: managed vLLM runner + engine placement + auth probes
+  (`2cc4cbf`, `0c7ab90`, `4c34ac3`, `00d2a17`, docs `c476e0f`); Modal runbook +
+  handoff; internal 0.3.0 build replaced by 0.3.1 candidate.
 
 ## Tests
 
-- 1,114 pytest passed (2026-12-16); ruff clean; mypy strict clean (90 files).
-- Clean venv wheel check: `outfall --help`; `VllmRunner` + `LlamaCppRunner`
-  import; version 0.3.0; `twine check` PASS on wheel and sdist.
-- vLLM worker config builds via `Outfall._build_local`; forwards tools and
-  relays native `tool_calls` with Bearer proxy token; worker probes carry
-  `local.apiKey`; snapshot order vLLM then llama.cpp.
+- **1,131 pytest passed** (hermetic); ruff clean; mypy `--strict` clean (90
+  files); `uv lock --check`; `twine check` PASS wheel/sdist; clean-venv wheel +
+  sdist smoke pass; Apache-2.0 / 0.3.1; wheel `87c1d35b…`, sdist `ff6d0aa6…`.
+- Qwen4 full scorecard baseline + `--required` (96 rows; 72 six-tools):
+  `six_tool_call%` **87.5** (n=32; bar ≥80), `structured_call%` 100 (44),
+  `no_tool_needed%` 100 (24), `tool_absent%` 100 (4), `overall%` 75.0 (96),
+  `held_out_overall%` 100 (32); 155.3 tok/s; arms identical.
+- 256k proof: **258,793 prompt tokens**, 13 completion, **8.95 s**, needle
+  `ORANGE-7-DELTA-9421` found; served `max_model_len` 262,144.
+- E2E turns 1–8 + dossier (200, 128.5 s, `**Worker's read**`) + Pi (both files,
+  `1 passed`, PASS); crossings CLI = `/api/crossings`; forced-local recheck on
+  earlier wheel `0542c3c2…` (non-stream/stream/private: 200 worker, crossed
+  false, 0 crossings/audit/remote calls). Cleanup verified; metered $5.72,
+  billed $0.00.
+- QA: initial NO-SHIP (P0/P1 ASK paths) fixed + regression tests (`ask_test.py`,
+  `gateway_test.py`, `relay_help_test.py`); re-review verdict in
+  [`test-report.md`](test-report.md).
 
 ## Risks
 
-- Worker gate unmeasured: scorecard, 256k proof, hybrid E2E need the cloud GPU
-  run; `--min-containers 1` H100 is billable until `modal app stop`.
-- 256k needs 80 GB + fp8; 24 GB = 32k only; A100 uses `--kv-cache-dtype auto`.
-- vLLM 0.35 flags changed: `--disable-log-requests` is gone; request logging is
-  off by default; use `--disable-uvicorn-access-log`.
-- Modal Provider must be checked: auth/billing/capacity; Proxy Token secret
-  never in repo/logs.
+- Pending: QA SHIP, commit/push, tag `v0.3.1`, workflow/PyPI verify, release,
+  gate rows.
+- Repo private; internal `product/` + `docs/team/` + untracked research notes
+  need founder boundary review before public flip; `outfall-site` swap open.
+- Rented worker trust boundary; retained Modal volumes (public weights only); no
+  tuned adapter; Qwen4 FP8 needs 80 GB H100/H200; 256k = served 262,144, not 1M.
+- 0.3.0 on PyPI yanked; no current installable release until 0.3.1 publishes.
 
 ## Next
 
-- **DevOps (now):** execute the runbook — Modal deploy §2, warm/verify §3, wire
-  §4, scorecard §5, hybrid E2E §6, stop/cleanup §7, evidence §10. Handoff lists
-  artifacts, pins and hard stops.
-- **QA:** independent verdict on the returned evidence (scorecard, E2E, clean
-  wheel); no worker number published before it.
-- **Then:** 0.4.0 (Pi package, Songe, context export); 0.5 training + dataset;
-  decision model last (local only, never remote).
+- Lead/DevOps: commit candidate, push `release/0.3.0`, tag `v0.3.1`, watch
+  `release.yml` green, verify clean PyPI install/metadata, create GitHub
+  release, record publish evidence in state/release doc.
+- Founder: flip repo visibility after internal-docs review; apply `outfall-site`
+  swap once 0.3.1 is live; 0.4.0 (Pi package, context export, tuned adapter,
+  MCP) follows.
+- No product code changes pending; after QA SHIP: commit/push, tag `v0.3.1`,
+  verify PyPI clean install, GitHub release, final gate/evidence rows.
 
 ## Approval
 
-- Lead 2026-12-09: 0.3.0 scope frozen; hybrid + proper worker in.
-- Lead 2026-12-15: "You can tag now" → v0.3.0 published.
-- Lead 2026-12-16: prepare the Modal cloud GPU worker path for DevOps.
+- Lead 2026-12-09/15: 0.3.0 scope/tag approvals (published then yanked).
+- Lead 2026-12-16: directed Qwen4 Modal demo/evaluation; "yeah do this" to the
+  pre-public plan (fix demo tooling, full Qwen4 eval/QA, bump/publish
+  Apache-2.0, push).
+- QA 2026-12-16: independent verdict in `test-report.md`; founder retains
+  repo-visibility flip, site launch and final gate decisions.
 
 ## Gates
 <!-- Four fixed rows. Update Decision, Date, and Evidence in place. Never add a row. -->
 
-| Gate   | Decision | Date       | Evidence                                             |
-| ------ | -------- | ---------- | ---------------------------------------------------- |
-| scope  | approved | 2026-12-09 | scope lock frozen: hybrid + proper worker; 0.4.0 out |
-| stack  | approved | 2026-12-09 | 1,041 tests; package/Pi/overlay                      |
-| deploy | approved | 2026-12-15 | PyPI outfall 0.3.0; GitHub release v0.3.0            |
-| ship   | approved | 2026-12-15 | lead: "You can tag now"; v0.3.0 published            |
+| Gate   | Decision | Date       | Evidence                                                          |
+| ------ | -------- | ---------- | ----------------------------------------------------------------- |
+| scope  | approved | 2026-12-09 | scope lock frozen: hybrid + proper worker; 0.4.0 out              |
+| stack  | approved | 2026-12-16 | Python-only stack; ADR-002 Qwen4/vLLM pin; 1,131 tests            |
+| deploy | pending  | 2026-12-16 | 0.3.1 wheel/sdist built; tag/PyPI publish + clean install pending |
+| ship   | pending  | 2026-12-16 | initial QA NO-SHIP fixed; re-review pending; tag/publish pending  |
 
 ## History
 <!-- Newest first. Keep the newest 20. Rewrite this section; never append a second one. -->
 
-- 2026-12-16: vLLM engine 1 / llama.cpp engine 2, auth probes, Modal runbook +
-  internal wheel prepared for DevOps; worker scorecard/E2E still open.
-- 2026-12-15: 0.3.0 published (PyPI + GitHub release); CI fixed; engine
-  relicensed Apache-2.0 for future releases; legal/license notes.
+- 2026-12-16: initial QA NO-SHIP (private prose ASK crossed; local ASK/tool
+  auto-ask crossed; crossed flag false) fixed + tests + docs, rebuilt; 1,131
+  tests; QA re-review pending.
+- 2026-12-16: Qwen4 H100 measured — scorecard 87.5 % six-tool (n=32; bar n=96),
+  258,793-token/8.95 s 256k needle, E2E + dossier + Pi PASS; forced-local 500
+  fixed + live-rechecked; 0.3.1 candidate built (Apache-2.0).
+- 2026-12-16: pi_demo extraction/verifier fixed; vLLM rank 1 / llama.cpp rank 2
+  - auth probes; Modal runbook prepared; internal 0.3.0 build.
+- 2026-12-15: 0.3.0 published (PyPI + GitHub, MIT) then yanked; engine
+  relicensed Apache-2.0 for next release; legal/license notes.
 - 2026-12-14: escalation research — objective failure beats self-report; two
   models enough; measure task success; warm-up A/B only.
 - 2026-12-09: 0.3.0 scope frozen; `outfall_consult` at Outfall layer; QA SHIP.

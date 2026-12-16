@@ -17,6 +17,7 @@ has a command and an artifact; a claim without one is not a pass.
 | A7  | a crossing cannot happen without a receipt                                     | unwritable ledger path + a delegate turn                                                                | provider not called; error event; no row lost                                                                |
 | A8  | the hybrid works on a harness                                                  | Pi or opencode on the base URL; one real task                                                           | one delegate crossing + one guide crossing; `outfall crossings` shows both                                   |
 | A9  | no remote still works                                                          | remove the provider key; ask a local task; then `model: local`                                          | local answer; no crossing; no 500                                                                            |
+| A9b | `model: local` is a promise, not a hint                                        | remote configured + worker emits `DELEGATE` twice on a prose turn                                       | one nudge, then 200 normal completion + `fallback`; 0 remote calls; 0 ledger rows                            |
 | A10 | the worker host's trust boundary is stated                                     | read `docs/team/threat-model.md`; site copy check                                                       | the page says "a host you control", not "your laptop"                                                        |
 | A11 | the 24 GB fallback is honest                                                   | start 4-bit at 32k; a 32k request                                                                       | 200; the page says 16–32k, never 256k                                                                        |
 
@@ -83,3 +84,36 @@ All four must be true:
 
 A failure in A6/A7/A8 is a **no-go**, not a note: private mode, the receipt and
 the hybrid are the product.
+
+## 5. Execution result — 2026-12-16
+
+Measured on `Qwen/Qwen4-35B-A3B-FP8` (revision
+`96ea0a8503cae69ab63ba4710bce595e50d2998e`, vLLM `0.1.dev26393+gf247de72b`, one
+H100 80 GB, `max_model_len` 262,144, `nvfp4` KV, `qwen4` parser), full scorecard
+baseline and `--required` arms:
+
+- A1/A2: vLLM served 262,144; native structured `tool_calls` verified.
+- A3: `six_tool_call%` **87.5** (n=32) clears the ≥80 bar; full bar n=96; rates
+  reported with denominators: `tool_result%` 66.7 (24), `no_tool_needed%` 100
+  (24), `tool_absent%` 100 (4), `structured_call%` 100 (44), `overall%` 75.0
+  (96), `held_out_overall%` 100 (32); baseline = `--required`.
+- A4: baseline 155.3 tok/s (54.636 s for 96 calls); the phi4-mini 37.5 % demo
+  remains the historical baseline.
+- A5–A9: the initial hybrid E2E ran 8 turns; turns 1–3 and 5–8 passed (local,
+  delegate prepared+result, guide `ask` rows, private 400 before SSE, no-remote
+  200 completion, mid-turn worker stop clean error) while turn 4
+  (`model: "local"` prose) returned 500. That bug was fixed with regression
+  tests; a separate live recheck then returned 200 local fallback with 0
+  crossings/audit rows and 0 remote calls (non-stream, streaming and private).
+  Crossings CLI = `/api/crossings`. Pi plan/implement demo exit 0, both files,
+  `1 passed`; dossier delegate 200 with `**Worker's read**`.
+- A10: threat model/runbook state "a host you control"; Proxy Token auth,
+  volumes public weights only, cleanup done (app stopped, token deleted).
+- A11: no 24 GB Qwen4 claim; laptop path is llama.cpp with smaller GGUF.
+- The initial E2E found one P1: `model: "local"` prose returned 500 on a
+  delegate-triggering prompt. Fixed (normal 200 completion + fallback, no
+  crossing) with regression tests; live recheck passed on the same worker.
+- Evidence: `product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md` and
+  `product/handoffs/2026-12-16-qwen4-recheck-evidence.md`; scorecards in
+  `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100*.md`. QA verdict in
+  `docs/team/test-report.md`.

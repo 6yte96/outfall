@@ -1,8 +1,9 @@
 # outfall
 
-> **Beta** — the core loop, gateway, CLI and dashboard are functional and tested. The stock
-> worker's tool accuracy is below the release bar we set (see `docs/STATUS.md`), and minor
-> breaking changes are expected before 1.0.
+> **Beta** — the core loop, gateway, CLI and dashboard are functional and tested. The
+> measured cloud worker (`Qwen4-35B-A3B-FP8` on one H100, vLLM) clears the 80 % six-tool
+> bar at **87.5 %** (n = 32); laptop workers remain model-dependent (see
+> [`docs/STATUS.md`](docs/STATUS.md)). Minor breaking changes are expected before 1.0.
 
 Local-first AI agent for enterprises and tinkerers: a small worker model gets **every** request
 first, answers what it can, and only ever sends a frontier LLM something the worker authored — a
@@ -28,11 +29,14 @@ task gets done, and both obey that rule:
 | Use it when | you want a procedure instead of the worker's own attempt | the work genuinely needs stronger reasoning |
 | Repeat cost | **\$0** while the knowledge note is fresh (default 30d) | normal provider cost |
 
-Mode 1 is **user-invoked today**: `?ask …` on the CLI, or `target: {mode: "ask"}` from a
-harness. The goal goes to a teacher, the guide comes back and is kept as a local knowledge note,
-so the same goal is served locally until the note goes stale. The worker does not yet ask
-unprompted in a prose turn — that needs a turn boundary, not a prompt line (a relay turn can
-auto-ask on a failed tool result when `teacher.autoAsk` is set). Mode 2 delegates the work behind a
+Mode 1 has three entry points: explicit requests (`?ask …` on the CLI,
+`model: guide`, or `target: {mode: "ask"}` from a harness), a bounded worker-emitted
+`ASK {...}` envelope on a prose turn (one recovery turn when a teacher is configured),
+and an auto-ask on a failed tool result when `teacher.autoAsk` is set (off by default).
+The goal goes to a teacher, the guide comes back and is kept as a local knowledge note,
+so the same goal is served locally until the note goes stale. Private tasks and
+`model: "local"` turns never use any of these teacher paths: no sanitizer, teacher,
+provider, crossing or audit row. Mode 2 delegates the work behind a
 brief the worker wrote; the authorship bug that once sent the original conversation instead of
 the brief is fixed and pinned by regression tests. Full spec and roadmap:
 **[`docs/WORKER-MODES.md`](docs/WORKER-MODES.md)**.

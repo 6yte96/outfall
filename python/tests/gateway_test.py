@@ -13,9 +13,16 @@ import pytest
 
 from outfall.core.router import Outfall, RouterDeps
 from outfall.gateway.gateway import LlmGateway
-from outfall.providers.local.base import GenerateResult
+from outfall.providers.local.base import GenerateOptions, GenerateResult
 
 from .helpers import FakeLocal, FakeRemote
+
+
+class _BrokenLocal(FakeLocal):
+    async def generate(
+        self, messages: list[dict], options: GenerateOptions | None = None
+    ) -> GenerateResult:
+        raise RuntimeError("worker socket closed")
 
 
 async def _start(tmp_path, *, local=None, remotes=None, auth_token=None, host="127.0.0.1"):
@@ -155,7 +162,7 @@ async def test_streamed_router_error_is_not_assistant_text(tmp_path) -> None:
     """
     remote = FakeRemote("deepseek")
     gw, router, base = await _start(
-        tmp_path, local=FakeLocal(["DELEGATE nope", "DELEGATE nope"]), remotes=[remote]
+        tmp_path, local=_BrokenLocal(), remotes=[remote]
     )
     try:
         async with httpx.AsyncClient() as client:
@@ -190,8 +197,10 @@ async def test_streamed_router_error_is_not_assistant_text(tmp_path) -> None:
             for c in oai_chunks
             if c.get("choices")
         )
-        assert "could not answer directly" not in oai_content.lower()
+        assert "worker error" not in oai_content.lower()
+        assert "socket closed" not in oai_content.lower()
         assert '"error"' in oai.text
+        assert "socket closed" in oai.text
         assert "data: [DONE]" in oai.text
 
         anthropic_content = "".join(
@@ -199,16 +208,20 @@ async def test_streamed_router_error_is_not_assistant_text(tmp_path) -> None:
             for m in re.finditer(r"^data: (\{.*\})$", anthropic.text, re.MULTILINE)
             if '"text_delta"' in m.group(1)
         )
-        assert "could not answer directly" not in anthropic_content.lower()
+        assert "worker error" not in anthropic_content.lower()
+        assert "socket closed" not in anthropic_content.lower()
         assert "event: error" in anthropic.text
+        assert "socket closed" in anthropic.text
         assert "event: message_stop" in anthropic.text
     finally:
         await gw.close()
 
 
 async def test_honors_explicit_local_model_requests_worker_only(tmp_path) -> None:
+    """`model: local` nudges a delegating worker and answers locally, not 500."""
     remote = FakeRemote("deepseek")
-    gw, router, base = await _start(tmp_path, local=FakeLocal(["DELEGATE nope"]), remotes=[remote])
+    local = FakeLocal(["DELEGATE nope", "local answer after nudge"])
+    gw, router, base = await _start(tmp_path, local=local, remotes=[remote])
     try:
         async with httpx.AsyncClient() as client:
             res = await _post(
@@ -220,10 +233,119 @@ async def test_honors_explicit_local_model_requests_worker_only(tmp_path) -> Non
                     "messages": [{"role": "user", "content": "hard thing"}],
                 },
             )
-        assert res.status_code == 500
-        data = res.json()
-        assert "could not answer directly" in data["error"]["message"].lower()
+        assert res.status_code == 200
+        assert res.json()["choices"][0]["message"]["content"] == "local answer after nudge"
         assert len(remote.calls) == 0
+        assert len(local.prompt_history) == 2
+        assert "local-only" in local.prompt_history[1][-1]["content"].lower()
+    finally:
+        await gw.close()
+
+
+async def test_local_model_prose_ask_never_crosses_through_gateway(tmp_path) -> None:
+    """`model: local` and the worker id never call a teacher on a prose ASK."""
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "providers": [
+                    {
+                        "name": "deepseek",
+                        "type": "openai-compat",
+                        "models": ["deepseek-chat"],
+                        "apiKey": "sk-x",
+                        "enabled": True,
+                    }
+                ],
+                "teacher": {"targets": [{"provider": "deepseek", "model": "deepseek-chat"}]},
+                "privacy": {"enabled": True, "mode": "redact", "blockOnCritical": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    ask = 'ASK {"goal":"find weather in berlin","tools":["web_search"],"attempt":null,"errorClass":null}'
+    for model in ("local", "fake-1.5b"):
+        remote = FakeRemote("deepseek", result="teacher instruction")
+        local = FakeLocal([ask, "local answer"])
+        gw, router, base = await _start(tmp_path, local=local, remotes=[remote])
+        try:
+            async with httpx.AsyncClient() as client:
+                res = await _post(
+                    client,
+                    base,
+                    "/v1/chat/completions",
+                    {"model": model, "messages": [{"role": "user", "content": "hard thing"}]},
+                )
+            assert res.status_code == 200
+            assert "ASK" not in res.json()["choices"][0]["message"]["content"]
+            assert "local worker only" in res.json()["choices"][0]["message"]["content"].lower()
+            assert remote.calls == []
+            assert len(local.prompt_history) == 1
+            crossings = tmp_path / "config.json.crossings.jsonl"
+            assert not crossings.exists() or crossings.read_text().strip() == ""
+        finally:
+            await gw.close()
+            await router.stop()
+
+
+async def test_streamed_explicit_local_dead_end_is_a_normal_completion(tmp_path) -> None:
+    remote = FakeRemote("deepseek")
+    local = FakeLocal(["DELEGATE nope", "DELEGATE still nope"])
+    gw, router, base = await _start(tmp_path, local=local, remotes=[remote])
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await _post(
+                client,
+                base,
+                "/v1/chat/completions",
+                {
+                    "model": "local",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "hard thing"}],
+                },
+            )
+        assert res.status_code == 200
+        assert "text/event-stream" in res.headers.get("content-type", "")
+        chunks = [
+            json.loads(m.group(1))
+            for m in re.finditer(r"^data: (\{.*\})$", res.text, re.MULTILINE)
+        ]
+        content = "".join(
+            str(c["choices"][0]["delta"].get("content") or "")
+            for c in chunks
+            if c.get("choices")
+        )
+        assert "local worker only" in content.lower()
+        assert '"error"' not in res.text
+        assert "data: [DONE]" in res.text
+        assert len(remote.calls) == 0
+        assert len(local.prompt_history) == 2
+    finally:
+        await gw.close()
+
+
+async def test_explicit_local_that_keeps_delegating_gets_a_normal_completion(tmp_path) -> None:
+    """A forced-local dead end is a normal completion plus fallback, never a 500."""
+    remote = FakeRemote("deepseek")
+    local = FakeLocal(["DELEGATE nope", "DELEGATE still nope"])
+    gw, router, base = await _start(tmp_path, local=local, remotes=[remote])
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await _post(
+                client,
+                base,
+                "/v1/chat/completions",
+                {
+                    "model": "local",
+                    "messages": [{"role": "user", "content": "hard thing"}],
+                },
+            )
+        assert res.status_code == 200
+        content = res.json()["choices"][0]["message"]["content"].lower()
+        assert "local worker only" in content
+        assert "error" not in res.json()
+        assert len(remote.calls) == 0
+        assert len(local.prompt_history) == 2
     finally:
         await gw.close()
 

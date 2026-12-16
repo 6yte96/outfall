@@ -209,6 +209,20 @@ PRIVATE_FALLBACK = (
     "not complete it by itself. Marking a task private is a promise, not a preference:\n"
     "it is not relaxed because the worker was unsure or a specialist was available."
 )
+# `model: "local"` is a caller request for a worker-only answer, not a missing
+# provider. If the worker hands off anyway it gets one corrective turn and then
+# a normal completion, never a 500 and never a crossing.
+LOCAL_ONLY_NUDGE = (
+    "The caller requested a local-only answer (model: local). No external model may be\n"
+    "used for this request, and DELEGATE is disabled here. Answer the request yourself\n"
+    "as fully as you can. If it is genuinely beyond you, say plainly what you could not do\n"
+    "and why. Never reply DELEGATE."
+)
+LOCAL_ONLY_FALLBACK = (
+    "This request asked for the local worker only (model: local), so nothing left this\n"
+    "machine. The local worker could not complete it by itself. No specialist was called;\n"
+    "use model: router or model: guide if you want help from a configured provider."
+)
 # The opt-in readback after a delegated answer (`delegation.handback`). The
 # heading is what makes the two voices distinguishable in a plain-text client.
 HANDBACK_HEADING = "\n\n---\n\n**Worker's read**"
@@ -459,7 +473,8 @@ class ChatResult:
     # was called. `crossing` is the public summary from that record.
     crossed: bool = False
     # True when this turn borrowed instruction (Mode 1) and applied it locally.
-    # A relay turn can never be both helped and crossed: help keeps the work in.
+    # A teacher ask (guide/auto-ask/consult) can also have crossed to produce
+    # that instruction, so `helped` and `crossed` can both be true.
     helped: bool = False
     crossing: dict[str, Any] | None = None
     # True when a harness tool turn borrowed a plan from a specialist behind
@@ -542,6 +557,11 @@ class WorkerState:
     # Set once a worker on a private task has been told that nothing may leave
     # and given a turn to answer locally. Bounded to once, like `solo`.
     private_nudged: bool = False
+    # True when the caller asked for `model: local` (or the worker's model id):
+    # no delegation is allowed on this turn. `local_only_nudged` bounds the one
+    # corrective turn the same way `solo`/`private_nudged` do.
+    worker_only: bool = False
+    local_only_nudged: bool = False
     # Set once the worker has been nudged to delegate (a refusal, or a build
     # task answered too briefly). The nudge asks; it never delegates by itself.
     delegation_nudged: bool = False
@@ -1328,13 +1348,15 @@ class Outfall:
                 if m.get("role") == "user" and not m.get("content", "").startswith(UNTRUSTED_PREFIX):
                     task = m.get("content", "")
                     break
-        base_system = self._worker_prompt(task or None, private=private)
+        worker_only = bool(opts.target and opts.target.get("mode") == "worker-only")
+        base_system = self._worker_prompt(task or None, private=private, local_only=worker_only)
         state = WorkerState(
             messages=[{"role": "system", "content": base_system}, *rest],
             iteration=0,
             task=task,
             task_id=task_id,
             private=private,
+            worker_only=worker_only,
             top_p=opts.top_p,
             top_k=opts.top_k,
             stop=opts.stop,
@@ -1368,13 +1390,6 @@ class Outfall:
                 worker_result.private = private
                 return worker_result
 
-        if opts.target and opts.target.get("mode") == "worker-only":
-            msg = "Worker could not answer directly."
-            track(create_event("error", {"error": msg}))
-            return ChatResult(
-                text=msg, events=events, cost_tracker=self.cost_tracker, task_id=task_id, private=private
-            )
-
         if private:
             return self._stay(
                 task_id=task_id,
@@ -1383,6 +1398,25 @@ class Outfall:
                 track=track,
                 events=events,
                 private=True,
+            )
+
+        if opts.target and opts.target.get("mode") == "worker-only":
+            # A forced-local turn never calls a specialist. If the worker
+            # returned no usable answer (empty, unanswerable ASK, or an
+            # exhausted nudge), this is a normal completion that says so; it
+            # is not a server error and it creates no crossing.
+            track(
+                create_event(
+                    "fallback",
+                    {"from": "worker", "to": "worker", "reason": "local-only"},
+                )
+            )
+            return ChatResult(
+                text=LOCAL_ONLY_FALLBACK,
+                events=events,
+                cost_tracker=self.cost_tracker,
+                task_id=task_id,
+                private=private,
             )
 
         if not self.remotes.list():
@@ -1600,6 +1634,42 @@ class Outfall:
                     cost_tracker=self.cost_tracker,
                     task_id=state.task_id,
                     private=True,
+                )
+
+            if state.worker_only:
+                # `model: local` promised no delegation; nothing crosses even
+                # when remotes exist. Tell the worker once and let it answer;
+                # a second DELEGATE is a normal local-only completion (200),
+                # not a server error.
+                track(
+                    create_event(
+                        "crossing_skipped",
+                        {
+                            "taskId": state.task_id,
+                            "reason": "local-only",
+                            "detail": "the caller requested model local",
+                        },
+                    )
+                )
+                if not state.local_only_nudged:
+                    state.local_only_nudged = True
+                    state.messages.append({"role": "assistant", "content": response})
+                    state.messages.append({"role": "user", "content": LOCAL_ONLY_NUDGE})
+                    state.injected.append(LOCAL_ONLY_NUDGE)
+                    retry = await self._run_worker(state, track, events, on_token, signal)
+                    if retry is not None:
+                        return retry
+                track(
+                    create_event(
+                        "fallback",
+                        {"from": "delegate", "to": "worker", "reason": "local-only"},
+                    )
+                )
+                return ChatResult(
+                    text=LOCAL_ONLY_FALLBACK,
+                    events=events,
+                    cost_tracker=self.cost_tracker,
+                    task_id=state.task_id,
                 )
 
             if not self.remotes.list():
@@ -1853,20 +1923,23 @@ class Outfall:
         messages: list[ChatMessage],
         opts: ChatMessagesOptions,
         track: Callable[[RouterEvent], None],
-    ) -> str | None:
+    ) -> tuple[str | None, dict[str, Any] | None]:
         """Borrow instruction for a relay turn that follows a failed tool.
 
-        Returns the guide to append for the worker, or None. Bounded by
+        Returns `(guide, crossing_summary)`, or `(None, None)`. Bounded by
         `teacher.maxAsksPerTask`, off by default, and gated like any other
-        outbound call (the envelope is all that leaves).
+        outbound call (the envelope is all that leaves). Private and
+        `model: "local"` turns never call the teacher here.
         """
         teacher = self.config.teacher
+        forced_local = (opts.target or {}).get("mode") == "worker-only"
         if (
             teacher is None
             or teacher.auto_ask != "on-tool-error"
             or self._private_default(opts.private)
+            or forced_local
         ):
-            return None
+            return None, None
 
         goal = self._relay_goal(messages)
         chain = self._build_teacher_chain(goal)
@@ -1883,12 +1956,12 @@ class Outfall:
             )
         )
         if decision.mode != "help":
-            return None
+            return None, None
 
         key = opts.task_id or "turn"
         used = self._ask_counts.get(key, 0)
         if used >= max(1, teacher.max_asks_per_task):
-            return None
+            return None, None
         self._remember_ask_count(key, used + 1)
 
         tools = [
@@ -1904,14 +1977,16 @@ class Outfall:
             error_class=self._tool_error_class(messages),
         )
         if out is None:
-            return None
+            return None, None
         instruction = str(out.get("instruction") or "").strip()
         if not instruction:
-            return None
+            return None, None
+        crossing = out.get("crossing") if out.get("crossed") else None
         return (
             "A teacher returned this instruction for the failed step. Apply it with "
             "your tools, then continue the task. Do not repeat the failing call "
-            "unchanged.\n\n" + instruction
+            "unchanged.\n\n" + instruction,
+            crossing,
         )
 
     @staticmethod
@@ -2020,21 +2095,21 @@ class Outfall:
         # changed is that history and schemas are compacted first, so a large
         # harness loop fits instead of being refused before anything runs.
         context_max = self._worker_context_max()
+        # `model: "local"` is a promise, not a hint: /v1/capabilities says "no
+        # delegation", so a stuck turn gets a nudge, never a hidden borrow or
+        # teacher call. Compute it before `_relay_guide` so every relay path
+        # sees the same answer.
+        forced_local = (opts.target or {}).get("mode") == "worker-only"
         # Mode 1 on a relay turn. The harness owns the loop, so the worker cannot
         # emit ASK here — but a failed tool result is the same wall, observed
         # rather than declared. Borrow instruction, keep the work: the guide is
         # appended for the worker only, and nothing about the conversation
         # crosses.
         helped = False
-        guide = await self._relay_guide(messages, opts, track)
+        guide, guide_crossing = await self._relay_guide(messages, opts, track)
         if guide:
             helped = True
 
-        # `model: "local"` is a promise, not a hint: /v1/capabilities says "no
-        # delegation", so a stuck tool turn gets a nudge, never a hidden borrow.
-        # This is the only place that decides it; the caller's target has to
-        # reach the decision, or the promise only holds on prose turns.
-        forced_local = (opts.target or {}).get("mode") == "worker-only"
         can_delegate = (
             not forced_local
             and bool(self.remotes.list())
@@ -2059,6 +2134,7 @@ class Outfall:
             else 0
         )
         consult_used = False
+        consult_crossing: dict[str, Any] | None = None
         plan_note: str | None = None
         plan_used = False
         plan_result: ChatResult | None = None
@@ -2248,6 +2324,7 @@ class Outfall:
                         # call, no new ledger row, so it is not a crossing.
                         if procedure and not (out or {}).get("from_knowledge"):
                             consult_crossed = True
+                            consult_crossing = (out or {}).get("crossing")
                         reply = (
                             procedure
                             or "The frontier returned no procedure; act on what you already know."
@@ -2335,8 +2412,14 @@ class Outfall:
                 finish_reason=gen.finish_reason,
                 private=self._private_default(opts.private),
                 helped=helped,
-                crossed=bool(plan_result and plan_result.crossed) or consult_crossed,
-                crossing=plan_result.crossing if plan_result is not None else None,
+                crossed=bool(plan_result and plan_result.crossed)
+                or consult_crossed
+                or bool(guide_crossing),
+                crossing=(
+                    plan_result.crossing
+                    if plan_result is not None and plan_result.crossing is not None
+                    else consult_crossing or guide_crossing
+                ),
                 plan_delegated=bool(plan_result and plan_result.crossed),
             )
         return ChatResult(
@@ -3302,7 +3385,24 @@ class Outfall:
         *instruction*, never for work. A malformed envelope is reported and
         ignored rather than retried — the worker falls through to escalation,
         which is the safe direction.
+
+        Private and forced-local turns never reach this method's outbound path:
+        no sanitizer, teacher or provider is called (and no crossing/audit row
+        is written), even if the worker emits an ASK envelope.
         """
+        if state.private or state.worker_only:
+            track(
+                create_event(
+                    "crossing_skipped",
+                    {
+                        "taskId": state.task_id,
+                        "reason": "private" if state.private else "local-only",
+                        "detail": "ASK cannot reach a teacher for this request",
+                    },
+                )
+            )
+            return None
+
         parsed = parse_ask(response)
         if parsed is None:
             return None
@@ -3332,6 +3432,11 @@ class Outfall:
 
         recovered = await self._run_worker(state, track, events)
         if recovered is not None:
+            if out.get("crossed"):
+                # The teacher call happened before the worker's recovery turn;
+                # report it on the same result the harness reads.
+                recovered.crossed = True
+                recovered.crossing = out.get("crossing")
             return recovered
 
         # The worker asked again after the guide. That is the end of the road:
@@ -3646,7 +3751,14 @@ class Outfall:
                     },
                 )
             )
-            return {"instruction": aid, "provider": target.provider, "model": target.model, "from_knowledge": False}
+            return {
+                "instruction": aid,
+                "provider": target.provider,
+                "model": target.model,
+                "from_knowledge": False,
+                "crossed": True,
+                "crossing": ask_record.to_dict(include_payload=False),
+            }
 
         note = (
             f"ASK failed on all {'available' if skipped_quotas else len(attempted) or 'available'} "
@@ -3794,16 +3906,25 @@ class Outfall:
             )
         return prompt
 
-    def _worker_prompt(self, goal: str | None = None, *, private: bool = False) -> str:
+    def _worker_prompt(
+        self, goal: str | None = None, *, private: bool = False, local_only: bool = False
+    ) -> str:
         if self.worker_prompt_override is not None:
             base = self.worker_prompt_override(self, goal)
-            # A custom prompt may still teach delegation. On a private task the
-            # promise is the router's, not the prompt's, but saying it here
-            # avoids spending a corrective turn on a worker that was never told.
-            return f"{base}\n\n{PRIVATE_NUDGE}" if private else base
-        return self.default_worker_prompt(goal, private=private)
+            # A custom prompt may still teach delegation. On a private or
+            # forced-local task the promise is the router's, not the prompt's,
+            # but saying it here avoids spending a corrective turn on a worker
+            # that was never told.
+            if private:
+                return f"{base}\n\n{PRIVATE_NUDGE}"
+            if local_only:
+                return f"{base}\n\n{LOCAL_ONLY_NUDGE}"
+            return base
+        return self.default_worker_prompt(goal, private=private, local_only=local_only)
 
-    def default_worker_prompt(self, goal: str | None = None, *, private: bool = False) -> str:
+    def default_worker_prompt(
+        self, goal: str | None = None, *, private: bool = False, local_only: bool = False
+    ) -> str:
         """The built-in worker prompt.
 
         Deliberately short. A small model latches onto the most salient thing in
@@ -3860,6 +3981,19 @@ class Outfall:
                 "and why; do not hand it off and never reply DELEGATE. Nothing you write here\n"
                 "will leave this machine.\n"
                 "\n"
+                "Never claim you read, ran, or changed anything you did not."
+                f"{style}"
+            )
+        if local_only:
+            return (
+                system_block
+                + head
+                + "The caller requested a local-only answer (model: local). No external model\n"
+                "may be used for this request, and DELEGATE is disabled here. Answer the\n"
+                "request yourself as fully as you can. If something is genuinely beyond you,\n"
+                "say plainly what you could not do and why. Never reply DELEGATE.\n"
+                "\n"
+                "Nothing you write here leaves this machine.\n"
                 "Never claim you read, ran, or changed anything you did not."
                 f"{style}"
             )

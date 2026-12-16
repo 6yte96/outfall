@@ -13,9 +13,13 @@ decision; mark it `status: superseded` and link the replacement.
 
 ## Accepted
 
-- [ADR-001 — the 0.3.0 worker: Qwen3-Coder-30B-A3B on
-  vLLM](architecture/ADR-001-hybrid-worker.md)
+- [ADR-002 — the 0.3.1 measured worker: Qwen4-35B-A3B on
+  vLLM](architecture/ADR-002-qwen4-worker.md)
 
 ## Proposed
 
 ## Superseded
+
+- [ADR-001 — the 0.3.0 worker: Qwen3-Coder-30B-A3B on
+  vLLM](architecture/ADR-001-hybrid-worker.md) — model/parser pin superseded by
+  ADR-002; trust-boundary rationale retained.

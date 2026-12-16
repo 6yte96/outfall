@@ -110,7 +110,10 @@ async def test_a_failed_tool_gets_a_guide_and_stays_local(tmp_path) -> None:
         await router.stop()
 
     assert res.helped is True
-    assert res.crossed is False
+    # The teacher call was prepared/recorded and did happen, so the result
+    # reports the crossing even though the work stays local.
+    assert res.crossed is True
+    assert res.crossing is not None
     # The guide went to the worker, not to the client.
     prompt = local.prompt_history[0]
     assert any("A teacher returned this instruction" in str(m.get("content")) for m in prompt)

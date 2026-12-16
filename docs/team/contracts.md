@@ -1,9 +1,10 @@
-# Contracts — 0.3.0 Hybrid Beta
+# Contracts — Hybrid Beta (0.3.1)
 
-**Date:** 2026-12-08. **Owner:** Architect. **Source of truth:** this page for
-the interfaces; `product/plans/2026-12-08-hybrid-beta-contract.md` for the build
-detail; `product/handoffs/2026-12-08-proper-worker-scorecard.md` for the
-measurement. Nothing here is a feature list; it is what the two halves code
+**Date:** 2026-12-16 (initial 0.3.0 contract 2026-12-08). **Owner:** Architect.
+**Source of truth:** this page for the interfaces;
+`product/plans/2026-12-08-hybrid-beta-contract.md` for the build detail;
+`product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md` for the
+measured worker. Nothing here is a feature list; it is what the two halves code
 against.
 
 ## 1. Wire surfaces
@@ -23,13 +24,13 @@ method. `--llm-key` covers `/v1/*` only.
 
 ## 2. Model ids and precedence
 
-| `model`                             | Route                                                            | Crosses?               |
-| ----------------------------------- | ---------------------------------------------------------------- | ---------------------- |
-| empty / `router`                    | worker first; delegate only if the worker writes `DELEGATE`      | only a brief           |
-| `local` / the worker's model id     | worker only; a `DELEGATE` gets a nudge                           | never                  |
-| `guide` (alias `ask`)               | teacher path: knowledge cache first, then the frontier procedure | only the guide request |
-| a provider name or `provider/model` | direct remote, gate still applies                                | the sanitized payload  |
-| anything else                       | worker first (auto)                                              | only a brief           |
+| `model`                             | Route                                                                               | Crosses?               |
+| ----------------------------------- | ----------------------------------------------------------------------------------- | ---------------------- |
+| empty / `router`                    | worker first; delegate only if the worker writes `DELEGATE`                         | only a brief           |
+| `local` / the worker's model id     | worker only; `DELEGATE` gets one nudge, then normal completion; no auto-ask/teacher | never                  |
+| `guide` (alias `ask`)               | teacher path: knowledge cache first, then the frontier procedure                    | only the guide request |
+| a provider name or `provider/model` | direct remote, gate still applies                                                   | the sanitized payload  |
+| anything else                       | worker first (auto)                                                                 | only a brief           |
 
 `guide` is resolved **before** the local and provider checks: neither a worker
 model id nor a provider named `guide` can shadow the capability.
@@ -46,19 +47,23 @@ configured here. Pi only points at Outfall.
 
 `local` config (the existing `LocalModelConfig`):
 
-| Field             | Value for 0.3.0                                            |
-| ----------------- | ---------------------------------------------------------- |
-| `provider`        | `"openai"` — the OpenAI-compatible host                    |
-| `modelPath`       | the served model name, `qwen3-coder-30b`                   |
-| `nCtx`            | `262144` on 80 GB; `16384`–`32768` on 24 GB                |
-| `baseUrl`         | `http://127.0.0.1:8000/v1` (or the private/tunnel address) |
-| `apiKey`          | the vLLM `--api-key`; never in a commit or a log           |
-| `reasoningEffort` | unset — Qwen3-Coder is non-thinking                        |
+| Field             | Value for 0.3.1                                           |
+| ----------------- | --------------------------------------------------------- |
+| `provider`        | `"openai"` — the OpenAI-compatible host                   |
+| `modelPath`       | the served model name, `qwen4-35b-a3b`                    |
+| `nCtx`            | `262144` on 80 GB H100/H200 (no 24 GB Qwen4 claim)        |
+| `baseUrl`         | `http://127.0.0.1:8000/v1` (or the Modal/private address) |
+| `apiKey`          | the Modal Proxy Token / vLLM `--api-key`; never in a log  |
+| `reasoningEffort` | `"none"` for fast worker turns (optional)                 |
 
-The host is vLLM 0.35.0, `Qwen3-Coder-30B-A3B-Instruct-FP8` at revision
-`dcaee4d4dfc5ee71ad501f01f530e5652438fde0`, `--tool-call-parser qwen3_xml`,
-`--enable-auto-tool-choice`. The remote worker relays native `tool_calls`; it
-does not render Outfall's completion-protocol prompt.
+The measured host is `Qwen/Qwen4-35B-A3B-FP8` at revision
+`96ea0a8503cae69ab63ba4710bce595e50d2998e`, image
+`docker.io/vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286`
+(vLLM `0.1.dev26393+gf247de72b`; `qwen4` tool and reasoning parsers; `nvfp4` KV;
+MTP speculative config; Modal Proxy Token auth). The remote worker relays native
+`tool_calls`; it does not render Outfall's completion-protocol prompt. For a
+smaller cloud host or a laptop, llama.cpp remains the completion-engine path
+(`local.provider: "completions"`).
 
 ## 4. Guide (consult) contract
 
@@ -100,15 +105,17 @@ does not render Outfall's completion-protocol prompt.
 
 ## 7. Errors
 
-| Case                               | Result                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| private + `guide`                  | **400 on stream and non-stream** (marker or `privacy.defaultPrivate`), before SSE; no provider call, no ledger row |
-| `guide` + no provider / no teacher | 200 **normal completion** with the message; `fallback` event                                                       |
-| worker turn too large for `nCtx`   | 400; the client can shrink the task                                                                                |
-| unknown model                      | worker first (auto), not an error                                                                                  |
-| unwritable ledger                  | the crossing is blocked; error event; no provider call                                                             |
-| remote tool target                 | 400 (remote tool relay is retired)                                                                                 |
-| read-only gateway `/api/*` POST    | 403; danger actions need `x-confirm-danger: true`                                                                  |
+| Case                                       | Result                                                                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| private + `guide`                          | **400 on stream and non-stream** (marker or `privacy.defaultPrivate`), before SSE; no provider call, no ledger row |
+| `guide` + no provider / no teacher         | 200 **normal completion** with the message; `fallback` event                                                       |
+| `model: local` worker dead end             | 200 **normal completion** with the local-only message; `fallback` event; no provider call, no ledger row           |
+| private or `local` worker `ASK` / auto-ask | no sanitizer, teacher, provider, crossing or audit row; normal private/local completion                            |
+| worker turn too large for `nCtx`           | 400; the client can shrink the task                                                                                |
+| unknown model                              | worker first (auto), not an error                                                                                  |
+| unwritable ledger                          | the crossing is blocked; error event; no provider call                                                             |
+| remote tool target                         | 400 (remote tool relay is retired)                                                                                 |
+| read-only gateway `/api/*` POST            | 403; danger actions need `x-confirm-danger: true`                                                                  |
 
 ## 8. Idempotency and ordering
 
@@ -124,9 +131,14 @@ ledger keeps both attempts, so a retry cannot erase the first crossing.
 
 ## 9. Limits the page must carry
 
-- The worker number is the measured scorecard with its runtime, not the 37.5
-  demo unless the proper run has not replaced it.
-- 256k is an 80 GB server capability; 24 GB is 16–32k.
+- The worker number is the measured scorecard with its runtime — **87.5 %**
+  `six_tool_call%` (n=32; full bar n=96) on Qwen4-35B-A3B-FP8, one H100, vLLM
+  `0.1.dev26393+gf247de72b`; the 37.5 % phi4-mini demo stays the baseline. No
+  laptop Qwen4 claim.
+- 256k (served 262,144) is an 80 GB server capability; there is no 24 GB Qwen4
+  claim — use llama.cpp with a smaller GGUF on a laptop.
 - Guide is user/harness-invoked; the worker does not auto-consult.
 - Single operator, one process; no multi-user, SSO, approval flow or hosted
   offer.
+- `model: "local"` (and the worker model id) never delegates; a forced-local
+  dead end is a normal 200 completion + `fallback`, not a 500.

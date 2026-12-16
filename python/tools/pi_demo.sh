@@ -57,20 +57,23 @@ $(cat files.md)" > /dev/null
 
 echo "== verify (the harness runs the tests) =="
 set +e
-uv run --project "$HERE/.." pytest -q "$WORKSPACE"
+uv run --project "$HERE/.." python - "$WORKSPACE" "$HERE/agent_loop.py" <<'PY'
+import importlib.util
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("agent_loop", sys.argv[2])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+ok, report = module.verify_workspace(Path(sys.argv[1]))
+print(report[-1500:])
+print("VERIFICATION:", "PASS" if ok else "FAIL")
+raise SystemExit(0 if ok else 1)
+PY
 rc=$?
-if [ "$rc" -eq 5 ]; then
-  echo "pytest found no test functions; executing the test modules directly"
-  rc=0
-  while IFS= read -r test_file; do
-    grep -q "assert" "$test_file" || continue
-    uv run --project "$HERE/.." python "$test_file" || rc=1
-  done < <(find "$WORKSPACE" -name '*.py' -type f | sort)
-fi
 set -e
 if [ "$rc" -ne 0 ]; then
-  echo "VERIFICATION: FAIL"
   exit 1
 fi
-echo "VERIFICATION: PASS"
 echo "workspace: $WORKSPACE"

@@ -17,10 +17,13 @@ smolagents, an MCP client): it is plain OpenAI `tools` / `tool_calls` against
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import inspect
 import json
 import re
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -118,70 +121,200 @@ def call(
     return "".join(text), [slots[i] for i in sorted(slots)], outfall
 
 
-FENCE = re.compile(r"```[\w.+-]*[ \t]*\n(.*?)```", re.S)
-PATH_TOKEN = re.compile(
-    r"\*\*`?([\w./-]+\.(?:py|md|txt|json|js|ts|yml|yaml))`?\*\*|"
-    r"`([\w./-]+\.(?:py|md|txt|json|js|ts|yml|yaml))`|"
-    r"(?:^|\n)\s*([\w./-]+\.(?:py|md|txt|json|js|ts|yml|yaml))\s*:?\s*$",
-    re.M,
+_PATH_TOKEN = re.compile(
+    r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.(?:py|md|txt|json|js|ts|yml|yaml))(?![\w./-])"
 )
+_FENCE = re.compile(r"```([^\n`]*)\n(.*?)```", re.S)
 SEGMENT = re.compile(r"^---\s*(\S+)\s*---\s*$", re.M)
+_LANGS: dict[str, set[str]] = {
+    ".py": {"python", "py", "python3"},
+    ".md": {"markdown", "md"},
+    ".txt": {"text", "txt", "plaintext"},
+    ".json": {"json", "jsonc"},
+    ".js": {"javascript", "js"},
+    ".ts": {"typescript", "ts"},
+    ".yml": {"yaml", "yml"},
+    ".yaml": {"yaml", "yml"},
+}
+_SHELL_LANGS = {"bash", "sh", "shell", "zsh", "console", "powershell", "cmd", "bat"}
+
+
+def _dedupe_files(files: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    seen: dict[str, str] = {}
+    order: list[str] = []
+    for path, content in files:
+        name = str(path).strip()
+        if not name:
+            continue
+        if name not in seen:
+            order.append(name)
+        seen[name] = str(content)
+    return [(name, seen[name]) for name in order]
+
+
+def _label_paths(text: str) -> list[str]:
+    """File paths on lines that read like a label/heading, in order."""
+    out: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or len(stripped) > 160:
+            continue
+        tokens = [m.group(1) for m in _PATH_TOKEN.finditer(stripped)]
+        if not tokens:
+            continue
+        heading = bool(re.match(r"^#{1,6}\s", stripped))
+        bullet = bool(re.match(r"^(?:[-*+]|\d+[.)])\s", stripped))
+        rest = _PATH_TOKEN.sub(" ", stripped)
+        rest = re.sub(r"[`*_#>\-–—•\d.)(\[\]{}:;,'\"/\\|]+", " ", rest).strip()
+        if heading or bullet or len(rest) <= 24 or len(rest.split()) <= 3:
+            out.extend(tokens)
+    return out
+
+
+def _unique_in_order(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _language_matches(path: str, lang: str) -> bool:
+    lang = (lang.strip().lower().split() or [""])[0]
+    if not lang:
+        return True
+    if lang in _SHELL_LANGS:
+        return False
+    allowed = _LANGS.get(Path(path).suffix.lower())
+    if allowed is None:
+        return True
+    return lang in allowed or any(lang.startswith(a) for a in allowed if a != "py")
+
+
+def _json_files(plan: str) -> list[tuple[str, str]] | None:
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        start = plan.find("{", pos)
+        if start < 0:
+            return None
+        pos = start + 1
+        try:
+            obj, _ = decoder.raw_decode(plan[start:])
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        files = obj.get("files")
+        if isinstance(files, list):
+            out = [
+                (item["path"], item["content"])
+                for item in files
+                if isinstance(item, dict)
+                and isinstance(item.get("path"), str)
+                and isinstance(item.get("content"), str)
+            ]
+            if out:
+                return _dedupe_files(out)
+        elif obj and all(
+            isinstance(path, str)
+            and isinstance(content, str)
+            and path.endswith((".py", ".md", ".txt", ".json", ".js", ".ts", ".yml", ".yaml"))
+            for path, content in obj.items()
+        ):
+            return _dedupe_files(list(obj.items()))
 
 
 def extract_files(plan: str) -> list[tuple[str, str]] | None:
     """Pull the file bodies out of the plan.
 
-    The remote specialist prompt asks for analysis first, so a model usually
-    answers with labelled fenced blocks rather than the JSON it was asked for.
-    A verbose plan is a context problem for a 4 KB worker, not a correctness
-    one: the harness hands it exactly the files it must write.
+    The remote specialist prompt asks for JSON, but models often answer with
+    labelled fenced blocks (and prose before them). Both shapes are supported;
+    only labelled file-body fences are kept, not command or output blocks.
     """
-    out: list[tuple[str, str]] = []
-
     # ``--- path ---`` sections.
     marks = list(SEGMENT.finditer(plan))
-    for i, mark in enumerate(marks):
-        end = marks[i + 1].start() if i + 1 < len(marks) else len(plan)
-        out.append((mark.group(1), plan[mark.end():end].strip() + "\n"))
+    if marks:
+        sections: list[tuple[str, str]] = []
+        for i, mark in enumerate(marks):
+            end = marks[i + 1].start() if i + 1 < len(marks) else len(plan)
+            sections.append((mark.group(1), plan[mark.end():end].strip() + "\n"))
+        if sections:
+            return _dedupe_files(sections)
 
-    # ```lang ... ``` blocks, paired with the nearest path token before them.
-    if not out:
-        for match in FENCE.finditer(plan):
-            before = plan[max(0, match.start() - 400):match.start()]
-            token = None
-            for candidate in PATH_TOKEN.finditer(before):
-                token = candidate.group(1) or candidate.group(2) or candidate.group(3)
-            if token:
-                out.append((token, match.group(1)))
+    # {"files": [...]} or {path: content}, including inside a code fence.
+    from_json = _json_files(plan)
+    if from_json:
+        return from_json
 
-    # {"files": [...]} or {path: content}, if a model did return JSON.
-    if not out:
-        start = plan.find("{")
-        if start >= 0:
-            try:
-                obj, _ = json.JSONDecoder().raw_decode(plan[start:])
-            except json.JSONDecodeError:
-                obj = None
-            if isinstance(obj, dict):
-                files = obj.get("files")
-                if isinstance(files, list):
-                    for item in files:
-                        if (
-                            isinstance(item, dict)
-                            and isinstance(item.get("path"), str)
-                            and isinstance(item.get("content"), str)
-                        ):
-                            out.append((item["path"], item["content"]))
-                else:
-                    for path, content in obj.items():
-                        if isinstance(path, str) and isinstance(content, str) and path.endswith((".py", ".txt", ".md")):
-                            out.append((path, content))
-    if not out:
+    raw_blocks: list[tuple[str | None, str, str]] = []
+    prev_end = 0
+    for match in _FENCE.finditer(plan):
+        gap = plan[prev_end:match.start()]
+        prev_end = match.end()
+        info = match.group(1).strip()
+        lang = info.split()[0] if info else ""
+        if lang.strip().lower() in _SHELL_LANGS:
+            continue
+        content = match.group(2)
+        label: str | None = None
+        info_paths = [m.group(1) for m in _PATH_TOKEN.finditer(info)]
+        if info_paths:
+            label = info_paths[-1]
+        if label is None:
+            labels = _label_paths(gap)
+            if labels:
+                label = labels[-1]
+        if label is None:
+            tail = [line.strip().lower() for line in gap.splitlines() if line.strip()][-1:]
+            if tail and re.search(r"\b(?:expected output|output|result|example|command|usage|run)\b\s*:?$", tail[0]):
+                continue
+        if label is not None and not _language_matches(label, lang):
+            continue
+        raw_blocks.append((label, content, lang))
+
+    if not raw_blocks:
         return None
-    seen: dict[str, str] = {}
-    for path, content in out:
-        seen[path] = content
-    return list(seen.items())
+
+    labels = [label for label, _, _ in raw_blocks]
+    counts: dict[str, int] = {}
+    for label in labels:
+        if label is not None:
+            counts[label] = counts.get(label, 0) + 1
+    needs_fix = any(label is None for label in labels) or any(count > 1 for count in counts.values())
+    if needs_fix:
+        labelish = _unique_in_order(_label_paths(plan))
+        all_paths = _unique_in_order([m.group(1) for m in _PATH_TOKEN.finditer(plan)])
+        if len(labelish) == len(raw_blocks):
+            fixed_blocks = [
+                (labelish[i], raw_blocks[i][1], raw_blocks[i][2]) for i in range(len(raw_blocks))
+            ]
+        else:
+            used: set[str] = set()
+            fixed_blocks = []
+            for label, content, block_lang in raw_blocks:
+                if label is None or label in used or not _language_matches(label, block_lang):
+                    pool = [
+                        p
+                        for p in labelish + all_paths
+                        if p not in used and _language_matches(p, block_lang)
+                    ]
+                    if pool:
+                        label = pool[0]
+                if label is None or label in used or not _language_matches(label, block_lang):
+                    continue
+                used.add(label)
+                fixed_blocks.append((label, content, block_lang))
+    else:
+        fixed_blocks = [
+            (label, content, block_lang)
+            for label, content, block_lang in raw_blocks
+            if label is not None and _language_matches(label, block_lang)
+        ]
+    result = _dedupe_files([(label, content) for label, content, _ in fixed_blocks])
+    return result or None
 
 
 def safe_path(workspace: Path, raw: str) -> Path:
@@ -223,6 +356,98 @@ def execute(workspace: Path, name: str, args: dict[str, Any]) -> str:
         out = (proc.stdout or "") + (proc.stderr or "")
         return f"exit={proc.returncode}\n{out[-4000:]}"
     return f"unknown tool: {name}"
+
+
+def _fallback_checks(workspace: Path) -> tuple[bool, str]:
+    """Run tests pytest did not collect (misnamed test files or module asserts).
+
+    A PASS is only possible after at least one real test function or top-level
+    assert executed; an import failure or a workspace with no checks is a FAIL.
+    """
+    files: list[tuple[Path, str]] = []
+    for script in sorted(workspace.rglob("*.py")):
+        rel_parts = script.relative_to(workspace).parts
+        if any(part in {".venv", "__pycache__", ".pytest_cache"} for part in rel_parts):
+            continue
+        source = script.read_text(errors="replace")
+        has_test_def = re.search(r"^def\s+test_\w*\s*\(", source, re.M) is not None
+        has_test_class = re.search(r"^class\s+Test\w*", source, re.M) is not None
+        has_top_assert = any(re.match(r"^assert\b", line) for line in source.splitlines())
+        if has_test_def or has_test_class or has_top_assert:
+            files.append((script, source))
+    if not files:
+        return False, "pytest collected no tests, and no test functions or module-level asserts were found"
+
+    lines: list[str] = []
+    failures: list[str] = []
+    passed = 0
+    sys.path.insert(0, str(workspace.resolve()))
+    try:
+        for index, (script, source) in enumerate(files):
+            safe_stem = re.sub(r"\W+", "_", script.stem)
+            module_name = f"_outfall_demo_check_{index}_{safe_stem}"
+            spec = importlib.util.spec_from_file_location(module_name, script)
+            if spec is None or spec.loader is None:
+                failures.append(f"{script.name}: could not import")
+                continue
+            module = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(module)
+            except Exception:
+                failures.append(f"{script.name}: import failed\n{traceback.format_exc(limit=2)}")
+                continue
+            funcs = [
+                (name, value)
+                for name, value in vars(module).items()
+                if name.startswith("test_") and callable(value)
+            ]
+            if funcs:
+                for name, fn in funcs:
+                    try:
+                        params = inspect.signature(fn).parameters
+                    except (TypeError, ValueError):
+                        params = {}
+                    if params:
+                        failures.append(f"{script.name}::{name}: needs fixtures/args pytest could not collect")
+                        continue
+                    try:
+                        fn()
+                    except Exception:
+                        failures.append(f"{script.name}::{name}: failed\n{traceback.format_exc(limit=2)}")
+                    else:
+                        passed += 1
+                        lines.append(f"{script.name}::{name}: passed")
+            elif any(re.match(r"^assert\b", line) for line in source.splitlines()):
+                passed += 1
+                lines.append(f"{script.name}: module-level assert passed")
+            else:
+                failures.append(f"{script.name}: no runnable test function or top-level assert")
+    finally:
+        sys.path.remove(str(workspace.resolve()))
+    if failures:
+        return False, "\n".join([*lines, *(f"FAIL {failure}" for failure in failures)])
+    if passed == 0:
+        return False, "pytest collected no tests, and fallback executed no checks"
+    return True, "\n".join([*lines, f"fallback executed {passed} check(s) and all passed"])
+
+
+def verify_workspace(workspace: Path) -> tuple[bool, str]:
+    """Run the workspace tests; fall back to uncollected checks with a real count."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", str(workspace)],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    report = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode == 0:
+        return True, report
+    if proc.returncode != 5:
+        return False, report + f"\npytest exited {proc.returncode}"
+    print("pytest found no test functions; checking test functions and top-level asserts directly")
+    ok, fallback_report = _fallback_checks(workspace)
+    return ok, report + "\n" + fallback_report
 
 
 def main() -> int:
@@ -313,21 +538,7 @@ def main() -> int:
             print(f"  {path.relative_to(workspace)}  {path.stat().st_size} bytes")
 
     print("\n== verification (harness runs the tests) ==")
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q"], cwd=workspace, capture_output=True, text=True, timeout=120
-    )
-    report = (proc.stdout or "") + (proc.stderr or "")
-    ok = proc.returncode == 0
-    if proc.returncode == 5:
-        # The plan may use a module-level assert rather than def test_*().
-        print("pytest found no test functions; executing the test modules directly")
-        ok = True
-        for script in sorted(workspace.rglob("*.py")):
-            if "assert" not in script.read_text(errors="replace"):
-                continue
-            run = subprocess.run([sys.executable, script.name], cwd=script.parent, capture_output=True, text=True)
-            report += f"\n{script.name}: exit {run.returncode}\n{(run.stdout or '') + (run.stderr or '')}"
-            ok = ok and run.returncode == 0
+    ok, report = verify_workspace(workspace)
     print(report[-1500:])
     print("VERIFICATION:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

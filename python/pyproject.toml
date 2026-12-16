@@ -1,6 +1,6 @@
 [project]
 name = "outfall"
-version = "0.3.0"
+version = "0.3.1"
 description = "Local-first AI agent: a local worker answers first, and only a checked brief crosses to the frontier."
 readme = "README.md"
 requires-python = ">=3.12"

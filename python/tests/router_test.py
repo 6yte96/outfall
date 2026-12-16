@@ -226,6 +226,16 @@ async def test_worker_prompt_never_offers_delegation_without_a_remote(tmp_path) 
     assert local.model_id in prompt
 
 
+async def test_worker_prompt_for_forced_local_does_not_offer_delegation(tmp_path) -> None:
+    local = FakeLocal(["answer"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+    prompt = router.default_worker_prompt("hard task", local_only=True)
+    assert "DELEGATE <" not in prompt
+    assert "local-only" in prompt
+    assert "Nothing you write here leaves this machine." in prompt
+
+
 async def test_worker_prompt_keeps_delegation_when_a_remote_exists(tmp_path) -> None:
     local = FakeLocal(["DELEGATE design a microservice architecture"])
     remote = FakeRemote("claude")

@@ -1,16 +1,17 @@
 # Outfall status
 
-**2026-12-07.** The state of the product, what is verified, the two numbers that
+**2026-12-16.** The state of the product, what is verified, the two numbers that
 decide the next step, and what to do in order. The live team state is
 [`team/state.md`](team/state.md); this page is the product/engineering summary.
 History is in [`history/`](history/README.md) and is not maintained.
 
 ## What it is
 
-A local-first AI agent with a frontier boundary. A small **worker** model answers every request first and
-only work it cannot do is escalated to a frontier model, through a deterministic
-privacy gate that generalises machine context, redacts credentials, rescans and
-blocks. Every crossing is written to a ledger **before** the provider is called.
+A local-first AI agent with a frontier boundary. A small **worker** model answers
+every request first and only work it cannot do is escalated to a frontier model,
+through a deterministic privacy gate that generalises machine context, redacts
+credentials, rescans and blocks. Every crossing is written to a ledger **before**
+the provider is called.
 
 **The invariant: the worker authors everything that leaves.** The worker writes
 the brief that crosses; the gate is the floor, not the worker's good behaviour.
@@ -25,16 +26,17 @@ A private task never reaches the sanitizer or a provider at all.
 
 With `providers: []` delegation does not exist: the worker prompt drops the
 DELEGATE paragraph, a DELEGATE line gets one corrective turn, and dead ends return
-a normal completion plus a `fallback` event, never a 500.
+a normal completion plus a `fallback` event, never a 500. `model: "local"` is the
+same promise with providers configured: one local-only nudge, then a normal 200
+completion + `fallback`, zero crossings.
 
 **The harness owns the loop.** The router executes nothing. A request carrying
 `tools` is a local relay turn: definitions are compacted for the worker's window,
 `tool_calls` come back verbatim; the harness conversation never crosses, though a
 stuck worker may borrow a plan with its own brief (remote tool relay is retired; a
-remote tools target is a 400). All three wire surfaces
-relay — OpenAI Chat `tools`, OpenAI Responses `function_call` / Codex custom
-tools, and Anthropic `tool_use` / `tool_result`. The harness's system prompt is
-kept as a bounded caller-context excerpt, and the worker also gets a
+remote tools target is a 400). All three wire surfaces relay — OpenAI Chat,
+OpenAI Responses (stateless) and Anthropic Messages. The harness's system prompt
+is kept as a bounded caller-context excerpt, and the worker also gets a
 deterministic current-state block (goal, progress, last result, working
 directory). Large turns are compacted before they are refused.
 
@@ -50,21 +52,23 @@ Everything below was run, not argued.
 
 | area | state | pinned by |
 |---|---|---|
-| suite | **1,046 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
-| lint / types | `ruff` clean, `mypy --strict` clean, 87 source files | `ruff check src tests`, `mypy src` |
-| permission boundary | the worker's brief is what crosses; empty, whole-task and over-4,000-char handovers are refused; a brief pointing at uncarried material is repaired or refused | `handover_test.py`, `brief_test.py` |
+| suite | **1,131 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
+| lint / types | `ruff` clean, `mypy --strict` clean, 90 source files | `ruff check src tests tools`, `mypy src` |
+| cloud worker (0.3.1) | Qwen4-35B-A3B-FP8 on 1× H100, vLLM `0.1.dev26393+gf247de72b`: `six_tool_call%` **87.5** (n=32; bar n=96), `structured_call%` 100, `no_tool_needed%` 100, `tool_absent%` 100, `overall%` 75.0; 155.3 tok/s baseline | `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100.md` + `-required` |
+| 256k proof | **258,793 prompt tokens**, 13 completion tokens, **8.95 s**, needle found; served window 262,144 | `product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md` |
+| hybrid E2E | local, delegate, guide, private 400, local-only 200 fallback (live-rechecked non-stream/stream/private: 200, zero crossings, zero remote calls), no-remote completion, mid-turn worker stop; crossings CLI = `/api/crossings`; Pi plan/implement 1 passed; dossier delegate 200 with `**Worker's read**` | `product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md`, `product/handoffs/2026-12-16-qwen4-recheck-evidence.md` |
+| permission boundary | the worker's brief is what crosses; empty, whole-task and >4,000-char handovers are refused; a brief pointing at uncarried material is repaired or refused | `handover_test.py`, `brief_test.py` |
 | crossing record | prepared line with the exact sanitized payload before every call; an unwritable ledger blocks the crossing | `crossing_test.py` |
-| private tasks | header, body marker or `privacy.defaultPrivate`: no sanitizer, no teacher, no provider, even when the worker fails | `handover_test.py`, `harness_surface_test.py` |
-| real delegated run | **90.56 %** of a 4,574-char task stayed local (432 chars crossed); worker-only and private runs crossed nothing | [`DEMO.md`](DEMO.md) |
+| private tasks | header, body marker or `privacy.defaultPrivate`: no sanitizer, no teacher, no provider, even when the worker emits `DELEGATE` or `ASK` or fails | `handover_test.py`, `ask_test.py`, `consult_tool_test.py`, `harness_surface_test.py` |
+| local is local | `model: "local"` never borrows a plan on a tool turn and never uses a teacher on prose `ASK`/failed-tool auto-ask/consult; prose `DELEGATE` gets one nudge then a normal 200 completion, never a crossing or a 500 | `tool_plan_test.py`, `gateway_test.py`, `router_test.py`, `ask_test.py` |
+| demo tooling | Markdown file headings / JSON plans extract to the right files; the verifier only passes after a real test/assert executes | `demo_tooling_test.py` |
 | real demo run | Colab T4 + Ollama `qwen3.5:4b`: **79.16 %** of a 3,085-char task stayed local (643 chars crossed); native tool call relayed | [`DEMO.md`](DEMO.md) |
 | privacy gate | generalise → redact → rescan → block; corpus: **0/23 leaks**, **0/25 over-redactions**, 0/4 tool-schema leaks, schema byte-identical | `privacy_corpus_test.py` |
-| gate coverage | Stripe, Slack, Google, Hugging Face and npm tokens, and the `DB_PASSWORD=` shape (a prefix no longer hides the key name), are each a corpus case | `privacy_corpus_test.py`, `privacy_test.py` |
 | worker identity | a local worker is never an Ollama cloud tag: `:cloud` / `-cloud` and a reported `remote_host` are refused in both detection paths; an explicitly configured one is kept **with a warning** that prompts leave the machine | `up_test.py` |
-| local is local | `model: "local"` never borrows a plan on a tool turn, even when the worker emits `DELEGATE`; `model: "router"` still does, once | `tool_plan_test.py` |
 | accelerator gate | an accelerated build must show its device (`--list-devices`) or acquisition refuses; the CUDA companion is folded beside the backend; accepted `CUDA0: Tesla T4` on a real T4 | `llama_acquire_test.py`, [`DEMO.md`](DEMO.md) |
-| harness seam | OpenAI Chat, OpenAI Responses (stateless) and Anthropic tool relay (`tools` / `tool_use` / `tool_result` / `function_call` / Codex custom tools); `tool_choice` and `parallel_tool_calls` enforced; unsupported fields 400 rather than being dropped | `harness_surface_test.py`, `responses_test.py` |
+| harness seam | OpenAI Chat, OpenAI Responses (stateless) and Anthropic relay (`tools` / `tool_use` / `tool_result` / `function_call` / Codex custom tools); `tool_choice` and `parallel_tool_calls` enforced; unsupported fields 400 rather than being dropped | `harness_surface_test.py`, `responses_test.py` |
 | worker context | deterministic current-state block, group-aware history compaction, bounded tool results and schema compaction/narrowing; the live request is never truncated | `context_pack_test.py`, `tool_surface_test.py` |
-| tool-turn delegation | a stuck worker writes one brief; the router borrows a remote plan, injects it locally and retries; the harness sees one normal tool call. Private/no-remote give a nudge, never a crossing | `tool_plan_decision_test.py`, `tool_plan_test.py` |
+| tool-turn delegation | a stuck worker writes one brief; the router borrows a remote plan, injects it locally and retries; the harness sees one normal tool call. Private/no-remote/`model: local` never cross | `tool_plan_decision_test.py`, `tool_plan_test.py` |
 | worker protocol | rendered prompt bytes and parsed reply pinned exactly | `worker_protocol_test.py` |
 | dashboard | control plane endpoints; keys masked; dangerous deletes behind `x-confirm-danger`; usage CLI and HTTP share one parser | `dashboard_test.py` |
 | usage | request rows and call rows in one JSONL; `outfall usage` and `/api/usage` return the same numbers; `POST /api/usage/reset` archives and zeroes | `request_events_test.py` |
@@ -73,122 +77,86 @@ Everything below was run, not argued.
 
 ## The two numbers
 
-**Worker: `six_tool_call%` = 37.5** on the demo worker — stock phi4-mini
-(llama.cpp, 16 GB, 30 rows). The beta re-measures on the proper worker
-(Qwen3-Coder-30B-A3B on vLLM); the bar stays **> 80 %** on the same rows, with
-`tool_result%`, `no_tool_needed%` and `tool_absent%` unregressed. The demo
-number stays published until the proper run replaces it
-(`product/handoffs/2026-12-08-proper-worker-scorecard.md`).
+**Worker: `six_tool_call%` = 87.5** on the measured cloud worker —
+`Qwen4-35B-A3B-FP8` on one H100 80 GB with vLLM
+(`0.1.dev26393+gf247de72b`, `qwen4` parser, `nvfp4` KV, 262,144 served context;
+n=32 six-tool calls, full bar n=96). The bar is **≥ 80 %**; `no_tool_needed%` 100,
+`tool_absent%` 100, `structured_call%` 100, `overall%` 75.0, `held_out_overall%`
+100. Baseline and `--required` arms were identical. The phi4-mini 37.5 % demo
+stays the historical baseline; laptop workers remain model-dependent.
 
 **Gate: 0 leaks and 0 over-redactions** on the privacy corpus, both asserted at
 zero. A pattern change that hides more context fails the suite; so does one that
 starts mangling prose.
 
-## Current work: 0.3.0 — the Hybrid Beta, wheel-first
+## Current work: 0.3.1 — Apache-2.0 engine + measured worker
 
-The release is the **installable hybrid**: the boundary, a real worker on vLLM
-(Qwen3-Coder-30B-A3B), and consult/delegate on one base URL. The worker
-fine-tune is a separate bet; the stock proper worker's measured score gates
-0.3.0's quality claim. The lead's direction is in `docs/team/state.md`; the
-release lock is `product/releases/2026-12-08-0.3.0-lock.md` and the worker
-scorecard is `product/handoffs/2026-12-08-proper-worker-scorecard.md`.
-
-Shipped into the release branch:
-
-- version `0.3.0` and the 3.14 classifier; `uv.lock`, package `__init__`,
-  dashboard version, packaging examples;
-- PR #2 merged (`ac57443`), PR #3 (`6b6250d`), PR #4 (`e610a30`); `master` green;
-- the wheel was built and clean-installed: 95 files, `outfall --help`,
-  `outfall.__version__ == 0.3.0`;
-- the installed-wheel demo: dashboard 200 (40,956 bytes), the handover guard
-  refused a whole-task brief, the crossing ledger wrote prepared + result rows,
-  and the audit row was written.
-
-Still before the tag:
-
-1. **The proper worker scorecard** — vLLM + Qwen3-Coder-30B-A3B; six-tool
-   ≥ 80 %, other rates unregressed, ≥ 20× tok/s; runtime named.
-2. **The hybrid E2E** — `model: guide` + delegate on one harness, with the
-   ledger; `product/plans/2026-12-08-hybrid-beta-contract.md`.
-3. **PyPI pending publisher** — the lead owns the account; runbook in
-   `product/handoffs/2026-12-06-pypi-publisher-runbook.md`.
-4. **Clean-machine QA acceptance** on the wheel — `docs/USER-JOURNEY.md` §6
-   #1–#5.
-5. **The site swap** — `outfall-site` moves from the waitlist to the install
-   action; `product/handoffs/2026-12-06-0.3.0-wheel-first-handoff.md`.
-6. **The release call and `v0.3.0` tag** — only after the verdict and the
-   publisher exist.
-
-## Repo state
-
-- Branch **`release/0.3.0`**; `master` is green.
-- **1,046 tests**, `ruff` clean, `mypy --strict` clean.
-- CI runs in `python/`: 3.12/3.13/3.14 + build green on PRs #3/#4.
-  `.github/workflows/release.yml` builds and verifies the wheel on a `v*` tag,
-  and refuses a tag that disagrees with `pyproject.toml`.
-- The Kaggle snapshot is `git ls-files`; the fine-tune is off the release path.
-- State is single-process files (quota, audit, request log, decision log,
-  crossings). Fine for one gateway.
-- Wheel proof is in `product/releases/0.3.0.md` and `docs/team/state.md`; the
-  Python suite is the same hermetic 1,046-test suite.
+- **License:** engine relicensed **Apache-2.0** (`LICENSE` + `NOTICE`, metadata
+  `license = "Apache-2.0"`, `license-files`); `0.3.0` stays MIT and is yanked on
+  PyPI. Version bumped to **0.3.1** (pyproject, `__init__`, lock, dashboard).
+- **Measured worker:** Qwen4-35B-A3B-FP8 on one H100 with the Qwen4 vLLM image;
+  Modal Server + Proxy Token auth, per the
+  [runbook](team/operations/runbooks/worker-host.md) and
+  [ADR-002](team/architecture/ADR-002-qwen4-worker.md). Scorecard baseline and
+  `--required` (full 96 rows), 256k proof (258,793 prompt tokens), hybrid E2E,
+  dossier delegate, and Pi plan/implement all recorded.
+- **Engine placement:** vLLM is the server / cloud GPU engine (managed rank 1,
+  `provider: "openai"`); llama.cpp is the laptop / local engine (rank 2,
+  `provider: "completions"`); Ollama stays `outfall init`'s zero-install host.
+  Worker probes carry `local.apiKey` for authenticated vLLM/Modal hosts.
+- **Fixes in 0.3.1:** forced-local `model: "local"` prose dead ends return a
+  normal 200 fallback instead of a 500; `pi_demo.sh` / `agent_loop.py` extract
+  plain Markdown file headings and JSON plans and only pass verification after a
+  real test or assert executes.
+- **Build:** `outfall-0.3.1-py3-none-any.whl` and `outfall-0.3.1.tar.gz` pass
+  `twine check`; clean-venv wheel + sdist smoke pass; metadata `Apache-2.0`,
+  version `0.3.1`; 1,131 tests, ruff/mypy clean. Built artifacts live in the
+  gitignored dist directory under python; PyPI is the distribution channel.
+- **Release status:** 0.3.0 is yanked on PyPI; 0.3.1 is prepared for the tag and
+  trusted-publishing workflow. The site (`outfall-site`) swap and repository
+  visibility remain founder-owned actions.
 
 ## Next, in order
 
-1. **PyPI pending publisher** — the lead adds it; the runbook is
-   `product/handoffs/2026-12-06-pypi-publisher-runbook.md`.
-2. **Clean-machine QA verdict** — run `docs/USER-JOURNEY.md` §6 #1–#5 on the
-   `0.3.0` wheel; the verdict names the command and its output.
-3. **Site swap** — `outfall-site` moves from the waitlist to the install action,
-   then removes the invite-only copy.
-4. **Tag and publish** — `v0.3.0` only after the verdict and publisher exist;
-   then the 7-day review.
-5. **The worker fine-tune** — a separate bet. There is no tuned adapter; the
-   beta runs the stock proper worker and must clear the scorecard. The release
-   does not wait for a tuned adapter.
-6. **Then** M12 (agent-to-agent layer, message bus, MCP) and the prompt-side half
-   of brief self-sufficiency.
-
-Needs a human: the PyPI publisher, the clean-machine run, the site swap, and the
-release call.
+1. **Independent QA verdict** on the built 0.3.1 artifact and the Qwen4
+   evidence (`docs/team/test-report.md`).
+2. **Publish 0.3.1** via the `v0.3.1` tag / trusted-publishing workflow, then
+   verify a clean `pip install outfall` and `outfall --help` from PyPI.
+3. **Site swap** in the separate `outfall-site` repo (waitlist → demo/install
+   copy, limits block with the measured 87.5 % number and runtime); stage first,
+   flip after the package is live.
+4. **Repo visibility / history boundary** — founder review of internal
+   `product/` and `docs/team/` material and untracked notes before the GitHub
+   repo is made public.
+5. **0.4.0+** — packaged Pi client, Songe/context export, fine-tuned worker,
+   MCP/agent-to-agent layer; none are in 0.3.1.
 
 ## Known gaps
 
-- The 0.3.0 wheel is not published yet: the PyPI pending publisher, the
-  clean-machine QA verdict, and the site swap are still open.
-- The live site still asks for a waitlist and says invite-only until the T+0
-  swap.
-- The full `USER-JOURNEY` §6 acceptance run needs a real worker/host; the wheel
-  half is green, the worker half is not run.
-- No tuned adapter; the demo worker was 37.5; the beta runs the stock proper
-  worker and measures it. The runtime fits the tool
-  surface and supplies call/result state, but it does not make the model choose
-  the right tool.
-- Transparent tool-turn delegation is wired (`core/tool_plan.py`), but it needs
-  the worker to emit the `DELEGATE` line. The dataset needs tool-turn delegation
-  rows before the tuned worker can use it reliably.
-- Vision/file inputs are refused and OpenAI-hosted tools are reported as
-  ignored. The worker is text-only; an MCP client harness can execute its own
-  tools and send the results back.
-- The permission boundary has **one real delegated run** behind it, not a
-  distribution; the kept fraction is a character ratio, not a savings claim.
-- The dashboard's own CUDA acquisition path has not been observed accepting on a
-  CUDA host (the gate itself has: on a T4, by hand).
-- Small models cannot write a usable brief. `0.8B` echoed the placeholder, `2B`
-  copied the example, `4B` wrote the task faithfully. Use 4B-class for demos.
-- `nCtx` changes the worker: above 4096 llama.cpp swaps Phi's long-rope factors
-  and calls come back as prose (15/15 at 4096, 0/20 at 8192).
-- M12 is planned, not started.
-- The phase-1 architecture is not decided: the tool-turn role, worker competence
-  as a single point, the missing lessons loop, and single-tenant evidence storage
-  are open questions in `docs/team/state.md`, not yet a blueprint.
+- No tuned adapter; the shipped worker quality is the stock Qwen4 model measured
+  above, and laptop workers depend on the local model chosen.
+- Qwen4-35B-FP8 needs an 80 GB H100/H200; there is no 24 GB Qwen4 claim. Small
+  laptops use the llama.cpp GGUF path.
+- Guide is invoked by the user/harness; the worker does not auto-consult.
+- Single operator, one process; file-based state, no multi-user/SSO/hosted
+  service.
+- Vision/file inputs are refused; the worker is text-only. MCP is planned, not
+  built.
+- The worker host is a trust boundary: a rented Modal host is "a host you
+  control", not a laptop.
+- Retained Modal volumes `outfall-qwen4-hf` and `outfall-qwen4-vllm` hold public
+  weights/caches only; delete them when no re-run is planned.
+- `0.3.0` on PyPI is yanked; until 0.3.1 is published there is no current
+  installable PyPI release.
+- The site still shows the pre-release waitlist until the site swap lands.
 
 ## Commands
 
 ```bash
 cd python
-uv run pytest -q                 # 1,046 passed
-uv run ruff check src tests
-uv run mypy src                  # strict
+uv run pytest -q                 # 1,131 passed
+uv run ruff check src tests tools
+uv run mypy src                  # strict (90 files)
 
 uv run outfall serve --config ../outfall.config.json --port 8787 --api-key <token>
 uv run outfall usage             # same numbers as the dashboard Usage tab

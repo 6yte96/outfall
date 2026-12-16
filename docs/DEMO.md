@@ -193,7 +193,7 @@ token on it. Stop the session when done.
 | remote `429` | a free model is rate-limited | the next entry in `delegation.fallback` |
 | worker answers "no specialist" | the remote returned empty `content` | keep `reasoningEffort: "none"`; check the provider in Events |
 | delegation never happens | tool-carrying turns never delegate | plan with `--no-tools`; apply with tools |
-| `pytest` says no tests ran | the remote wrote a module-level assert | `pi_demo.sh` runs those modules directly; ask for `def test_*` |
+| `pytest` says no tests ran | the remote wrote a module-level assert or misnamed test file | `pi_demo.sh` runs uncollected `test_*` functions / top-level asserts directly and fails if nothing actually executed |
 
 The config holds a live key: it is gitignored, keep `connect pi` on
 `--api-key-env`, and rotate any key that was shared.

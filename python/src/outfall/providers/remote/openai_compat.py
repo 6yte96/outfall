@@ -27,7 +27,7 @@ from .sse import iter_sse_json
 
 #: Some OpenAI-compatible hosts sit behind a bot filter that rejects the default
 #: httpx signature (Groq answers Cloudflare 1010 without a UA). Identify the
-#: product instead of masquerading as a browser; `outfall/0.3.0` is accepted.
+#: product instead of masquerading as a browser; an `outfall/...` UA is accepted.
 USER_AGENT = f"outfall/{__version__}"
 
 DEFAULT_OPENAI_BASE = "https://api.openai.com/v1"

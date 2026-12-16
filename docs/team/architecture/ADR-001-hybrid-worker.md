@@ -1,6 +1,6 @@
 ---
 type: decision
-status: accepted
+status: superseded
 created: 2026-12-08
 description: The 0.3.0 worker is Qwen3-Coder-30B-A3B-FP8 on vLLM, 256k on 80 GB, 32k on 24 GB; the worker host becomes a trust boundary.
 tags:
@@ -16,6 +16,10 @@ generated:
 ---
 
 # ADR-001 — The 0.3.0 worker: Qwen3-Coder-30B-A3B on vLLM
+
+> **Superseded for the 0.3.1 model/tool-parser pin by [ADR-002 — Qwen4-35B-A3B
+> on vLLM](ADR-002-qwen4-worker.md).** This record stays as the 0.3.0 decision
+> and the trust-boundary rationale.
 
 ## Context
 

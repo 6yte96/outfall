@@ -1,5 +1,12 @@
 # Cloud GPU worker — prepared handoff for DevOps
 
+> **Outcome 2026-12-16 — superseded prep note.** The run used **Qwen4-35B-A3B-FP8**
+> on one H100 with the Qwen4 vLLM image (not the Qwen3-Coder pins below);
+> see the executed result in
+> [`2026-12-16-qwen4-modal-evaluation-evidence.md`](2026-12-16-qwen4-modal-evaluation-evidence.md)
+> and [`ADR-002`](../../docs/team/architecture/ADR-002-qwen4-worker.md). The
+> pins/commands in this page are retained as the preparation record only.
+
 **Date:** 2026-12-16. **Prepared by:** Architect/Backend prep. **Owner of execution:** DevOps
 Engineer. **Verdict after the run:** QA. **Runbook (single source of truth for commands):**
 [`docs/team/operations/runbooks/worker-host.md`](../../docs/team/operations/runbooks/worker-host.md).
