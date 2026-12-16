@@ -112,16 +112,24 @@ starts mangling prose.
   `twine check`; clean-venv wheel + sdist smoke pass; metadata `Apache-2.0`,
   version `0.3.1`; 1,131 tests, ruff/mypy clean. Built artifacts live in the
   gitignored dist directory under python; PyPI is the distribution channel.
-- **Release status:** 0.3.0 is yanked on PyPI; 0.3.1 is prepared for the tag and
-  trusted-publishing workflow. The site (`outfall-site`) swap and repository
-  visibility remain founder-owned actions.
+- **Release status:** QA verdict **SHIP** 2026-12-16 (`docs/team/test-report.md`);
+  commit `58783a0` + tag `v0.3.1` pushed to the private GitHub repo. Actions run
+  `49868810277`: verify job green, **publish job failed at PyPI with 403**
+  (`The given token isn't allowed to upload to project 'outfall'`). PyPI still
+  has only yanked `0.3.0`; the PyPI trusted publisher must be restored or a
+  token supplied, then the workflow re-run — see
+  `product/handoffs/2026-12-16-0.3.1-publish-blocked-pypi.md`. The site
+  (`outfall-site`) swap and repository visibility remain founder-owned actions.
 
 ## Next, in order
 
-1. **Independent QA verdict** on the built 0.3.1 artifact and the Qwen4
-   evidence (`docs/team/test-report.md`).
-2. **Publish 0.3.1** via the `v0.3.1` tag / trusted-publishing workflow, then
-   verify a clean `pip install outfall` and `outfall --help` from PyPI.
+1. **Founder: restore the PyPI trusted publisher** for owner `6yte96`, repo
+   `outfall`, workflow `release.yml`, environment `pypi` (or supply a token)
+   and re-run `gh run rerun 49868810277 --failed`;
+   then verify PyPI shows `0.3.1` Apache-2.0 and a clean
+   `pip install outfall==0.3.1` + `outfall --help` works.
+2. **Create the GitHub release** for `v0.3.1` from
+   `product/releases/2026-12-16-release-notes-0.3.1.md` once PyPI is live.
 3. **Site swap** in the separate `outfall-site` repo (waitlist → demo/install
    copy, limits block with the measured 87.5 % number and runtime); stage first,
    flip after the package is live.
@@ -137,7 +145,9 @@ starts mangling prose.
   above, and laptop workers depend on the local model chosen.
 - Qwen4-35B-FP8 needs an 80 GB H100/H200; there is no 24 GB Qwen4 claim. Small
   laptops use the llama.cpp GGUF path.
-- Guide is invoked by the user/harness; the worker does not auto-consult.
+- Guide/consult is invoked by the user/harness; bounded auto-ask exists for a
+  worker `ASK` on a prose turn and `teacher.autoAsk` on a failed tool result
+  (off by default), never for private or `model: "local"` turns.
 - Single operator, one process; file-based state, no multi-user/SSO/hosted
   service.
 - Vision/file inputs are refused; the worker is text-only. MCP is planned, not
@@ -146,8 +156,10 @@ starts mangling prose.
   control", not a laptop.
 - Retained Modal volumes `outfall-qwen4-hf` and `outfall-qwen4-vllm` hold public
   weights/caches only; delete them when no re-run is planned.
-- `0.3.0` on PyPI is yanked; until 0.3.1 is published there is no current
-  installable PyPI release.
+- `0.3.0` on PyPI is yanked; `0.3.1` is tagged and QA SHIP but not on PyPI until
+  the founder restores the trusted publisher / token and the publish job runs
+  green. Build dist hash is recorded in the handoff; current PyPI installs of
+  `outfall` still resolve to no non-yanked release.
 - The site still shows the pre-release waitlist until the site swap lands.
 
 ## Commands
