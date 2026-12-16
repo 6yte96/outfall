@@ -7,6 +7,7 @@ import io
 import json
 import os
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -287,3 +288,26 @@ def test_a_running_worker_is_not_a_first_run(tmp_path) -> None:  # noqa: ANN001
 def test_a_fresh_install_with_no_worker_is_still_first_run(tmp_path) -> None:  # noqa: ANN001
     sm = SetupManager(_StubManager(tmp_path), setup_dir=str(tmp_path / "setup"))
     assert sm.first_run() is True
+
+
+def test_vllm_setup_sync_verifies_the_launched_worker(tmp_path) -> None:  # noqa: ANN001
+    """The wizard completes only when the vLLM runner patched the expected config."""
+    import asyncio
+
+    model = "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8"
+    m = _StubManager(tmp_path)
+    m.router = SimpleNamespace(  # type: ignore[attr-defined]
+        config=SimpleNamespace(local=SimpleNamespace(provider="openai", model_path=model))
+    )
+    sm = SetupManager(m, setup_dir=str(tmp_path / "setup"))
+    out = asyncio.run(sm.complete("vllm", model))
+    assert out["ok"] is True
+    assert out["configSync"] == {"ok": True, "provider": "openai", "model": model}
+
+    wrong = _StubManager(tmp_path)
+    wrong.router = SimpleNamespace(  # type: ignore[attr-defined]
+        config=SimpleNamespace(local=SimpleNamespace(provider="completions", model_path=model))
+    )
+    sm2 = SetupManager(wrong, setup_dir=str(tmp_path / "setup2"))
+    bad = asyncio.run(sm2.complete("vllm", model))
+    assert bad["configSync"]["ok"] is False

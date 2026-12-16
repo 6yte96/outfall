@@ -139,28 +139,60 @@ async def handle_models_register(gw: Any, request: Request) -> Any:
 async def handle_worker_host(gw: Any) -> Any:
     """Which host the worker is on, and which models it could switch to.
 
-    The Worker tab was llama.cpp-shaped: it listed GGUF files and launched a
-    server. On the default host (Ollama) that list is empty and there is nothing
-    to click, which is the onboarding gap `docs/USER-JOURNEY.md` §3 names.
+    The host is identified by what answers, not by the config literal alone:
+    `openai` is Ollama when `/api/tags` answers, vLLM when `/version` answers,
+    and a generic OpenAI-compatible endpoint otherwise. Only Ollama can be
+    pulled/switched through this endpoint; a vLLM host is fixed and lists the
+    models it is serving.
     """
     local = gw.router.config.local
     provider = local.provider
-    host = "ollama" if provider == "openai" else "llama.cpp"
+    host = "llama.cpp" if provider == "completions" else "openai"
     models: list[str] = []
+    switchable = False
     if provider == "openai" and local.base_url:
         root = local.base_url.rstrip("/")
+        api_base = root
         if root.endswith("/v1"):
             root = root[: -len("/v1")]
         try:
             async with httpx.AsyncClient(timeout=3) as client:
-                res = await client.get(f"{root}/api/tags")
-                res.raise_for_status()
-                models = [
-                    str(m.get("name")) for m in (res.json().get("models") or []) if m.get("name")
-                ]
+                try:
+                    res = await client.get(f"{root}/api/tags")
+                    if res.status_code == 200:
+                        data = res.json()
+                        models = [
+                            str(m.get("name"))
+                            for m in (data.get("models") or [])
+                            if isinstance(m, dict) and m.get("name")
+                        ]
+                        host = "ollama"
+                        switchable = True
+                except Exception:
+                    pass
+                if host != "ollama":
+                    try:
+                        mres = await client.get(f"{api_base}/models")
+                        if mres.status_code == 200:
+                            data = mres.json()
+                            models = [
+                                str(m.get("id"))
+                                for m in (data.get("data") or [])
+                                if isinstance(m, dict) and m.get("id")
+                            ]
+                    except Exception:
+                        models = []
+                    try:
+                        version = await client.get(f"{root}/version")
+                        if version.status_code == 200:
+                            meta = version.json()
+                            if isinstance(meta, dict) and isinstance(meta.get("version"), str):
+                                host = "vllm"
+                    except Exception:
+                        pass
         except Exception:
-            models = []
-    else:
+            pass
+    elif provider == "completions":
         models = [str(m.get("id")) for m in _rm(gw).llamacpp.list_models() if m.get("id")]
     return JSONResponse(
         {
@@ -169,7 +201,7 @@ async def handle_worker_host(gw: Any) -> Any:
             "current": local.model_path,
             "models": models,
             "baseUrl": local.base_url,
-            "switchable": host == "ollama",
+            "switchable": switchable,
         }
     )
 

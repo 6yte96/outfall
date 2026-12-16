@@ -51,10 +51,34 @@ async def test_an_unreachable_host_lists_nothing_rather_than_failing() -> None:
     )
     with respx.mock:
         respx.get("http://127.0.0.1:11434/api/tags").mock(side_effect=httpx.ConnectError("down"))
+        respx.get("http://127.0.0.1:11434/v1/models").mock(side_effect=httpx.ConnectError("down"))
+        respx.get("http://127.0.0.1:11434/version").mock(side_effect=httpx.ConnectError("down"))
         res = await handle_worker_host(_gw(local))
     body = json.loads(res.body)
     assert body["models"] == []
-    assert body["host"] == "ollama"
+    assert body["host"] == "openai"
+    assert body["switchable"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_vllm_host_lists_its_served_model_and_is_not_switchable() -> None:
+    model = "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8"
+    local = LocalModelConfig(
+        provider="openai", modelPath=model, nCtx=262144, baseUrl="http://127.0.0.1:8000/v1"
+    )
+    with respx.mock:
+        respx.get("http://127.0.0.1:8000/api/tags").mock(return_value=httpx.Response(404))
+        respx.get("http://127.0.0.1:8000/v1/models").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": model}]})
+        )
+        respx.get("http://127.0.0.1:8000/version").mock(
+            return_value=httpx.Response(200, json={"version": "0.35.0"})
+        )
+        res = await handle_worker_host(_gw(local))
+    body = json.loads(res.body)
+    assert body["host"] == "vllm"
+    assert body["models"] == [model]
+    assert body["switchable"] is False
 
 
 @pytest.mark.asyncio

@@ -891,13 +891,11 @@ class Outfall:
                 return worker
             # No silent default. This used to fall through to Ollama, which
             # meant an unrecognised provider quietly became a templating host —
-            # the one thing the worker contract cannot survive. One runner:
-            # llama.cpp behind "completions" (docs/history/ROADMAP.md §0.1).
+            # the one thing the worker contract cannot survive.
             raise RuntimeError(
-                f"unknown local.provider {ls.provider!r} — the worker host is "
-                '"completions" (a llama.cpp server), or "openai" for a hosted '
-                "chat model as the worker (native tool calls relay, but it does "
-                "not render Outfall's protocol prompt)"
+                f"unknown local.provider {ls.provider!r} — the worker hosts are "
+                '"completions" (a llama.cpp completion server) and "openai" '
+                "(vLLM or Ollama: OpenAI-compatible chat with native tool calls)"
             )
         except Exception as err:
             print(

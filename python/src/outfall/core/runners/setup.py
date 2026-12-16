@@ -269,10 +269,10 @@ class SetupManager:
             result["configSync"] = await self._sync_config(chosen_provider, chosen_model)
         return result
 
-    # Wizard runner id -> LocalModelConfig.provider literal. One runner, so
-    # every accepted choice lands on the same worker host: a llama.cpp server
-    # spoken to as a bare completion engine (docs/history/ROADMAP.md §0.1). `unsloth`
-    # is a GGUF *builder*, so its output is served the same way.
+    # Wizard runner id -> LocalModelConfig.provider literal. vLLM is the
+    # `openai` chat host (native tool calls); llama.cpp and the Unsloth GGUF
+    # builder land on the `completions` host, where Outfall renders the worker
+    # protocol itself.
     _PROVIDER_MAP = {"vllm": "openai", "llama.cpp": "completions", "unsloth": "completions"}
 
     async def _sync_config(self, provider: str, model: str) -> dict:

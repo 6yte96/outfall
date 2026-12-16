@@ -31,10 +31,10 @@ from outfall.core.runners import llama_release
 
 from . import ollama
 
-#: Ollama is the worker host now. It is the only host that is native about tool
-#: calls: it renders the model's own template and returns OpenAI-shaped calls.
-#: llama.cpp is kept for `--llama-cpp`, but its completion host speaks a wire
-#: format no stock model was trained on (see docs/ARCHITECTURE-LENS.md D5).
+#: `outfall init` connects to Ollama by default (native tool calls through its
+#: OpenAI-compatible chat endpoint). vLLM is the primary managed runner in the
+#: dashboard/runner layer; llama.cpp remains available here through `--llama-cpp`
+#: as the second managed engine (docs/MODEL-RUNNERS.md).
 OLLAMA_BASE = "http://127.0.0.1:11434"
 DEFAULT_OLLAMA_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 
@@ -56,7 +56,7 @@ Options:
   --n-ctx <n>         Worker context (default: the model's own window)
   --no-download       Fail rather than fetch anything over the network
   --runtime-only      Acquire and prove llama-server, then stop
-  --llama-cpp         Use the legacy llama.cpp host instead of Ollama
+  --llama-cpp         Use the llama.cpp engine (second managed engine) instead of Ollama
   --base-url <url>    Ollama base URL (default http://127.0.0.1:11434)
 """
 

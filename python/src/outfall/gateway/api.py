@@ -347,9 +347,9 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
         # serve the worker contract (docs/WORKER-CONTRACT.md §3).
         if not isinstance(lc.get("provider"), str) or lc["provider"] not in ("openai", "completions"):
             return False, (
-                "local.provider must be completions (a llama.cpp server — the one worker host) "
-                "or openai (a hosted worker: native tool calls relay, but it does not "
-                "render Outfall's protocol prompt)"
+                "local.provider must be openai (vLLM or an OpenAI-compatible chat host — "
+                "native tool calls) or completions (a llama.cpp server — Outfall renders "
+                "the worker protocol)"
             )
         l_out["provider"] = lc["provider"]
         if not isinstance(lc.get("modelPath"), str) or not lc["modelPath"]:

@@ -226,7 +226,9 @@ class LocalModelConfig(BaseModel):
         base = (self.base_url or "").strip()
 
         if self.provider in ("ollama", "node-llama-cpp"):
-            # One runner: llama.cpp, served as a bare completion engine.
+            # Worker hosts are `openai` (vLLM / Ollama — OpenAI-compatible chat
+            # with native tool calls) and `completions` (llama.cpp — bare
+            # completion, Outfall renders the prompt).
             #
             # Both of these hosts template. Ollama's `/api/chat` and
             # llama-cpp-python's `create_chat_completion` wrap the tools block in
@@ -244,7 +246,7 @@ class LocalModelConfig(BaseModel):
                 "A host Outfall cannot drive end to end stops the worker relaying tool "
                 "calls, which is the point of the router\n"
                 "(docs/WORKER-CONTRACT.md §3, docs/ARCHITECTURE-LENS.md D5).\n"
-                '  Use Ollama (the default): {"provider": "openai", "baseUrl": '
+                '  Use vLLM or Ollama (openai host): {"provider": "openai", "baseUrl": '
                 '"http://127.0.0.1:11434/v1", "modelPath": "<model>"}\n'
                 '  Or llama.cpp:            {"provider": "completions", "baseUrl": '
                 f'"{DEFAULT_WORKER_BASE_URL}", "modelPath": "<your-model>.gguf", "nCtx": 4096}}\n'

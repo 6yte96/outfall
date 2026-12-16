@@ -203,6 +203,21 @@ arrangement that actually relays.
   exists. The scan in `worker_host_conformance_test` keeps both literals classified
   and rejects anything else.
 
+### D6 — Managed worker engine order (2026-12-16)
+
+- **Two managed engines, in order: vLLM (1), llama.cpp (2).** vLLM is the
+  primary GPU worker host, spoken to as an OpenAI-compatible chat worker
+  (`local.provider: "openai"`, native tool calls; `core/runners/vllm.py`,
+  ADR-001). llama.cpp is the second worker host (`provider: "completions"`,
+  bare completion, Outfall renders the protocol; `core/runners/llamacpp.py`).
+- The order lives in `core/runners/engines.py` and is reflected in the
+  `/api/runners` snapshot ranks, the dashboard Runtimes tab, the setup wizard
+  and `docs/MODEL-RUNNERS.md`.
+- Ollama remains `outfall init`'s zero-install compatibility host (it is
+  `provider: "openai"` but not a managed runner).
+- The conformance scan still allows only `openai` and `completions`; no new
+  provider literal was added.
+
 ---
 
 ## 8. Open questions (deliberately unresolved)

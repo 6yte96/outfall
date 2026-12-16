@@ -409,3 +409,68 @@ def test_connect_endpoint_detects_vllm_as_an_openai_host() -> None:
     assert patch["provider"] == "openai"
     assert patch["baseUrl"] == "http://127.0.0.1:8000/v1"
     assert patch["modelPath"] == MODEL
+
+
+def test_vllm_worker_config_builds_and_relays_native_tool_calls() -> None:
+    """The config a vLLM launch writes must be a valid Outfall worker config.
+
+    vLLM serves the OpenAI-compatible chat endpoint with native tool calls, so
+    the `openai` provider path must accept a model id with a slash, honor nCtx,
+    and relay a native tool call unchanged.
+    """
+    import json
+
+    from outfall.contracts.types import LocalModelConfig
+    from outfall.core.router import Outfall
+    from outfall.providers.local.base import GenerateOptions
+    from outfall.providers.local.remote_worker import RemoteWorkerProvider
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "bash",
+                "description": "run a command",
+                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+            },
+        }
+    ]
+    call = {
+        "id": "call_vllm_1",
+        "type": "function",
+        "function": {"name": "bash", "arguments": '{"command": "ls"}'},
+    }
+    cfg = LocalModelConfig(
+        provider="openai", modelPath=MODEL, nCtx=262144, baseUrl="http://127.0.0.1:8000/v1"
+    )
+
+    async def run() -> None:
+        provider = await Outfall._build_local(cfg)
+        assert isinstance(provider, RemoteWorkerProvider)
+        assert provider.type == "openai"
+        assert provider.stats().context_max == 262144
+        with respx.mock:
+            route = respx.post("http://127.0.0.1:8000/v1/chat/completions").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "model": MODEL,
+                        "choices": [
+                            {"message": {"role": "assistant", "content": "", "tool_calls": [call]}}
+                        ],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    },
+                )
+            )
+            result = await provider.generate(
+                [{"role": "user", "content": "list files"}],
+                GenerateOptions(tools=tools, tool_choice="auto", max_tokens=64),
+            )
+        body = json.loads(route.calls.last.request.content)
+        assert body["model"] == MODEL
+        assert body["tools"] == tools
+        assert body["tool_choice"] == "auto"
+        assert result.tool_calls == [call]
+        await provider.unload()
+
+    asyncio.run(run())

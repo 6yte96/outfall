@@ -2061,7 +2061,7 @@ function renderWorker() {
   const hostBlock = $("worker-host-block");
   if (hostBlock) hostBlock.classList.toggle("hidden", !host.switchable);
   const loadBlock = $("worker-load-block");
-  if (loadBlock) loadBlock.classList.toggle("hidden", host.host === "ollama");
+  if (loadBlock) loadBlock.classList.toggle("hidden", host.host !== "llama.cpp");
 
   const sel = $("worker-model");
   const models = s.models || [];

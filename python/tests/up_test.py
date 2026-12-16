@@ -12,6 +12,9 @@ import asyncio
 import json
 import socket
 
+import httpx
+import respx
+
 from outfall.cli import ollama as ollama_host
 from outfall.cli import up
 from outfall.core.config import ConfigManager
@@ -108,3 +111,19 @@ def test_autodetect_picks_a_local_model_beside_a_cloud_one(monkeypatch) -> None:
     assert batch[0] is not None
     assert batch[0].model_path == "llama3.2:3b"
     assert batch[1] == ["glm-5:cloud"]
+
+
+def test_a_configured_vllm_worker_is_recognized(tmp_path) -> None:
+    """`outfall` accepts a vLLM worker configured through the runner/API."""
+    model = "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8"
+    config = _config(
+        tmp_path,
+        {"provider": "openai", "modelPath": model, "nCtx": 262144, "baseUrl": "http://127.0.0.1:8000/v1"},
+    )
+    with respx.mock:
+        respx.get("http://127.0.0.1:8000/v1/models").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": model}]})
+        )
+        worker = asyncio.run(up._configured_worker(config))
+    assert worker is not None
+    assert worker.model_path == model

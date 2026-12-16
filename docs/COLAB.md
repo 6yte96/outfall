@@ -53,7 +53,7 @@ honest measure, and it is the one in the table. Reported both by
 A LoRA adapter plus the merged model, ready to serve:
 
 ```bash
-# the GGUF from the last cell, served by the one worker host
+# the GGUF from the last cell, served by the llama.cpp worker host
 llama-server -m worker-identity-f16.gguf --port 8899 --ctx-size 4096
 outfall serve                              # point local.modelPath at the file
 ```

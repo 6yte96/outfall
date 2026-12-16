@@ -18,8 +18,9 @@ if TYPE_CHECKING:  # keeps the names visible to mypy and to editors
     from outfall.core.runners.llamacpp import LlamaCppRunner
     from outfall.core.runners.manager import RunnerManager
     from outfall.core.runners.unsloth import UnslothRunner
+    from outfall.core.runners.vllm import VllmRunner
 
-__all__ = ["HardwareProbe", "LlamaCppRunner", "RunnerManager", "UnslothRunner", "probe"]
+__all__ = ["HardwareProbe", "LlamaCppRunner", "RunnerManager", "UnslothRunner", "VllmRunner", "probe"]
 
 _LAZY: dict[str, str] = {
     "HardwareProbe": "hardware",
@@ -27,6 +28,7 @@ _LAZY: dict[str, str] = {
     "LlamaCppRunner": "llamacpp",
     "RunnerManager": "manager",
     "UnslothRunner": "unsloth",
+    "VllmRunner": "vllm",
 }
 
 

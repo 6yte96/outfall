@@ -727,9 +727,9 @@ class RunnerManager:
         if not isinstance(model, str) or not model.strip():
             return {"ok": False, "error": "model is required"}
         hw = await probe_async()
-        # Which host is this? An Ollama endpoint speaks the OpenAI chat shape and
-        # returns *native* tool calls, which is the arrangement that works. Any
-        # other OpenAI-compatible box (llama.cpp, vLLM, TGI) is driven as a bare
+        # Which host is this? Ollama and vLLM speak the OpenAI chat shape and
+        # return *native* tool calls, which is the arrangement that works. Any
+        # other OpenAI-compatible box (llama.cpp, TGI) is driven as a bare
         # completion engine, because we cannot know its tool-call shape. Wiring
         # every endpoint as "completions" is what made pointing the dashboard at
         # Ollama produce prose instead of calls.

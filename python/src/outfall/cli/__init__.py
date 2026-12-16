@@ -16,7 +16,7 @@ Usage:
   outfall <command> [options]
 
 Commands:
-  init                Set up a local llama.cpp worker (server, model, config)
+  init                Set up a local worker (Ollama or llama.cpp; server, model, config)
   chat [message]      Interactive chat with the router (or a one-shot message)
   status              Worker, providers, privacy, quotas and cost summary
   audit [--limit N]   Tail the privacy audit log (--outcome, --q, --limit)
