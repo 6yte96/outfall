@@ -64,11 +64,15 @@ async def test_an_unreachable_host_lists_nothing_rather_than_failing() -> None:
 async def test_a_vllm_host_lists_its_served_model_and_is_not_switchable() -> None:
     model = "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8"
     local = LocalModelConfig(
-        provider="openai", modelPath=model, nCtx=262144, baseUrl="http://127.0.0.1:8000/v1"
+        provider="openai",
+        modelPath=model,
+        nCtx=262144,
+        baseUrl="http://127.0.0.1:8000/v1",
+        apiKey="wk-test.ws-secret",
     )
     with respx.mock:
         respx.get("http://127.0.0.1:8000/api/tags").mock(return_value=httpx.Response(404))
-        respx.get("http://127.0.0.1:8000/v1/models").mock(
+        models_route = respx.get("http://127.0.0.1:8000/v1/models").mock(
             return_value=httpx.Response(200, json={"data": [{"id": model}]})
         )
         respx.get("http://127.0.0.1:8000/version").mock(
@@ -79,6 +83,7 @@ async def test_a_vllm_host_lists_its_served_model_and_is_not_switchable() -> Non
     assert body["host"] == "vllm"
     assert body["models"] == [model]
     assert body["switchable"] is False
+    assert models_route.calls.last.request.headers["authorization"] == "Bearer wk-test.ws-secret"
 
 
 @pytest.mark.asyncio

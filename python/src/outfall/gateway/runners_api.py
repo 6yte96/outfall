@@ -155,8 +155,10 @@ async def handle_worker_host(gw: Any) -> Any:
         api_base = root
         if root.endswith("/v1"):
             root = root[: -len("/v1")]
+        api_key = getattr(local, "api_key", None)
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         try:
-            async with httpx.AsyncClient(timeout=3) as client:
+            async with httpx.AsyncClient(timeout=3, headers=headers) as client:
                 try:
                     res = await client.get(f"{root}/api/tags")
                     if res.status_code == 200:

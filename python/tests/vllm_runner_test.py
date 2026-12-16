@@ -398,10 +398,14 @@ def test_connect_endpoint_detects_vllm_as_an_openai_host() -> None:
     async def run() -> dict:
         with respx.mock:
             respx.get("http://127.0.0.1:8000/api/tags").mock(return_value=httpx.Response(404))
-            respx.get("http://127.0.0.1:8000/version").mock(
+            version = respx.get("http://127.0.0.1:8000/version").mock(
                 return_value=httpx.Response(200, json={"version": "0.35.0"})
             )
-            return await m.connect_endpoint("http://127.0.0.1:8000/v1", MODEL, n_ctx=262144)
+            out = await m.connect_endpoint(
+                "http://127.0.0.1:8000/v1", MODEL, api_key="wk-test.ws-secret", n_ctx=262144
+            )
+            assert version.calls.last.request.headers["authorization"] == "Bearer wk-test.ws-secret"
+            return out
 
     out = asyncio.run(run())
     assert out["ok"] is True
@@ -441,7 +445,11 @@ def test_vllm_worker_config_builds_and_relays_native_tool_calls() -> None:
         "function": {"name": "bash", "arguments": '{"command": "ls"}'},
     }
     cfg = LocalModelConfig(
-        provider="openai", modelPath=MODEL, nCtx=262144, baseUrl="http://127.0.0.1:8000/v1"
+        provider="openai",
+        modelPath=MODEL,
+        nCtx=262144,
+        baseUrl="http://127.0.0.1:8000/v1",
+        apiKey="wk-test.ws-secret",
     )
 
     async def run() -> None:
@@ -470,6 +478,7 @@ def test_vllm_worker_config_builds_and_relays_native_tool_calls() -> None:
         assert body["model"] == MODEL
         assert body["tools"] == tools
         assert body["tool_choice"] == "auto"
+        assert route.calls.last.request.headers["authorization"] == "Bearer wk-test.ws-secret"
         assert result.tool_calls == [call]
         await provider.unload()
 

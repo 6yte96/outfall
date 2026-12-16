@@ -118,12 +118,19 @@ def test_a_configured_vllm_worker_is_recognized(tmp_path) -> None:
     model = "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8"
     config = _config(
         tmp_path,
-        {"provider": "openai", "modelPath": model, "nCtx": 262144, "baseUrl": "http://127.0.0.1:8000/v1"},
+        {
+            "provider": "openai",
+            "modelPath": model,
+            "nCtx": 262144,
+            "baseUrl": "http://127.0.0.1:8000/v1",
+            "apiKey": "wk-test.ws-secret",
+        },
     )
     with respx.mock:
-        respx.get("http://127.0.0.1:8000/v1/models").mock(
+        route = respx.get("http://127.0.0.1:8000/v1/models").mock(
             return_value=httpx.Response(200, json={"data": [{"id": model}]})
         )
         worker = asyncio.run(up._configured_worker(config))
     assert worker is not None
     assert worker.model_path == model
+    assert route.calls.last.request.headers["authorization"] == "Bearer wk-test.ws-secret"

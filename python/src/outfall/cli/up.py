@@ -85,8 +85,10 @@ async def _configured_worker(config: ConfigManager) -> LocalModelConfig | None:
     if local.provider == "openai" and local.base_url:
         # Reachable is not enough: the named model must be installed, or the
         # first request fails with "model not found" after the gateway is up.
+        api_key = getattr(local, "api_key", None)
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         try:
-            async with httpx.AsyncClient(timeout=3) as client:
+            async with httpx.AsyncClient(timeout=3, headers=headers) as client:
                 res = await client.get(local.base_url.rstrip("/") + "/models")
                 res.raise_for_status()
                 ids = [m.get("id") for m in (res.json().get("data") or [])]

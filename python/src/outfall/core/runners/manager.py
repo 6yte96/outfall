@@ -145,8 +145,10 @@ class RunnerManager:
         base = (cfg.base_url or "").rstrip("/")
         if not base:
             return False
+        api_key = getattr(cfg, "api_key", None)
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         try:
-            r = await self._probe().get(f"{base}/models")
+            r = await self._probe().get(f"{base}/models", headers=headers)
             return r.status_code < 500
         except Exception:
             return False
@@ -737,8 +739,9 @@ class RunnerManager:
         root = base_url.strip().rstrip("/")
         if root.endswith("/v1"):
             root = root[: -len("/v1")]
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         try:
-            async with httpx.AsyncClient(timeout=3) as client:
+            async with httpx.AsyncClient(timeout=3, headers=headers) as client:
                 if (await client.get(f"{root}/api/tags")).status_code == 200:
                     provider = "openai"
                 else:
