@@ -425,7 +425,7 @@ skips straight to SIGKILL.
 | Status | One-glance state and the live request diagram. First run opens a 3-step setup ("pick a local runner → pick a model → start the worker") |
 | Chat | Send a request the way a client would; every answer reports the route it took |
 | Models | Weights on disk; add one, then load it on the Worker tab |
-| Runtimes | vLLM (primary) and llama.cpp (second) worker engines, plus Unsloth: detect, launch, read the log |
+| Runtimes | vLLM (servers / cloud GPU boxes) and llama.cpp (laptops / local) worker engines, plus Unsloth: detect, launch, read the log |
 | Worker | The local model that answers first — a managed vLLM or llama.cpp server, or an OpenAI-compatible endpoint |
 | Provider keys | One key per vendor, masked after saving; live test and model discovery |
 | Events | Live router trace over SSE: asks, privacy, delegation, crossings |

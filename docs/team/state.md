@@ -35,8 +35,10 @@ generated:
   (0.3.0 stays MIT); open source fixed; no patent filing.
 - 2026-12-16: managed engine order **vLLM first** (`provider: "openai"`, runner
   `core/runners/vllm.py`), **llama.cpp second** (`provider: "completions"`);
-  Ollama stays `outfall init`'s zero-install compatibility host. Worker probes
-  send `local.apiKey`.
+  **placement: vLLM = servers / cloud GPU boxes, llama.cpp = laptops / local**
+  (`target` in `engines.py`, wizard/snapshot/docs); Ollama stays
+  `outfall init`'s zero-install compatibility host. Worker probes send
+  `local.apiKey`.
 - 2026-12-16: cloud GPU path = **Modal Server** with pinned vLLM image digest +
   model revision, Modal Proxy Token auth, `--min-containers 1` for the session
   then stop; dedicated H100 box kept as fallback.
@@ -55,14 +57,15 @@ generated:
 
 ## Changed
 
-- 2026-12-16: `2cc4cbf` feat(runner) + `0c7ab90` integrate + `4c34ac3` auth:
-  vLLM engine 1 / llama.cpp engine 2, wizard/dashboard/API, worker probes carry
-  `local.apiKey` (Modal/vLLM auth), tests.
+- 2026-12-16: `2cc4cbf` feat(runner) + `0c7ab90` integrate + `4c34ac3` auth +
+  `00d2a17` engine targets: vLLM engine 1 = servers/cloud GPU boxes, llama.cpp
+  engine 2 = laptops/local; wizard/dashboard/API; worker probes carry
+  `local.apiKey` (Modal/vLLM auth); tests.
 - 2026-12-16: runbook `docs/team/operations/runbooks/worker-host.md` updated
   with the Modal Server path, wiring, scorecard, E2E, cleanup, failure playbook;
   handoff `product/handoffs/2026-12-16-gpu-worker-modal-handoff.md`.
 - 2026-12-16: internal build `python/dist/outfall-0.3.0-py3-none-any.whl` sha256
-  `6fef717d…7358b`; sdist sha256 `2a865a6c…3ab720`; twine PASS.
+  `4f08054b…48632`; sdist sha256 `35c66885…94491`; twine PASS.
 - 2026-12-15: 0.3.0 published; CI fixed; docs say local-first AI agent with a
   frontier boundary; license notes.
 

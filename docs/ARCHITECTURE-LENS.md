@@ -210,6 +210,9 @@ arrangement that actually relays.
   (`local.provider: "openai"`, native tool calls; `core/runners/vllm.py`,
   ADR-001). llama.cpp is the second worker host (`provider: "completions"`,
   bare completion, Outfall renders the protocol; `core/runners/llamacpp.py`).
+- **Placement:** vLLM is the **server / cloud GPU box** engine; llama.cpp is
+  the **laptop / local** engine. The engine registry carries the `target`
+  (`server` / `laptop`), and the snapshot, wizard and docs surface it.
 - The order lives in `core/runners/engines.py` and is reflected in the
   `/api/runners` snapshot ranks, the dashboard Runtimes tab, the setup wizard
   and `docs/MODEL-RUNNERS.md`.

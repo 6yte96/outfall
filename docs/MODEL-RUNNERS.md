@@ -4,13 +4,16 @@ The dashboard is a control plane for the machine's local models, not a status
 page.
 
 > **Two managed worker engines, in order: vLLM first, llama.cpp second.**
+> **Deployment rule: vLLM is for servers / cloud GPU boxes; llama.cpp is for
+> laptops / local machines.**
 >
-> 1. **vLLM** — primary GPU worker host. It speaks the OpenAI-compatible chat
->    endpoint and returns native tool calls, so its worker config is
->    `local.provider: "openai"` (ADR-001; `core/runners/vllm.py`).
-> 2. **llama.cpp** — second worker host. `llama-server` serves a GGUF as a
->    bare completion engine (`local.provider: "completions"`); Outfall renders
->    and parses the worker protocol itself (`WORKER-CONTRACT.md` §3;
+> 1. **vLLM** — server / cloud GPU worker engine. It speaks the
+>    OpenAI-compatible chat endpoint and returns native tool calls, so its
+>    worker config is `local.provider: "openai"` (ADR-001;
+>    `core/runners/vllm.py`).
+> 2. **llama.cpp** — laptop / local worker engine. `llama-server` serves a GGUF
+>    as a bare completion engine (`local.provider: "completions"`); Outfall
+>    renders and parses the worker protocol itself (`WORKER-CONTRACT.md` §3;
 >    `core/runners/llamacpp.py`).
 >
 > Ollama stays a zero-install compatibility host for `outfall init` (also
@@ -26,8 +29,8 @@ never change: the panel just points `config.local` at the live server.
 
 | runner     | role                   | detection                                                | managed process            |
 |------------|------------------------|----------------------------------------------------------|----------------------------|
-| `vllm`     | GPU worker host (1st)  | `vllm` binary (PATH or `OUTFALL_VLLM_BIN`)               | `vllm serve` subprocess    |
-| `llama.cpp`| GGUF worker host (2nd) | `llama-server` binary (PATH or env) · models dir scan    | `llama-server` subprocess  |
+| `vllm`     | server / cloud GPU engine (1st) | `vllm` binary (PATH or `OUTFALL_VLLM_BIN`)        | `vllm serve` subprocess    |
+| `llama.cpp`| laptop / local engine (2nd) | `llama-server` binary (PATH or env) · models dir scan | `llama-server` subprocess  |
 | `unsloth`  | GGUF builder (not a server) | `import unsloth` probe via `python3` (env override)  | conversion subprocess      |
 | `codespace`| the same llama.cpp, hosted elsewhere | authenticated `gh` CLI (`gh auth status`) | codespace + `gh cs ports forward` |
 

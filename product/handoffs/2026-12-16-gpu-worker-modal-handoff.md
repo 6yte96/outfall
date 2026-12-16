@@ -6,6 +6,9 @@ Engineer. **Verdict after the run:** QA. **Runbook (single source of truth for c
 
 ## Outcome wanted
 
+Engine split: **vLLM is the server / cloud GPU box engine** (this run); **llama.cpp is the
+laptop / local engine**.
+
 Run the **0.3.0 measured worker** on a cloud GPU and return the evidence: the proper-worker
 scorecard (base + `--required` arms), the 256k proof, the live hybrid E2E on that worker,
 and the stop/cleanup confirmation. This is the remaining measurement gate for the Hybrid
@@ -18,11 +21,11 @@ Beta; it is not a new feature.
   persistent HF volume, warm/cold rules), the gateway wiring, scorecard commands, E2E
   steps, failure playbook, teardown, and the non-Modal dedicated-box fallback.
 - **Internal build** of the current tree (includes the managed vLLM runner and auth
-  probes): branch `release/0.3.0`, commit `4c34ac3`:
+  probes and server/laptop engine targets): branch `release/0.3.0`, commit `00d2a17`:
   - `python/dist/outfall-0.3.0-py3-none-any.whl` — sha256
-    `6fef717d7110b6d1f545a3d906763b11a68d05e005cd46123a45d9525517358b`
+    `4f08054b5d5c536a9731b366aa498e40d2cb6a82358287eebb1739b4ce348632`
   - `python/dist/outfall-0.3.0.tar.gz` — sha256
-    `2a865a6c46a9561d4b395bc37ed7ae3fd6f3c767bc70399f689c5efd4d3ab720`
+    `35c66885ddbf15db7ca324e055e657ce5eb02bf19c56413ebca3bd9d5ee94491`
   - Verified: `twine check` PASSED; clean-venv import of `VllmRunner` and `outfall --help`
     work; 1,114 tests pass; ruff/mypy strict clean.
   - **Not the PyPI 0.3.0** (that release predates the vLLM runner and is MIT). Install by

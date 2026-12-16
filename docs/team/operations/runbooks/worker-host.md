@@ -25,6 +25,11 @@ published and the hybrid runs; the **measured proper worker** (scorecard, 256k
 proof, live hybrid E2E on that worker) is the one evidence item still missing.
 Everything below is written so the box run is execution, not discovery.
 
+**Engine split.** **vLLM is the server / cloud GPU box engine; llama.cpp is the
+laptop / local engine.** This runbook uses vLLM on a cloud GPU host; the laptop
+path is the managed llama.cpp runner and the setup wizard
+(`docs/MODEL-RUNNERS.md`).
+
 **Trust boundary — read first.** A rented GPU host is a **worker host you
 control**, not a laptop: the worker reads the private task. The privacy gate
 still covers only the frontier crossing. Use synthetic or approved test data
@@ -37,16 +42,16 @@ volume/instance after the run. See
 
 ## 0. What is already prepared (2026-12-16)
 
-| Item                   | Value                                                                                                                                         |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Source                 | branch `release/0.3.0`, commit `4c34ac3` (on top of the vLLM runner `2cc4cbf` and license `6ab7665`)                                          |
-| Wheel (internal build) | `python/dist/outfall-0.3.0-py3-none-any.whl` — sha256 `6fef717d7110b6d1f545a3d906763b11a68d05e005cd46123a45d9525517358b`                      |
-| Sdist (internal build) | `python/dist/outfall-0.3.0.tar.gz` — sha256 `2a865a6c46a9561d4b395bc37ed7ae3fd6f3c767bc70399f689c5efd4d3ab720`                                |
-| Model                  | `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8`, revision `dcaee4d4dfc5ee71ad501f01f530e5652438fde0` (HF verified 2026-12-16, not gated)              |
-| vLLM image             | `docker.io/vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56` (v0.35.0; `ENTRYPOINT ["vllm","serve"]`) |
-| Parser / KV / context  | `--tool-call-parser qwen3_xml`; `--kv-cache-dtype fp8`; `--max-model-len 262144` (80 GB)                                                      |
-| Harness                | Pi via `outfall connect pi` (reference); opencode optional                                                                                    |
-| Tests                  | 1,114 hermetic tests pass; `ruff` clean; `mypy --strict` clean; built wheel/sdist pass `twine check`                                          |
+| Item                   | Value                                                                                                                                          |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source                 | branch `release/0.3.0`, commit `00d2a17` (engine placement on vLLM runner `2cc4cbf`, integration `0c7ab90`, auth `4c34ac3`, license `6ab7665`) |
+| Wheel (internal build) | `python/dist/outfall-0.3.0-py3-none-any.whl` — sha256 `4f08054b5d5c536a9731b366aa498e40d2cb6a82358287eebb1739b4ce348632`                       |
+| Sdist (internal build) | `python/dist/outfall-0.3.0.tar.gz` — sha256 `35c66885ddbf15db7ca324e055e657ce5eb02bf19c56413ebca3bd9d5ee94491`                                 |
+| Model                  | `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8`, revision `dcaee4d4dfc5ee71ad501f01f530e5652438fde0` (HF verified 2026-12-16, not gated)               |
+| vLLM image             | `docker.io/vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56` (v0.35.0; `ENTRYPOINT ["vllm","serve"]`)  |
+| Parser / KV / context  | `--tool-call-parser qwen3_xml`; `--kv-cache-dtype fp8`; `--max-model-len 262144` (80 GB)                                                       |
+| Harness                | Pi via `outfall connect pi` (reference); opencode optional                                                                                     |
+| Tests                  | 1,114 hermetic tests pass; `ruff` clean; `mypy --strict` clean; built wheel/sdist pass `twine check`                                           |
 
 > **Internal build, not PyPI.** The wheel is `0.3.0` but it is not the PyPI
 > `outfall 0.3.0` (which predates the vLLM runner and is MIT). Install the
@@ -217,7 +222,7 @@ tool calls):
 ``` bash
 cd /home/byte/Area_51/out-fall/outfall
 sha256sum python/dist/outfall-0.3.0-py3-none-any.whl
-# expect 6fef717d7110b6d1f545a3d906763b11a68d05e005cd46123a45d9525517358b
+# expect 4f08054b5d5c536a9731b366aa498e40d2cb6a82358287eebb1739b4ce348632
 
 uv venv /home/byte/.venvs/outfall-box
 uv pip install --python /home/byte/.venvs/outfall-box/bin/python \
