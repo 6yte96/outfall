@@ -2,12 +2,13 @@
 type: runbook
 status: planned
 created: 2026-12-08
-description: Bring up the 0.3.0 proper worker on vLLM/Qwen3-Coder-30B-A3B, wire it to Outfall, and score it.
+description: Run the 0.3.0 worker on a cloud GPU (Modal Server prepared path, or a dedicated H100 box), wire it to Outfall, and produce the measured worker evidence.
 tags:
 - worker
 - vllm
 - qwen
 - gpu
+- modal
 - 0.3.0
 - runbook
 generated:
@@ -15,301 +16,447 @@ generated:
   at: 2026-12-08T00:00:00Z
 ---
 
-# Runbook — the 0.3.0 worker host
+# Runbook — the 0.3.0 worker host on a cloud GPU
 
-**Owner:** Architect (plan), DevOps (execution), Backend Builder (wiring).
-**Rule:** the box is the lead's; this runbook is written so the day it lands is
-execution, not discovery. Pin every version; record every number with its
-runtime.
+**Owner:** DevOps (execution), Architect (plan), Backend Builder (wiring), QA
+(verdict). **Updated:** 2026-12-16. **Status:** ready to execute — the build,
+pins and commands below are prepared. **Why this is the open gate:** `0.3.0` is
+published and the hybrid runs; the **measured proper worker** (scorecard, 256k
+proof, live hybrid E2E on that worker) is the one evidence item still missing.
+Everything below is written so the box run is execution, not discovery.
 
-## 0. The spec to hand to the provider
+**Trust boundary — read first.** A rented GPU host is a **worker host you
+control**, not a laptop: the worker reads the private task. The privacy gate
+still covers only the frontier crossing. Use synthetic or approved test data
+only, never a shared GPU, never an `--unauthenticated` endpoint, and destroy the
+volume/instance after the run. See
+[`../../threat-model.md`](../../threat-model.md) and
+[`../../architecture/ADR-001-hybrid-worker.md`](../../architecture/ADR-001-hybrid-worker.md).
 
-| Item      | Target (256k)                                          | Fallback (32k)               |
-| --------- | ------------------------------------------------------ | ---------------------------- |
-| GPU       | **1× H100 80 GB SXM** (or A100 80 GB)                  | 1× RTX 4090 / L4 24 GB (Ada) |
-| VRAM      | 80 GB                                                  | 24 GB                        |
-| CPU / RAM | 32 vCPU / 128 GB                                       | 16 vCPU / 64 GB              |
-| Disk      | 500 GB NVMe                                            | 200 GB NVMe                  |
-| Network   | 1 Gbps+, no metered egress surprises                   | 500 Mbps+                    |
-| OS        | Ubuntu 22.04/24.04                                     | same                         |
-| Driver    | NVIDIA 570+                                            | same                         |
-| Runtime   | Docker 27+ + nvidia-container-toolkit                  | same                         |
-| Tenancy   | **dedicated**, not shared                              | dedicated                    |
-| Network   | private IP / SSH only; **no public 8000**              | same                         |
-| Lifecycle | stop/start allowed; persistent volume for the HF cache | same                         |
-| Data      | no real user data unless owned/DPA; wipe on release    | same                         |
+------------------------------------------------------------------------
 
-Not acceptable: T4 16 GB (cannot hold 30B), a shared GPU, a spot instance for
-the first 60 GB download, or an unauthenticated public endpoint.
+## 0. What is already prepared (2026-12-16)
 
-Cost, order of magnitude: H100 $2–3/hr; two 4-hour blocks ≈ $30–60. 4090
-$0.30–0.50/hr; five days ≈ $40–60. Stop the box between blocks.
+| Item                   | Value                                                                                                                                         |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source                 | branch `release/0.3.0`, commit `4c34ac3` (on top of the vLLM runner `2cc4cbf` and license `6ab7665`)                                          |
+| Wheel (internal build) | `python/dist/outfall-0.3.0-py3-none-any.whl` — sha256 `6fef717d7110b6d1f545a3d906763b11a68d05e005cd46123a45d9525517358b`                      |
+| Sdist (internal build) | `python/dist/outfall-0.3.0.tar.gz` — sha256 `2a865a6c46a9561d4b395bc37ed7ae3fd6f3c767bc70399f689c5efd4d3ab720`                                |
+| Model                  | `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8`, revision `dcaee4d4dfc5ee71ad501f01f530e5652438fde0` (HF verified 2026-12-16, not gated)              |
+| vLLM image             | `docker.io/vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56` (v0.35.0; `ENTRYPOINT ["vllm","serve"]`) |
+| Parser / KV / context  | `--tool-call-parser qwen3_xml`; `--kv-cache-dtype fp8`; `--max-model-len 262144` (80 GB)                                                      |
+| Harness                | Pi via `outfall connect pi` (reference); opencode optional                                                                                    |
+| Tests                  | 1,114 hermetic tests pass; `ruff` clean; `mypy --strict` clean; built wheel/sdist pass `twine check`                                          |
 
-## 1. What to send back before the box
+> **Internal build, not PyPI.** The wheel is `0.3.0` but it is not the PyPI
+> `outfall 0.3.0` (which predates the vLLM runner and is MIT). Install the
+> **path** above or rebuild from the commit; do not `pip install outfall` on
+> this box and expect the runner. Rebuild with:
+> `cd python && rm -rf dist && uv build && uvx twine check dist/*`.
 
-- GPU model, VRAM, driver; CPU/RAM/disk; OS; Docker allowed?
-- Public or private IP; SSH user/key; is 8000 closed by default?
-- Dedicated or shared; data-retention policy; can the disk be destroyed?
-- The date/time the box is live, and the region (latency to the user).
+The model pin was resolved from the Hub API; the image pin is the multi-arch
+index digest (the image's own entrypoint is `vllm serve`, so the Modal `--cmd`
+below starts with the model tag — **do not prefix `vllm serve`**).
 
-## 2. Pre-box checklist (D0)
+------------------------------------------------------------------------
 
-- [ ] ADR-001 accepted; this runbook linked in `state.md`.
-- [ ] `guide` route + surface tests merged (`BE-1`).
-- [ ] Eval adapter merged (`BE-3`); fake-server test green.
-- [ ] Baseline recorded: 37.5 % six-tool, 2 tok/s, phi4-mini/llama.cpp/16 GB.
-- [ ] Pi recipe written (`outfall connect pi`); opencode second harness noted.
-- [ ] Site handoff ready with the "host you control" wording.
-- [ ] HF + vLLM pins recorded: model `dcaee4d4…`, image `v0.35.0` digest.
+## 1. Before you start (DevOps)
 
-## 3. Arrival checks (T0, 15 min)
+- [ ] Modal CLI installed and authenticated on the operator machine (this
+  machine has `modal` 1.7.0). `modal profile current` must name the workspace;
+  `modal billing summary` / the pricing page confirms credit or payment method.
+  If not: `modal setup`.
+- [ ] Create a **Proxy Token** for the worker endpoint (Modal Server auth is on
+  by default): `modal workspace proxy-tokens create --name outfall-worker` It
+  prints a `wk-…` id and a `ws-…` secret. Combine them as `wk-….ws-…` and store
+  in the password manager; never commit, screenshot or echo it into logs. With
+  RBAC enabled, grant it the target environment
+  (`modal workspace proxy-tokens allow --help`). In the shell where you will run
+  the tests: `read -rs OUTFALL_WORKER_TOKEN && export OUTFALL_WORKER_TOKEN`
+  (paste the combined `wk-….ws-…` value).
+- [ ] Confirm no existing `outfall-worker` app/volume is left running
+  (`modal app list`, `modal volume list`). Check the current rate first — one
+  H100 is billed per second from deploy until the app is stopped. Active session
+  only.
 
-``` bash
-nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
-nproc; free -g; df -h /data
-curl -sI https://huggingface.co | head -1
-docker --version
-docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu22.04 nvidia-smi
-```
+`modal server deploy` uses the `Server` name inside the app; commands below
+refer to `outfall-worker/Server`.
 
-If Docker is absent, install Docker + `nvidia-container-toolkit`, then re-run
-the last line. If the driver is older than 570, stop and fix it before the
-download.
+------------------------------------------------------------------------
 
-## 4. Model + server
+## 2. Deploy the worker on Modal (prepared primary path)
 
-``` bash
-export HF_HOME=/data/hf
-export VLLM_API_KEY="$(openssl rand -hex 24)"   # store it, never commit it
-mkdir -p /data/hf
-```
-
-Start vLLM. The container binds `0.0.0.0` internally; the **host** publishes
-only loopback, so the port is not public. Reach it over SSH or Tailscale.
-
-``` bash
-docker run -d --name outfall-worker --restart unless-stopped \
-  --gpus all --ipc=host \
-  -p 127.0.0.1:8000:8000 \
-  -e HF_HOME=/data/hf \
-  -v /data/hf:/data/hf \
-  vllm/vllm-openai:v0.35.0 \
-  --model Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8 \
-  --revision dcaee4d4dfc5ee71ad501f01f530e5652438fde0 \
-  --served-model-name qwen3-coder-30b \
-  --download-dir /data/hf \
-  --enable-auto-tool-choice --tool-call-parser qwen3_xml \
-  --max-model-len 262144 --kv-cache-dtype fp8 \
-  --gpu-memory-utilization 0.90 \
-  --max-num-seqs 4 --max-num-batched-tokens 8192 \
-  --api-key "$VLLM_API_KEY" \
-  --host 0.0.0.0 --port 8000
-```
-
-Variants:
-
-- **A100 80 GB (no FP8 KV):** `--kv-cache-dtype auto`; 256k FP16 KV is ~24 GB,
-  total ~60 GB, so 0.90 fits. If it OOMs, drop to `--max-model-len 131072`.
-- **24 GB (4090/L4):** a 4-bit AWQ/GPTQ checkpoint of the same model,
-  `--max-model-len 32768`, `--kv-cache-dtype fp8` on Ada,
-  `--gpu-memory-utilization 0.95`, `--max-num-seqs 2`. Do not claim 256k here;
-  16k is the safe floor.
-- **L40S 48 GB:** FP8 at `--max-model-len 65536`–`131072`; not 256k.
-- **512k:** YaRN only; a server option after the beta, not a release claim.
-
-Watch the first start; the 31.2 GB download is the long pole.
+This runs the pinned vLLM image as a Modal Server on one H100 80 GB, caches the
+weights in a Modal Volume, keeps one container warm for the session
+(`--min-containers 1`), and requires Modal Proxy Token auth (no public
+unauthenticated port). `VLLM_NO_USAGE_STATS=1` and
+`--disable-uvicorn-access-log` keep telemetry/access logging quiet; vLLM 0.35
+logs no request bodies unless `--enable-log-requests` is passed (do not pass
+it).
 
 ``` bash
-docker logs -f outfall-worker
+cd /home/byte/Area_51/out-fall/outfall
+export VLLM_IMAGE='docker.io/vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56'
+
+modal server deploy \
+  --app-name outfall-worker \
+  --image "$VLLM_IMAGE" \
+  --port 8000 \
+  --gpu H100 \
+  --region us-east \
+  --cpu 8 \
+  --memory 65536 \
+  --volume outfall-worker-hf:/root/.cache/huggingface \
+  --volume outfall-worker-vllm:/root/.cache/vllm \
+  --startup-timeout 1800 \
+  --min-containers 1 \
+  --env-var VLLM_NO_USAGE_STATS=1 \
+  --env-var DO_NOT_TRACK=1 \
+  --yes \
+  --cmd 'Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8 --revision dcaee4d4dfc5ee71ad501f01f530e5652438fde0 --served-model-name qwen3-coder-30b --enable-auto-tool-choice --tool-call-parser qwen3_xml --max-model-len 262144 --kv-cache-dtype fp8 --gpu-memory-utilization 0.90 --max-num-seqs 4 --max-num-batched-tokens 8192 --host 0.0.0.0 --port 8000 --disable-uvicorn-access-log'
 ```
 
-## 5. Health + the first native tool call
+What each non-obvious flag buys:
+
+- `--volume …:/root/.cache/huggingface` stores the ~31 GB FP8 weights once;
+  later starts reuse them. `--volume …:/root/.cache/vllm` keeps compile caches.
+- `--startup-timeout 1800` allows the first download/load (the container is not
+  "ready" until vLLM listens on 8000).
+- `--min-containers 1` keeps one H100 warm for the measurement window. **It
+  bills from deploy until you stop the app** (§6). For an occasional
+  scale-to-zero deploy omit it and add `--scaledown-window 900`; then the first
+  request can get `503` while the container cold-starts — use the warm-up loop
+  below.
+- `--cmd` is the argument list after the image entrypoint `vllm serve`; the
+  model tag is positional.
+- If H100 capacity is unavailable, retry with `--gpu H100,A100-80GB`; on
+  A100-80GB change `--kv-cache-dtype fp8` to `--kv-cache-dtype auto` (and if
+  256k OOMs use `--max-model-len 131072`). Do not use a 24 GB card for a 256k
+  claim — only the 32k fallback (`--max-model-len 32768`, 4-bit checkpoint)
+  applies there.
+
+Logs (keep a short excerpt for the evidence bundle; no prompts should appear):
 
 ``` bash
-curl -s http://127.0.0.1:8000/health
-curl -s -H "Authorization: Bearer $VLLM_API_KEY" \
-  http://127.0.0.1:8000/v1/models | jq
+modal server logs outfall-worker/Server --tail 200
+# live follow: modal server logs outfall-worker/Server -f
 ```
 
-A tool call must come back as `tool_calls`, not prose:
+------------------------------------------------------------------------
+
+## 3. Get the endpoint, warm it, and verify the worker
 
 ``` bash
-curl -s http://127.0.0.1:8000/v1/chat/completions \
-  -H "Authorization: Bearer $VLLM_API_KEY" -H 'content-type: application/json' \
-  -d '{"model":"qwen3-coder-30b","messages":[{"role":"user","content":"Read src/queue/worker.py using the read_file tool."}],"tools":[{"type":"function","function":{"name":"read_file","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}],"tool_choice":"auto","max_tokens":128}' \
-  | jq '.choices[0].message.tool_calls, .choices[0].finish_reason'
+export WORKER_URL="$(modal server info outfall-worker/Server --json | python3 -c 'import sys,json; print(json.load(sys.stdin)["server_url"].rstrip("/"))')"
+echo "$WORKER_URL"
+
+# Wait until the pinned worker answers. 401/403 = token problem; 503 = still starting.
+for i in $(seq 1 180); do
+  code=$(curl -sS -o /tmp/outfall-models.json -w '%{http_code}' --max-time 20 \
+    -H "Authorization: Bearer $OUTFALL_WORKER_TOKEN" "$WORKER_URL/v1/models" || true)
+  echo "$(date +%H:%M:%S) attempt $i: HTTP $code"
+  [ "$code" = "200" ] && break
+  [ "$code" = "401" ] || [ "$code" = "403" ] && break
+  sleep 10
+done
+cat /tmp/outfall-models.json
 ```
 
-Pass: `function.name == "read_file"`, `path == "src/queue/worker.py"`,
-`finish_reason == "tool_calls"`. If it is prose or XML in `content`, the parser
-or the chat template is wrong — see §12.
+Pass: HTTP 200; `data[0].id` is `qwen3-coder-30b`; `modal server logs` shows
+vLLM 0.35.0, the model path, `max_model_len=262144`, `kv_cache_dtype=fp8` and
+the `qwen3_xml` tool parser, with no error. (The `server_url` key is the URL
+`modal server info --json` emits.)
 
-## 6. The 256k proof
+Native tool call smoke (must come back as `tool_calls`, not prose or XML):
 
-Build a prompt of ~200k tokens with a unique code at the end; ask for the code.
-Use the model's tokenizer so the count is real, not a character estimate.
+``` bash
+curl -sS "$WORKER_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $OUTFALL_WORKER_TOKEN" -H 'content-type: application/json' \
+  -d '{"model":"qwen3-coder-30b","messages":[{"role":"user","content":"Read src/queue/worker.py using the read_file tool."}],"tools":[{"type":"function","function":{"name":"read_file","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}],"tool_choice":"auto","max_tokens":128,"temperature":0}' \
+  | python3 -m json.tool
+```
+
+Pass: `choices[0].message.tool_calls[0].function.name == "read_file"`, arguments
+contain `src/queue/worker.py`, `finish_reason == "tool_calls"`.
+
+### 256k proof (after warm-up; run once, keep the numbers)
 
 ``` python
-# /tmp/needle.py — run on the host, with the vLLM API key in the env
+# /tmp/outfall_needle.py — run with WORKER_URL and OUTFALL_WORKER_TOKEN in env
 import os, time, httpx
 code = "ORANGE-7-DELTA"
-filler = ("The queue worker retries a failed job with exponential backoff. " * 24000)
+filler = "The queue worker retries a failed job with exponential backoff. " * 24000
 messages = [{"role": "user", "content": filler + f"\n\nThe access code is {code}. Reply with the code only."}]
 t0 = time.perf_counter()
-r = httpx.post("http://127.0.0.1:8000/v1/chat/completions",
-    headers={"Authorization": f"Bearer {os.environ['VLLM_API_KEY']}"},
+r = httpx.post(os.environ["WORKER_URL"] + "/v1/chat/completions",
+    headers={"Authorization": f"Bearer {os.environ['OUTFALL_WORKER_TOKEN']}"},
     json={"model": "qwen3-coder-30b", "messages": messages, "max_tokens": 32, "temperature": 0},
-    timeout=600)
+    timeout=900)
 r.raise_for_status()
 j = r.json()
-print("prompt_tokens", j["usage"]["prompt_tokens"], "ttft_s", round(time.perf_counter()-t0, 2))
+print("prompt_tokens", j["usage"]["prompt_tokens"], "elapsed_s", round(time.perf_counter() - t0, 2))
 print("answer", j["choices"][0]["message"]["content"])
 ```
 
-Pass: 200 ± 5k prompt tokens, the code in the answer, no OOM. On 24 GB, run the
-same at 16k/32k and record the ceiling.
+Pass: ~200k prompt tokens (the script's real tokenizer count), answer contains
+`ORANGE-7-DELTA`, no OOM, no 503. On 24 GB run the same at 16k/32k instead and
+record the ceiling. Record decode tok/s and TTFT from a fixed prompt on this
+host for the scorecard narrative (same runtime labels; the 37.5 % / 2 tok/s
+baseline is the demo worker).
 
-## 7. Speed, measured not guessed
+------------------------------------------------------------------------
 
-Same prompt on both runtimes, 3 runs, median, `max_tokens=256`, temperature 0.
-Record: decode tok/s, TTFT, GPU, driver, image digest, model revision,
-`max-model-len`, KV dtype, parser. The demo baseline is 2 tok/s
-(WORKER-CONTRACT); the 20–40× target is a floor. If the number is 50×, publish
-50×.
+## 4. Wire Outfall (gateway side, same machine or a gateway host)
 
-## 8. Wire Outfall
+The gateway stays on the operator side; only the worker is on Modal. The worker
+config is the existing `local` block (`provider: "openai"` — vLLM returns native
+tool calls):
 
-`local` is the worker and the trust boundary, not the physical machine: a GPU
-host on the network is configured here. Pi only points at Outfall.
+1. Install the prepared wheel in a clean venv (check the hash first):
 
-`~/.outfall/config.json` — the fields are the existing `LocalModelConfig`; no
-product code:
+``` bash
+cd /home/byte/Area_51/out-fall/outfall
+sha256sum python/dist/outfall-0.3.0-py3-none-any.whl
+# expect 6fef717d7110b6d1f545a3d906763b11a68d05e005cd46123a45d9525517358b
 
-``` json
+uv venv /home/byte/.venvs/outfall-box
+uv pip install --python /home/byte/.venvs/outfall-box/bin/python \
+  python/dist/outfall-0.3.0-py3-none-any.whl
+/home/byte/.venvs/outfall-box/bin/python -c \
+  'import outfall; from outfall.core.runners.vllm import VllmRunner; print(outfall.__version__)'
+```
+
+2. Write the config `0600` (never commit it; substitute the live URL/token):
+
+``` bash
+umask 077
+mkdir -p ~/.outfall
+cat > ~/.outfall/worker-box.config.json <<EOF
 {
   "local": {
     "provider": "openai",
     "modelPath": "qwen3-coder-30b",
     "nCtx": 262144,
-    "baseUrl": "http://127.0.0.1:8000/v1",
-    "apiKey": "<VLLM_API_KEY>"
+    "nGpuLayers": -1,
+    "baseUrl": "${WORKER_URL}/v1",
+    "apiKey": "${OUTFALL_WORKER_TOKEN}"
   },
-  "providers": [
-    { "name": "frontier", "kind": "openai", "baseUrl": "https://api.example.com/v1",
-      "apiKey": "<FRONTIER_KEY>", "models": ["frontier-model"] }
-  ],
-  "privacy": { "enabled": true, "mode": "redact" }
+  "privacy": {"enabled": true, "mode": "redact", "blockOnCritical": true}
 }
+EOF
+chmod 600 ~/.outfall/worker-box.config.json
 ```
 
-- `modelPath` **must equal** `--served-model-name`.
-- `nCtx` **must equal** the real window; a larger number makes the router accept
-  a turn the server cannot hold, a smaller one compacts too early.
-- `apiKey` is the vLLM key; never commit the file (`0600`).
+- `modelPath` **must equal** `--served-model-name` (`qwen3-coder-30b`).
+- `nCtx` **must equal** the real served window (`262144` on 80 GB; `32768` on
+  the 24 GB fallback).
+- `apiKey` is the **Modal Proxy Token** (`wk-….ws-…`), not a vLLM key: Modal
+  authenticates the request; vLLM sits behind the authenticated proxy. Outfall
+  sends it as `Authorization: Bearer …` on every worker call. For the non-Modal
+  fallback (§9) it is instead the vLLM `--api-key`.
+- Add `providers` / `delegation` for the frontier only when running the hybrid
+  E2E; keep those keys in the local `0600` config or the gateway's provider-key
+  store, never in git.
 
-If Outfall runs on the laptop and the worker is remote:
+3. Start the gateway (foreground/tmux) and check status:
 
 ``` bash
-ssh -N -L 8000:127.0.0.1:8000 user@worker-host
+export OUTFALL_GATEWAY_TOKEN="$(openssl rand -hex 24)"   # save it for the session
+/home/byte/.venvs/outfall-box/bin/outfall serve \
+  --config ~/.outfall/worker-box.config.json --port 8787 --api-key "$OUTFALL_GATEWAY_TOKEN"
+
+# other terminal:
+curl -sS -H "Authorization: Bearer $OUTFALL_GATEWAY_TOKEN" \
+  http://127.0.0.1:8787/api/status | python3 -m json.tool | head -60
 ```
 
-Then `baseUrl` stays `http://127.0.0.1:8000/v1`. Do not expose 8000 publicly.
+Pass: `worker.status` is `ready`, `worker.modelId` is `qwen3-coder-30b`,
+`worker.contextMax` is `262144` (the `local` probe succeeded, not just config
+presence). The dashboard's Worker tab shows the vLLM host and no error. If 401:
+`local.apiKey` and the curl header must carry the same proxy token.
+
+------------------------------------------------------------------------
+
+## 5. Scorecard (run from `python/` on the gateway host)
+
+Do not edit the fixture. Three arms, same rows; the record must include the
+runtime line (R29). `score_worker.py` sends the API key as a Bearer token and
+writes both files.
 
 ``` bash
-cd python
-uv run outfall serve --config ~/.outfall/config.json --port 8787 --api-key "$OUTFALL_TOKEN"
-curl -s -H "Authorization: Bearer $OUTFALL_TOKEN" http://127.0.0.1:8787/api/status | jq '.worker'
+cd /home/byte/Area_51/out-fall/outfall/python
+BASE_ARGS=(
+  --base-url "${WORKER_URL}/v1"
+  --api-key "${OUTFALL_WORKER_TOKEN}"
+  --model qwen3-coder-30b
+  --gpu H100
+  --vllm 0.35.0
+  --revision dcaee4d4dfc5ee71ad501f01f530e5652438fde0
+  --max-model-len 262144
+  --kv-dtype fp8
+  --parser qwen3_xml
+)
+
+# quick smoke (does not replace the gate):
+uv run python tools/score_worker.py "${BASE_ARGS[@]}" --limit 8 \
+  --out /tmp/outfall-scorecard-smoke.json --md /tmp/outfall-scorecard-smoke.md
+
+# gate arms:
+uv run python tools/score_worker.py "${BASE_ARGS[@]}" \
+  --out ../packaging/scorecard-2026-12-16-qwen3-coder-30b-vllm-h100.json \
+  --md  ../packaging/SCORECARD-2026-12-16-qwen3-coder-30b-vllm-h100.md
+uv run python tools/score_worker.py "${BASE_ARGS[@]}" --required \
+  --out ../packaging/scorecard-2026-12-16-qwen3-coder-30b-vllm-h100-required.json \
+  --md  ../packaging/SCORECARD-2026-12-16-qwen3-coder-30b-vllm-h100-required.md
 ```
 
-Pass: worker ready, model id `qwen3-coder-30b`, `nCtx` 262144 (or the 24 GB
-value), no probe error.
+Pass bar (from the scorecard note): `six_tool_call%` **≥ 80** on the same 30
+rows; `no_tool_needed%` and `tool_absent%` unregressed (a model that calls on
+every turn is not better); the 72-row / 18-seed numbers reported beside the
+30-row bar; runtime line names the GPU, vLLM 0.35.0, the revision,
+`max-model-len`, `kv-dtype fp8`, `qwen3_xml`. If the bar is missed, return the
+measured number and the gap — do not invent a multiplier.
 
-## 9. Pi / opencode
+The pre-existing 2026-12-09/12-13 TokenLab scorecards stay untouched; this run
+adds its own dated files.
+
+------------------------------------------------------------------------
+
+## 6. Hybrid E2E (on the same worker, after the scorecard)
+
+Configure the approved frontier provider and delegation target in the local
+`0600` config (type `openai-compat`/`anthropic`, `baseUrl`, `apiKey`, `models`,
+`enabled: true`), then use Pi as the reference harness:
 
 ``` bash
-uv run outfall connect pi --context 262144 --pi-window 200000 --max-tokens 16384
+/home/byte/.venvs/outfall-box/bin/outfall connect pi --context 262144 --pi-window 200000 --max-tokens 16384
 ```
 
-After BE-1 the provider lists **`router`, `local`, `guide`**. `--pi-window` is
-the budgeting hint; a 262k window makes Pi send very large turns. 200k is enough
-for the demo and keeps latency sane. The worker still accepts a direct 256k
-request. For opencode, point its OpenAI-compatible provider at
-`http://127.0.0.1:8787/v1` with the gateway token and model `router`; use
-`guide` for a consult turn.
+Run the eight acceptance turns from the previous release gate against **this**
+worker and capture the results:
 
-## 10. The scorecard
-
-Three arms, same 30 `six-tools` rows (72 rows and 18 unique seeds reported
-beside the bar):
-
-| Arm         | Model / runtime                            | Command                   |
-| ----------- | ------------------------------------------ | ------------------------- |
-| baseline    | phi4-mini Q4, llama.cpp, 16 GB             | recorded: 37.5 %, 2 tok/s |
-| proper      | Qwen3-Coder-30B-A3B-FP8, vLLM, 80 GB       | adapter + native tools    |
-| constrained | same, `tool_choice: required` on tool rows | adapter + `--required`    |
-
-The adapter (`tools/rewrite_dataset/evaluate.py`) adds an `openai` provider:
-
-- select rows with `messages` + `tools`;
-- POST `/chat/completions` with `model`, `messages`, `tools`,
-  `tool_choice: "auto"`, `temperature: 0`, `max_tokens: 400`,
-  `parallel_tool_calls: false`;
-- if `tool_calls`, build the scorer's text
-  `"<|tool_call|>" + json.dumps([{"name": …, "arguments": json.loads(…)}]) + "<|/tool_call|>"`;
-  else use `content`;
-- record `usage.prompt_tokens`, `usage.completion_tokens`, wall time;
-- `--provider openai --base-url http://127.0.0.1:8000/v1 --api-key …`.
-
-Pass: `six_tool_call%` ≥ 80; `no_tool_needed%` and `tool_absent%` unregressed;
-`structured_call%` / `exact_call%` reported; 72-row and 18-seed numbers beside
-the 30-row bar. A model that calls on every turn is not better.
-
-## 11. Hybrid E2E + failure paths
-
-1. `model: router`, a trivial task → local answer, no crossing.
-2. a hard task → `DELEGATE`; one prepared + one result record; the frontier text
-   back; `outfall crossings` shows it.
-3. `model: guide` → `[teacher …]`; one `ask` record.
-4. `model: local` → no crossing, even if the worker says `DELEGATE`.
+1. `model: router`, trivial task → local answer, zero crossing.
+2. Hard task → worker-authored `DELEGATE`; one prepared + one result record in
+   the ledger.
+3. `model: guide` → teacher/guide answer returns; one ask record.
+4. `model: local` → no crossing even if the worker outputs `DELEGATE`.
 5. `x-outfall-private: true` → no crossing, no teacher.
-6. `model: guide` + private → **400**, no provider call.
-7. remove the frontier key → local-only; no 500.
-8. kill vLLM mid-turn → a clean error, no crash; restart and retry.
-9. dashboard and `outfall crossings` agree.
+6. `model: guide` + private → HTTP 400 before SSE; no provider call.
+7. Remove the frontier key → local-only normal completion, no 500.
+8. Stop the worker (`modal app stop outfall-worker -y` or container kill)
+   mid-turn → clean error, no crash; redeploy/retry works.
 
-## 12. Failure playbook
+Cross-check: `outfall crossings` and the dashboard agree; the ledger shows
+exactly what crossed (worker-authored briefs only, never the harness
+conversation). Save the crossing list and `README`-style note — no secrets, no
+full private prompts.
 
-| Symptom                | Likely cause                    | Fix                                                                                               |
-| ---------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------- |
-| OOM at start           | 256k KV + weights over the card | lower `--max-model-len`, `--gpu-memory-utilization 0.85`, check the KV dtype                      |
-| OOM on a 256k prefill  | activation spike                | `--max-num-batched-tokens 4096`; `--max-model-len 131072`; retry                                  |
-| tool call is prose/XML | wrong parser or template        | `--tool-call-parser qwen3_xml`, `--enable-auto-tool-choice`, correct revision; inspect raw output |
-| 401                    | key mismatch                    | same `--api-key` in vLLM and `local.apiKey`                                                       |
-| connection refused     | container/tunnel                | `docker logs`, `ss -lntp`, `-p 127.0.0.1:8000:8000`, SSH `-L`                                     |
-| slow                   | power/PCIe/batching             | `nvidia-smi`, `--max-num-seqs`, power limit, prefix caching                                       |
-| download fails         | disk/network                    | `df -h /data`, retry with `--download-dir`; the model is not gated                                |
-| wrong revision served  | cache                           | `docker exec … ls /data/hf`, pin `--revision`, clear the cache                                    |
-| 8000 is public         | bind mistake                    | stop, rebind to 127.0.0.1, firewall, rotate the key                                               |
+------------------------------------------------------------------------
 
-## 13. Teardown
+## 7. Stop, dispose, rotate (do not skip)
 
 ``` bash
-docker stop outfall-worker && docker rm outfall-worker
+modal app stop outfall-worker -y          # stops the Server container; GPU billing ends
+modal app list                            # confirm outfall-worker is stopped
+modal server logs outfall-worker/Server --tail 50   # capture final excerpt first if needed
 ```
 
-If the host held real data: destroy the instance/disk; do not reuse the volume;
-rotate the vLLM and frontier keys. The model is public; the prompts are not.
-`--disable-log-requests` after bring-up; no shell echo of prompts.
+- Keep the HF volume if another run is expected; otherwise delete
+  weights/caches: `modal volume delete outfall-worker-hf --yes` and
+  `modal volume delete outfall-worker-vllm --yes`.
+- Delete the worker Proxy Token when finished:
+  `modal workspace proxy-tokens delete <wk-id> --yes` (list ids with
+  `modal workspace proxy-tokens list`; do not print the secret).
+- Remove the temporary gateway config/token files and
+  `unset OUTFALL_WORKER_TOKEN OUTFALL_GATEWAY_TOKEN` on shared shells. Rotate
+  any frontier key used for the E2E.
+- A `--min-containers 1` deploy is billed until `modal app stop`; never leave it
+  overnight.
+- The box held synthetic/approved prompts in memory; vLLM request logging is off
+  by default in 0.35 (`--enable-log-requests` is opt-in) and uvicorn access log
+  is disabled. Do not add prompt logs. The volume contains only public model
+  weights/caches.
 
-## 14. The five days
+------------------------------------------------------------------------
 
-D0 pre-box: guide route, adapter, baseline, pins, site handoff. D1: bring-up,
-arm 2. D2: arm 3, 256k/32k, scorecard. D3: hybrid E2E. D4: QA, release notes,
-go/no-go. D5: tag, PyPI, page. See `docs/team/plans/2026-12-08-hybrid-beta.md`.
+## 8. Failure playbook
 
-## 15. Go / no-go
+| Symptom                                    | Likely cause                                                        | Fix                                                                                                                                       |
+| ------------------------------------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `401`/`403` from `*.modal.run`             | Proxy Token missing/malformed or RBAC not granted                   | Value must be `wk-….ws-…`; header `Authorization: Bearer …`; check `modal workspace proxy-tokens allow`; never deploy `--unauthenticated` |
+| `503` repeatedly at `/v1/models`           | Server has no warm container (scale-to-zero) or still cold-starting | Wait/retry loop; check `modal server logs`; deploy with `--min-containers 1` for a session (`--scaledown-window 900` otherwise)           |
+| App startup timeout / container terminated | `--startup-timeout` too short or download/model error               | Raise timeout; inspect logs; confirm volume mount `/root/.cache/huggingface` and 31 GB download                                           |
+| `--cmd` unknown argument                   | A vLLM 0.35 flag typo (e.g. removed `--disable-log-requests`)       | Use the exact `--cmd` above; vLLM 0.35 uses `--no-enable-log-requests` default and `--disable-uvicorn-access-log`                         |
+| `invalid tool call parser`                 | Wrong parser for the model                                          | Must be `qwen3_xml` for Qwen3-Coder (not `hermes`)                                                                                        |
+| OOM at start / on 256k prefill             | 256k KV + weights exceeds card                                      | Drop `--max-model-len` to `131072`/`98304`; check `--gpu-memory-utilization`; use 80 GB                                                   |
+| Tool call is prose or XML in `content`     | Missing `--enable-auto-tool-choice` / wrong parser                  | Exact `--cmd` above; inspect `modal server logs`                                                                                          |
+| Scorecard `401`                            | Wrong `--api-key` (must be the Modal proxy token)                   | Same token as the warm-up curl; verify directly                                                                                           |
+| GPU unavailable / quota                    | Modal capacity or workspace limit                                   | Try `--gpu H100,A100-80GB` (with `--kv-cache-dtype auto` on A100); check billing/limits; retry                                            |
+| `connection refused`, wrong model          | Wrong model id or `modelPath`                                       | `modelPath` = `--served-model-name` (`qwen3-coder-30b`); endpoint `${WORKER_URL}/v1`                                                      |
+| Slow responses                             | Cold compile or CPU scheduling                                      | Check `modal server stats`, logs; first requests warm the engine; keep one container warm                                                 |
+| Image changed behaviour                    | Tag drift / cache                                                   | Use the digest above; `--force-build` only if intentionally repulling the tag (never for the measured run)                                |
 
-The worker scorecard green, the hybrid E2E green, the clean wheel + §6 green,
-the site staging green, no P0/P1. If the box arrives after D2, the date moves; a
-boundary-only beta is not the fallback — the lead rejected it. See
-`docs/team/test-plan.md`.
+If the worker revision is not `dcaee4d4dfc5ee71ad501f01f530e5652438fde0` or
+`vllm` is not `0.35.0`, stop — the run is not the pinned worker.
+
+------------------------------------------------------------------------
+
+## 9. Fallback — dedicated rented GPU box (non-Modal)
+
+Use only if Modal capacity/policy is unavailable. Same pins, same evidence. Spec
+summary: 80 GB single-tenant GPU (H100/A100), 32 vCPU / 128 GB RAM, 500 GB NVMe,
+NVIDIA 570+, Docker 27+ with nvidia-container-toolkit, Ubuntu 22.04/24.04,
+private IP + SSH only, **no public 8000**, dedicated/no swap, destroy disk
+after.
+
+``` bash
+# on the box, after nvidia-smi confirms the GPU
+export HF_HOME=/data/hf
+export VLLM_API_KEY="$(openssl rand -hex 24)"   # keep in the password manager, never git
+mkdir -p /data/hf
+docker run -d --name outfall-worker --restart unless-stopped \
+  --gpus all --ipc=host -p 127.0.0.1:8000:8000 -e HF_HOME=/data/hf \
+  -v /data/hf:/data/hf \
+  docker.io/vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56 \
+  Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8 \
+  --revision dcaee4d4dfc5ee71ad501f01f530e5652438fde0 \
+  --served-model-name qwen3-coder-30b \
+  --enable-auto-tool-choice --tool-call-parser qwen3_xml \
+  --max-model-len 262144 --kv-cache-dtype fp8 \
+  --gpu-memory-utilization 0.90 --max-num-seqs 4 --max-num-batched-tokens 8192 \
+  --api-key "$VLLM_API_KEY" --host 0.0.0.0 --port 8000 --disable-uvicorn-access-log
+```
+
+Then from the gateway host: `ssh -N -L 8000:127.0.0.1:8000 user@worker-host` and
+set `baseUrl: "http://127.0.0.1:8000/v1"`, `apiKey: "<VLLM_API_KEY>"`,
+`modelPath: "qwen3-coder-30b"`, `nCtx: 262144`; the checks in §2–§5 are
+identical with that base URL. Never expose 8000 publicly. At the end
+`docker rm -f outfall-worker`, destroy/replace the instance disk, rotate the
+key. For a 24 GB card: same model in 4-bit AWQ/GPTQ, `--max-model-len 32768`,
+`--kv-cache-dtype fp8` on Ada only; claim 32k, not 256k.
+
+------------------------------------------------------------------------
+
+## 10. Evidence bundle to hand back
+
+- [ ] Pins: `modal server info outfall-worker/Server --json` (or instance
+  details for §9), image digest, vLLM version, model revision, GPU,
+  `max_model_len`, KV dtype, parser.
+- [ ] Warm-up response `/v1/models` (`qwen3-coder-30b`) and the native tool-call
+  smoke result.
+- [ ] 256k proof numbers (prompt tokens, answer contains the code,
+  elapsed/TTFT).
+- [ ] `packaging/scorecard-2026-12-16-qwen3-coder-30b-vllm-h100.json` + `.md`,
+  and the `--required` pair; the four bar results stated plainly (including any
+  miss).
+- [ ] `/api/status` worker block (`status=ready`, `modelId`, `contextMax`) and
+  the eight hybrid E2E results with ledger/crossing agreement.
+- [ ] `modal server logs` startup excerpt (no prompts/secrets) and final stop
+  confirmation.
+- [ ] Any deviation from the prepared commands, with the exact error, plus
+  whether the proxy token/volumes were deleted or retained.
+
+QA owns the independent verdict; this runbook does not self-approve. When the
+bundle is green, QA verifies the measured worker number, the hybrid E2E and the
+clean wheel gate (`docs/USER-JOURNEY.md` §6), then the lead updates the release
+evidence. No worker number is published before that verdict.

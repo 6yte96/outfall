@@ -406,9 +406,9 @@ Default agent: Builder (generalist: any task end to end).
 Team: 6yte96 (product lead and supervisor), Architect (stack, contracts, security), Frontend
 Builder (UI, states, SEO surface files), Backend Builder (backend, data, app-level infra, CI
 config), QA (release verdict, independent index verification), SEO Engineer (index diagnosis, SEO
-strategy, SEO file changes), DevOps Engineer (deployment infra, release ops, rollback, incidents),
-Legal & Licensing Steward (entity, license, trademarks, privacy/terms), Maintainer (team config and
-hiring).
+strategy, SEO file changes), DevOps Engineer (deployment infra, Modal cloud workloads, release ops,
+rollback, incidents), Legal & Licensing Steward (entity, license, trademarks, privacy/terms),
+Maintainer (team config and hiring).
 
 Core chain: 6yte96 -> Architect -> Frontend Builder + Backend Builder -> QA -> DevOps -> 6yte96.
 SEO and Legal are cross-cutting point passes. Maintainer is outside the product.
@@ -432,7 +432,7 @@ not a per-project fork.
 | **Backend Builder** | `python/src/outfall/` runtime, router, gateway, privacy, providers, CLI; their tests |
 | **Frontend Builder** | `python/src/outfall/gateway/site/` dashboard SPA; the marketing site is a separate repo |
 | **QA** | `python/tests/`, the privacy corpus, the harness surfaces, the release verdict |
-| **DevOps Engineer** | wheel, PyPI, Codespaces, runner acquisition, release and rollback |
+| **DevOps Engineer** | wheel, PyPI, Codespaces, Modal cloud workloads, runner acquisition, release and rollback |
 | **Legal & Licensing Steward** | entity and ownership register, license and third-party notices, trademarks, privacy/terms drafts, ship-gate evidence |
 | **SEO Engineer** | not used in this repo; `outfall-site` owns the public site |
 | **Maintainer** | global team config; no product code |

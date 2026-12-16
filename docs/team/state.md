@@ -16,99 +16,90 @@ generated:
 
 ## Phase
 
-- 0.3.0 **released** 2026-12-15 (PyPI + GitHub release). The site swap and the
-  measured worker scorecard/E2E remain.
+- 0.3.0 **released** 2026-12-15 (PyPI + GitHub release). The measured worker
+  gate is **prepared for DevOps** (Modal runbook + internal wheel, 2026-12-16);
+  the box run (scorecard, 256k proof, hybrid E2E) is still open.
 
 ## Decisions
 
-- 2026-12-06: `0.3.0`; `v0.2.0` is taken (2026-10-08). Wheel-first, two-week
-  cut, release page leads with install/gate/ledger, site waitlist swaps at T+0.
-- 2026-12-06: bet = data protection, user control, personalized intelligence;
-  training later; cost operational.
-- 2026-12-06: product is an owned agent (worker + memory + constitution +
-  capabilities + receipts), not another router/gateway; base URL first, Pi
-  second; G3 before G4.
-- 2026-12-07: Linux/vLLM/Qwen3-Coder-30B-A3B (256k), Mac/MLX; Windows out;
-  mistral.rs portable; llama.cpp rejected; Freehand G3, Logits optional.
-- 2026-12-08: own boundary/hybrid/base URL/gate/ledger/receipt; integrate Pi,
-  Songe, vLLM/Qwen; Logits optional; component freeze.
-- 2026-12-08: Interoperable Context validates portable skills/docs, leaves
-  memories out; Outfall owns portable memory/rules/receipts; 0.4.0 export.
-- 2026-12-08: 0.3.0 = **Hybrid Beta** with a proper worker; Pi package/Songe/
-  context export = 0.4.0; phi4-mini 37.5 % is the demo baseline.
-- 2026-12-08: worker = Qwen3-Coder-30B-A3B-FP8/vLLM 0.35.0; 256k@80 GB,
-  16–32k@24 GB; rented host = **trust boundary** (ADR-001, threat-model,
-  runbook).
-- 2026-12-09: 0.3.0 scope frozen: hybrid in; learning/context export/Pi
-  package/managed runners out; scorecard is a gate; tag moves if it moves.
-- 2026-12-09: package `83ddcc7` — LICENSE, public URLs, twine PASS, 1,040 tests;
-  Pi CLI = harness; `pi-outfall` extension (no fork).
-- 2026-12-09: free-model E2E (OpenRouter): tool/guide/delegate pass, tool-turn
-  delegate fallback; paid target 402; GPU justified.
-- 2026-12-09: Pi prompt overlay (outfall section; no customPrompt) verified;
-  Groq Qwen3.8-27B (not 25B): simple/guide pass, tool 429, 128k 413. Provider UA
-  fix `1c1cec0`; extension `f7fabac`.
-- 2026-12-09: launch evidence brief; novel core = worker-authored payload +
-  fail-closed ledger; no first/zero-leak/80% claims.
+- 2026-12-06: `0.3.0`; the product is an owned agent (worker + boundary +
+  receipts), not a router/gateway; base URL first, Pi second; vLLM/Qwen3-Coder
+  target, Mac/MLX later.
+- 2026-12-08: worker host = **trust boundary** (ADR-001, threat-model); a rented
+  host must be dedicated/controlled; synthetic or approved data only.
+- 2026-12-09: 0.3.0 scope frozen; Pi package/Songe/context export and managed
+  runner UI are 0.4.0; the worker scorecard is the release gate.
+- 2026-12-09: consult lives at the Outfall layer (`outfall_consult`); Pi is a
+  reference harness via extension, not a fork.
+- 2026-12-15: 0.3.0 published; engine relicensed Apache-2.0 for the next release
+  (0.3.0 stays MIT); open source fixed; no patent filing.
+- 2026-12-16: managed engine order **vLLM first** (`provider: "openai"`, runner
+  `core/runners/vllm.py`), **llama.cpp second** (`provider: "completions"`);
+  Ollama stays `outfall init`'s zero-install compatibility host. Worker probes
+  send `local.apiKey`.
+- 2026-12-16: cloud GPU path = **Modal Server** with pinned vLLM image digest +
+  model revision, Modal Proxy Token auth, `--min-containers 1` for the session
+  then stop; dedicated H100 box kept as fallback.
 
 ## Constraints
 
-- Public claims trace to `docs/STATUS.md`, `docs/DEMO.md`, or a verdict; no
-  waitlist on the release page; no `v0.3.0` tag before the wheel verdict and the
-  PyPI publisher.
-- Site = separate repo, handoffs only. No public vLLM port; the worker host is
-  inside the trust boundary.
-- A decision model runs worker-side only, never remotely.
+- No public worker port; Modal Server auth stays on (never `--unauthenticated`;
+  never shared GPU).
+- Trust boundary: a rented worker sees the private task; synthetic/approved data
+  only; destroy the volume/disk; rotate keys.
+- Pins: model revision `dcaee4d4dfc5ee71ad501f01f530e5652438fde0`; image
+  `vllm/vllm-openai` index digest `sha256:626d4b…`; vLLM 0.35.0; parser
+  `qwen3_xml`; KV `fp8`; 262144 on 80 GB, 32k on 24 GB only.
+- Do not publish a worker number before QA verdict; runtime labels required.
+- PyPI `0.3.0` predates the vLLM runner and is MIT; use the internal wheel path.
 
 ## Changed
 
-- 2026-12-09: code `d4a6a3e` — guide route, private refusal (marker/
-  defaultPrivate, stream/non-stream), catalog dedupe, OpenAI eval adapter; 1,037
-  tests.
-- 2026-12-09: package `83ddcc7` (license/URLs/twine, 1,040 tests); Pi extension
-  `pi-outfall` at `~/.pi/agent/extensions` (own repo `e174765`).
-- 2026-12-09: provider UA fix `1c1cec0` (Groq/Cloudflare); Pi prompt overlay
-  `f7fabac` (outfall section, tools preserved); 1,041 tests.
-- Docs: ADR-001, contracts, threat-model, test-plan, the 0.3.0 plan, the worker
-  runbook; scope lock rewritten 2026-12-09; site/PyPI handoffs.
-- 2026-12-09: snapshot at
-  `/home/byte/Area_51/out-fall/outfall-plan-archive/2026-12-09/`; code/package
-  committed; warm-up kit in `~/6yte96/projects/outfall/warmup/`.
+- 2026-12-16: `2cc4cbf` feat(runner) + `0c7ab90` integrate + `4c34ac3` auth:
+  vLLM engine 1 / llama.cpp engine 2, wizard/dashboard/API, worker probes carry
+  `local.apiKey` (Modal/vLLM auth), tests.
+- 2026-12-16: runbook `docs/team/operations/runbooks/worker-host.md` updated
+  with the Modal Server path, wiring, scorecard, E2E, cleanup, failure playbook;
+  handoff `product/handoffs/2026-12-16-gpu-worker-modal-handoff.md`.
+- 2026-12-16: internal build `python/dist/outfall-0.3.0-py3-none-any.whl` sha256
+  `6fef717d…7358b`; sdist sha256 `2a865a6c…3ab720`; twine PASS.
+- 2026-12-15: 0.3.0 published; CI fixed; docs say local-first AI agent with a
+  frontier boundary; license notes.
 
 ## Tests
 
-- 1,041 pytest passed (2026-12-09, 62.7 s); ruff + mypy strict clean.
-- QA code-shot **SHIP**; package report `packaging/REPORT-0.3.0.md`; Pi
-  extension loaded on 1.6.0 and exercised against a live gateway.
-- Free-model E2E: Pi tool turn read/execute/summarize; guide ask 168/168;
-  delegate 553/553 (~130 s); tool-turn delegate fallback; free 429s.
-- Pi overlay sections verified; Groq Qwen3.8-27B simple/guide pass; tool 429;
-  128k 413 (Groq body limit).
+- 1,114 pytest passed (2026-12-16); ruff clean; mypy strict clean (90 files).
+- Clean venv wheel check: `outfall --help`; `VllmRunner` + `LlamaCppRunner`
+  import; version 0.3.0; `twine check` PASS on wheel and sdist.
+- vLLM worker config builds via `Outfall._build_local`; forwards tools and
+  relays native `tool_calls` with Bearer proxy token; worker probes carry
+  `local.apiKey`; snapshot order vLLM then llama.cpp.
 
 ## Risks
 
-- PyPI 404; full §6 needs the worker host; site still waitlist.
-- Worker host **not here on Dec 9**; 80 GB for 256k, 24 GB only 16–32k; a rented
-  host moves the private context off-machine (`threat-model.md`); the scorecard
-  is the critical path. If not serving by Dec 10, the tag moves.
-- Pi provider in `~/.pi` still lists router/local; rerun `outfall connect pi`
-  with the current base URL to add guide.
-- Groq Qwen3.8-27B: TPM 429, 413 body; 128k needs GPU/higher tier; 25B not
-  offered. Free APIs are rate-limited; the exact Qwen target is paid.
+- Worker gate unmeasured: scorecard, 256k proof, hybrid E2E need the cloud GPU
+  run; `--min-containers 1` H100 is billable until `modal app stop`.
+- 256k needs 80 GB + fp8; 24 GB = 32k only; A100 uses `--kv-cache-dtype auto`.
+- vLLM 0.35 flags changed: `--disable-log-requests` is gone; request logging is
+  off by default; use `--disable-uvicorn-access-log`.
+- Modal Provider must be checked: auth/billing/capacity; Proxy Token secret
+  never in repo/logs.
 
 ## Next
 
-- **0.3.0 (now):** the worker box for the scorecard and the hybrid E2E; the
-  consult tool is in (`outfall_consult`, router-intercepted); §6 on a clean
-  host; PyPI/site/tag only after the verdict. **Date rule:** the box not serving
-  by Dec 10 → the tag moves, the scope does not.
-- **Then:** 0.4.0 Pi package/Songe/context export; 0.5 training + dataset +
-  knowledge box; **decision model last** (local only, never remote).
+- **DevOps (now):** execute the runbook — Modal deploy §2, warm/verify §3, wire
+  §4, scorecard §5, hybrid E2E §6, stop/cleanup §7, evidence §10. Handoff lists
+  artifacts, pins and hard stops.
+- **QA:** independent verdict on the returned evidence (scorecard, E2E, clean
+  wheel); no worker number published before it.
+- **Then:** 0.4.0 (Pi package, Songe, context export); 0.5 training + dataset;
+  decision model last (local only, never remote).
 
 ## Approval
 
-- Lead direction 2026-12-09: 0.3.0 scope frozen; hybrid + proper worker in; the
-  date is conditional on the worker gate.
+- Lead 2026-12-09: 0.3.0 scope frozen; hybrid + proper worker in.
+- Lead 2026-12-15: "You can tag now" → v0.3.0 published.
+- Lead 2026-12-16: prepare the Modal cloud GPU worker path for DevOps.
 
 ## Gates
 <!-- Four fixed rows. Update Decision, Date, and Evidence in place. Never add a row. -->
@@ -123,39 +114,14 @@ generated:
 ## History
 <!-- Newest first. Keep the newest 20. Rewrite this section; never append a second one. -->
 
-- 2026-12-09: research — prior art, validity, impact, claim matrix;
-  brief-quality ablation is the load-bearing test.
-- 2026-12-09: production package 1,040 tests, twine PASS; Pi extension
-  `pi-outfall` tested; free-model E2E: tool/guide/delegate pass, tool-turn
-  delegate falls back, GPU justified.
-- 2026-12-09: Pi prompt overlay; Groq Qwen3.8-27B simple/guide pass, tool 429,
-  128k 413; provider UA fix.
-- 2026-12-12: roadmap: 0.3.0 hybrid → 0.4–0.5 training/dataset/knowledge box →
-  decision model last (local only).
-- 2026-12-14: escalation research (`research/reliable-frontier-escalation.md`):
-  objective failure (tests/lint/schema) is the primary trigger, not the worker's
-  DELEGATE; packaged brief; one frontier call per task. Warm-up priming = A/B
-  only; mention-trigger = suggestion, never auto-call.
-- 2026-12-09: remote worker config clarified — worker in Outfall `local` (trust
-  boundary), Pi only points at Outfall.
-- 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook;
-  pre-box plan (guide route, eval adapter, Pi recipe).
-- 2026-12-07: Logits = provider/training partner, not runner; zero-retention;
-  export boundary applies.
-- 2026-12-07: Logits read; grab list (trust labels, export, evidence,
-  calls/task, shadow/rollback, benchmark-as-code); story = owned agent vs model
-  factory.
-- 2026-12-08: Songe evaluated (Apache-2.0/Python): local continual-learning
-  proxy, pi/opencode, vLLM/llama.cpp/MLX; fills personalization gap; roadmap
-  points at the hybrid. G0/prototype stalled; integrate vs compete.
-- 2026-12-08: 0.3.0 Hybrid Beta + proper worker (vLLM/Qwen3-Coder-30B-A3B);
-  5-day sprint, target Dec 12.
-- 2026-12-07: model/OS/runner brief; runner packaging (mistral.rs portable, vLLM
-  target; llama.cpp rejected after demo); Freehand evaluated as G3 candidate,
-  not reference.
-- 2026-12-07: target stack recommended (Linux/vLLM/Qwen3-Coder-30B-A3B 256k;
-  Mac/MLX/Qwen3.8-27B); bake-off at G0.
-- 2026-12-06: 0.3.0 wheel-first prep; PRs merged; wheel clean-installed/demo;
-  pypi env; publisher pending.
-- 2026-12-15: 0.3.0 published: PyPI + GitHub release `v0.3.0`; CI fixed first
-  (dataset generation, publish-job permissions).
+- 2026-12-16: vLLM engine 1 / llama.cpp engine 2, auth probes, Modal runbook +
+  internal wheel prepared for DevOps; worker scorecard/E2E still open.
+- 2026-12-15: 0.3.0 published (PyPI + GitHub release); CI fixed; engine
+  relicensed Apache-2.0 for future releases; legal/license notes.
+- 2026-12-14: escalation research — objective failure beats self-report; two
+  models enough; measure task success; warm-up A/B only.
+- 2026-12-09: 0.3.0 scope frozen; `outfall_consult` at Outfall layer; QA SHIP.
+- 2026-12-09: Pi prompt overlay; free-model E2E evidence; proper worker gate.
+- 2026-12-08: ADR-001 worker stack; remote-host threat model; worker runbook.
+- 2026-12-08: 0.3.0 Hybrid Beta; Songe evaluation; roadmap 0.4/0.5.
+- 2026-12-07: model/OS/runner brief (vLLM target, llama.cpp demo only).

@@ -14,6 +14,7 @@ One project, one production surface.
 
 ## Runbooks
 
-- [Worker host — vLLM / Qwen3-Coder-30B-A3B](operations/runbooks/worker-host.md)
+- [Worker host — Modal cloud GPU / dedicated H100, vLLM /
+  Qwen3-Coder-30B-A3B](operations/runbooks/worker-host.md)
 
 ## Incidents
