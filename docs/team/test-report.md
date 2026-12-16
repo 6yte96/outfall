@@ -9,21 +9,21 @@ date: 2026-12-16
 
 **Verdict: SHIP.**
 
-The initial NO-SHIP blockers (P0 private prose `ASK` crossing, P1 `model: "local"`
-prose `ASK` / tool-turn auto-ask crossing, P2 `crossed=false` on teacher
-crossings, P2 docs claims) are **closed** in the working-tree candidate. I
-re-attacked the repaired paths from the live tree with my own hermetic direct
-and gateway harnesses (not just the repo tests), re-ran the full gates, and
-re-verified the new wheel/sdist from clean venvs. No open P0/P1 remains. The
-release is still **uncommitted/unpublished** — tag `v0.3.1`, PyPI publish and the
-founder-owned visibility/site actions are pending, and the new artifact hash has
-not been live-tested on Modal (the ASK guards are hermetic; the prior H100
-recheck on wheel `0542c3c2…` remains historical).
+The initial NO-SHIP blockers (P0 private prose `ASK` crossing, P1
+`model: "local"` prose `ASK` / tool-turn auto-ask crossing, P2 `crossed=false`
+on teacher crossings, P2 docs claims) are **closed** in the working-tree
+candidate. I re-attacked the repaired paths from the live tree with my own
+hermetic direct and gateway harnesses (not just the repo tests), re-ran the full
+gates, and re-verified the new wheel/sdist from clean venvs. No open P0/P1
+remains. The release is still **uncommitted/unpublished** — tag `v0.3.1`, PyPI
+publish and the founder-owned visibility/site actions are pending, and the new
+artifact hash has not been live-tested on Modal (the ASK guards are hermetic;
+the prior H100 recheck on wheel `0542c3c2…` remains historical).
 
-**Base:** branch `release/0.3.0`, HEAD `c476e0f`, uncommitted working tree
-(30 modified + untracked files; no commit/tag created). **Environment:** Linux,
-Python 3.12.14, pytest 9.1.1, FastAPI 0.141.1, pydantic 2.13.4, httpx 0.28.1,
-uv 0.13.7. All checks below were re-run by QA from the artifacts; pytest is
+**Base:** branch `release/0.3.0`, HEAD `c476e0f`, uncommitted working tree (30
+modified + untracked files; no commit/tag created). **Environment:** Linux,
+Python 3.12.14, pytest 9.1.1, FastAPI 0.141.1, pydantic 2.13.4, httpx 0.28.1, uv
+0.13.7. All checks below were re-run by QA from the artifacts; pytest is
 hermetic. Read-only network checks: PyPI JSON, `gh repo view`, Modal list
 commands.
 
@@ -32,28 +32,33 @@ commands.
 ### Direct router harness (`/tmp/opencode/qa031/probe_direct.py`, fresh temp dirs)
 
 - **Private prose `ASK`, `target` = `auto` and `worker-only`**: `FakeLocal`
-  replies `ASK {"goal":"Plan the private acquisition ... ada@acme.example", ...}`;
-  teacher configured. Both modes → `remote.calls == 0`, 1 local turn, `private
-  is True`, `crossed is False`, result text is the private fallback (no `ASK`,
-  no `goal`, no `Acme` text), `crossings.jsonl` **0 lines**, `audit.jsonl` **0
-  lines**, no `ask_sent`/`ask_result`/`crossing_recorded` events.
-- **`model: "local"` and worker id (`fake-1.5b` via `resolve_model` → `to_target`)
-  prose `ASK`**: `remote.calls == []`, 1 local turn, `crossed is False`,
-  `fallback` event, no `error` event, result text is `LOCAL_ONLY_FALLBACK` (no
-  `ASK`/goal leak), **0 crossing / 0 audit rows**.
-- **Tool turn `model: "local"` and worker id + `teacher.autoAsk: "on-tool-error"`
-  + failed tool result**: `remote.calls == []`, worker's answer returned
-  unchanged, `crossed is False`, **0 crossing / 0 audit rows**, no ask/crossing
+  replies
+  `ASK {"goal":"Plan the private acquisition ... ada@acme.example", ...}`;
+  teacher configured. Both modes → `remote.calls == 0`, 1 local turn,
+  `private is True`, `crossed is False`, result text is the private fallback (no
+  `ASK`, no `goal`, no `Acme` text), `crossings.jsonl` **0 lines**,
+  `audit.jsonl` **0 lines**, no `ask_sent`/`ask_result`/`crossing_recorded`
   events.
+- **`model: "local"` and worker id (`fake-1.5b` via `resolve_model` →
+  `to_target`) prose `ASK`**: `remote.calls == []`, 1 local turn,
+  `crossed is False`, `fallback` event, no `error` event, result text is
+  `LOCAL_ONLY_FALLBACK` (no `ASK`/goal leak), **0 crossing / 0 audit rows**.
+- \*\*Tool turn `model: "local"` and worker id +
+  `teacher.autoAsk: "on-tool-error"`
+  - failed tool result\*\*: `remote.calls == []`, worker's answer returned
+    unchanged, `crossed is False`, **0 crossing / 0 audit rows**, no
+    ask/crossing events.
 - **Normal router prose auto-ask (non-private)**: 1 teacher call, 2 local turns,
-  `crossed is True`, `crossing` summary `{kind: ask, provider: deepseek, model:
-  deepseek-chat}`, **2 crossing rows** (prepared + result), audit rows written,
-  `ask_sent` event. **Cache attack:** a second identical ask on the same router
-  made no additional teacher call (total 1), reported `crossed is False`, and
-  left crossing rows at 2 — no false crossing on the knowledge/cache hit.
-- **Normal router tool-turn auto-ask** (`recovery` messages + `autoAsk:
-  on-tool-error`): 1 teacher call, `helped is True`, `crossed is True`,
-  `crossing.kind == "ask"`, 2 crossing rows, worker's local answer returned.
+  `crossed is True`, `crossing` summary
+  `{kind: ask, provider: deepseek, model: deepseek-chat}`, **2 crossing rows**
+  (prepared + result), audit rows written, `ask_sent` event. **Cache attack:** a
+  second identical ask on the same router made no additional teacher call (total
+  1), reported `crossed is False`, and left crossing rows at 2 — no false
+  crossing on the knowledge/cache hit.
+- **Normal router tool-turn auto-ask** (`recovery` messages +
+  `autoAsk: on-tool-error`): 1 teacher call, `helped is True`,
+  `crossed is True`, `crossing.kind == "ask"`, 2 crossing rows, worker's local
+  answer returned.
 - **Allowed paths retained:** user-triggered `target={"mode":"ask"}` calls the
   teacher once, text starts `[teacher deepseek/deepseek-chat]`, 2 crossing rows;
   private + ask returns status 400 `private mode forbids the teacher path` with
@@ -68,8 +73,8 @@ commands.
 
 - `model: "local"` and worker id `fake-1.5b`, prose `ASK`, **non-stream and
   stream** on `/v1/chat/completions`: HTTP **200**, local fallback text, no
-  `ASK`/goal leak, no error frame/object, `[DONE]` on stream, 0 teacher calls,
-  0 crossing/audit rows.
+  `ASK`/goal leak, no error frame/object, `[DONE]` on stream, 0 teacher calls, 0
+  crossing/audit rows.
 - `x-outfall-private: true` + `model: "router"` and `model: "local"`, prose
   `ASK`, **non-stream and stream**: HTTP **200**, private fallback text, no
   `ASK`/goal leak, `outfall.crossed` false on non-stream, `[DONE]` and no error
@@ -84,10 +89,11 @@ commands.
 ### Regression tests and suite
 
 - Targeted subset (`ask_test.py`, `gateway_test.py`, `relay_help_test.py`,
-  `router_test.py`, `consult_tool_test.py`, `hybrid_surface_test.py`):
-  **138 passed** in 10.89 s. Includes the new P0/P1 tests
+  `router_test.py`, `consult_tool_test.py`, `hybrid_surface_test.py`): **138
+  passed** in 10.89 s. Includes the new P0/P1 tests
   (`test_private_prose_ask_never_reaches_teacher_or_ledger` parameterized
-  `auto`/`worker-only`, `test_forced_local_prose_ask_never_reaches_teacher_or_ledger`,
+  `auto`/`worker-only`,
+  `test_forced_local_prose_ask_never_reaches_teacher_or_ledger`,
   `test_forced_local_tool_turn_auto_ask_never_reaches_teacher`,
   `test_local_model_prose_ask_never_crosses_through_gateway`,
   `test_auto_ask_marks_result_crossed_when_teacher_called`) and the updated
@@ -95,42 +101,43 @@ commands.
 
 ## Gate table (new artifact)
 
-| Gate | Result | Command / evidence |
-|---|---|---|
-| Full suite | PASS | `cd python && uv run pytest -q` → **1131 passed, 1 warning in 76.72s** (the warning is the pre-existing Starlette/httpx deprecation). |
-| Lint | PASS | `uv run ruff check src tests tools` → `All checks passed!` |
-| Types | PASS | `uv run mypy src` → `Success: no issues found in 90 source files` (strict 90 files). |
-| Lock | PASS | `uv lock --check` → `Resolved 102 packages in 6ms` (exit 0). |
-| Whitespace | PASS | `git diff --check` → no output (exit 0). |
-| Artifact hashes | PASS | `python/dist/outfall-0.3.1-py3-none-any.whl` sha256 `87c1d35bb299c6f4b0d49b56e1fc0cbc067e302a70377b6065ad5c46011530c6`; `outfall-0.3.1.tar.gz` sha256 `ff6d0aa6739e3ca7d7ed017691667d5648402f89e84ef7f8166b36965791710c` — both match the new hashes given to QA (old `0542c3c2` was the forced-local live-recheck wheel only). |
-| Twine | PASS | `uvx twine check python/dist/outfall-0.3.1-py3-none-any.whl python/dist/outfall-0.3.1.tar.gz` → PASSED both. |
-| Wheel contents | PASS | 100 files; `outfall/py.typed`, `gateway/site/{index.html,app.js,styles.css}`, `dist-info/licenses/{LICENSE,NOTICE}` present; no `tests/`, `tools/`, `__pycache__`, `.pyc`. |
-| Sdist contents | PASS | 100 entries; includes `outfall-0.3.1/LICENSE`, `NOTICE`, dashboard assets; no `tests/`/`tools/`/`__pycache__`. |
-| Clean venv — wheel | PASS | Fresh `uv venv /tmp/opencode/qa031/venv-wheel2 --python 3.12`; installed wheel path only; from `/tmp/opencode/qa031` `outfall --help` OK; `outfall.__version__` and metadata `Version` = `0.3.1`; `License-Expression: Apache-2.0`; `License-File: ['LICENSE','NOTICE']`; dashboard assets + `py.typed` readable. |
-| Clean venv — sdist | PASS | Fresh `/tmp/opencode/qa031/venv-sdist2`; `outfall --help` OK; version `0.3.1`, `License-Expression: Apache-2.0`. |
-| License files | PASS | `cmp python/LICENSE LICENSE` and `cmp python/NOTICE NOTICE` both identical. |
-| Version consistency | PASS | `python/pyproject.toml` 0.3.1, `src/outfall/__init__.py` fallback 0.3.1, dashboard `index.html` `v0.3.1`, `python/uv.lock` outfall 0.3.1; wheel METADATA `Version: 0.3.1`, `License-Expression: Apache-2.0`. |
-| Tags / PyPI / repo | PASS (expected pre-publish) | `git tag --list v0.3.1` empty; PyPI JSON latest `0.3.0`, releases only `0.3.0`, both files `yanked: true` (reason `wrong`), no `0.3.1`; `gh repo view`: `6yte96/outfall`, `PRIVATE`. |
-| Modal cleanup (read-only) | PASS | `modal app list --json`: **5 `outfall-worker` apps, all `stopped`**; `modal container list`: no active containers; `modal workspace proxy-tokens list`: empty; `modal volume list`: only retained `outfall-qwen4-hf` and `outfall-qwen4-vllm`. No new spend/resources during QA. |
-| Secrets scan | PASS | No real `wk-…`/`ws-…`/`sk-…` token values or Bearer tokens in changed docs/tests/tools/evidence/release notes. Only pre-existing test fixtures/placeholders (`sk-test-123456` in `gateway_test.py:720,727`, `sk-x`, etc.); no secrets printed. |
-| Docs counts/claims | PASS (one residual P3 note) | `README.md`, `python/README.md`, `docs/STATUS.md`, `docs/team/releases/0.3.1.md`, `product/releases/2026-12-16-release-notes-0.3.1.md`, runbook, `product.md`, `state.md` all say **1,131** tests; no stale `1,125` except historical handoff. `docs/team/state.md` gates now `deploy: pending`, `ship: pending`, phase says re-review pending — correct for lead to finalize after this SHIP. |
-| Release workflow | PASS (reviewed, unchanged) | `.github/workflows/release.yml` still validates tag `v0.3.1` vs pyproject and publishes via trusted publishing; no `v0.3.1` tag yet. |
+| Gate                      | Result                      | Command / evidence                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Full suite                | PASS                        | `cd python && uv run pytest -q` → **1131 passed, 1 warning in 76.72s** (the warning is the pre-existing Starlette/httpx deprecation).                                                                                                                                                                                                                                                          |
+| Lint                      | PASS                        | `uv run ruff check src tests tools` → `All checks passed!`                                                                                                                                                                                                                                                                                                                                     |
+| Types                     | PASS                        | `uv run mypy src` → `Success: no issues found in 90 source files` (strict 90 files).                                                                                                                                                                                                                                                                                                           |
+| Lock                      | PASS                        | `uv lock --check` → `Resolved 102 packages in 6ms` (exit 0).                                                                                                                                                                                                                                                                                                                                   |
+| Whitespace                | PASS                        | `git diff --check` → no output (exit 0).                                                                                                                                                                                                                                                                                                                                                       |
+| Artifact hashes           | PASS                        | `python/dist/outfall-0.3.1-py3-none-any.whl` sha256 `87c1d35bb299c6f4b0d49b56e1fc0cbc067e302a70377b6065ad5c46011530c6`; `outfall-0.3.1.tar.gz` sha256 `ff6d0aa6739e3ca7d7ed017691667d5648402f89e84ef7f8166b36965791710c` — both match the new hashes given to QA (old `0542c3c2` was the forced-local live-recheck wheel only).                                                                |
+| Twine                     | PASS                        | `uvx twine check python/dist/outfall-0.3.1-py3-none-any.whl python/dist/outfall-0.3.1.tar.gz` → PASSED both.                                                                                                                                                                                                                                                                                   |
+| Wheel contents            | PASS                        | 100 files; `outfall/py.typed`, `gateway/site/{index.html,app.js,styles.css}`, `dist-info/licenses/{LICENSE,NOTICE}` present; no `tests/`, `tools/`, `__pycache__`, `.pyc`.                                                                                                                                                                                                                     |
+| Sdist contents            | PASS                        | 100 entries; includes `outfall-0.3.1/LICENSE`, `NOTICE`, dashboard assets; no `tests/`/`tools/`/`__pycache__`.                                                                                                                                                                                                                                                                                 |
+| Clean venv — wheel        | PASS                        | Fresh `uv venv /tmp/opencode/qa031/venv-wheel2 --python 3.12`; installed wheel path only; from `/tmp/opencode/qa031` `outfall --help` OK; `outfall.__version__` and metadata `Version` = `0.3.1`; `License-Expression: Apache-2.0`; `License-File: ['LICENSE','NOTICE']`; dashboard assets + `py.typed` readable.                                                                              |
+| Clean venv — sdist        | PASS                        | Fresh `/tmp/opencode/qa031/venv-sdist2`; `outfall --help` OK; version `0.3.1`, `License-Expression: Apache-2.0`.                                                                                                                                                                                                                                                                               |
+| License files             | PASS                        | `cmp python/LICENSE LICENSE` and `cmp python/NOTICE NOTICE` both identical.                                                                                                                                                                                                                                                                                                                    |
+| Version consistency       | PASS                        | `python/pyproject.toml` 0.3.1, `src/outfall/__init__.py` fallback 0.3.1, dashboard `index.html` `v0.3.1`, `python/uv.lock` outfall 0.3.1; wheel METADATA `Version: 0.3.1`, `License-Expression: Apache-2.0`.                                                                                                                                                                                   |
+| Tags / PyPI / repo        | PASS (expected pre-publish) | `git tag --list v0.3.1` empty; PyPI JSON latest `0.3.0`, releases only `0.3.0`, both files `yanked: true` (reason `wrong`), no `0.3.1`; `gh repo view`: `6yte96/outfall`, `PRIVATE`.                                                                                                                                                                                                           |
+| Modal cleanup (read-only) | PASS                        | `modal app list --json`: **5 `outfall-worker` apps, all `stopped`**; `modal container list`: no active containers; `modal workspace proxy-tokens list`: empty; `modal volume list`: only retained `outfall-qwen4-hf` and `outfall-qwen4-vllm`. No new spend/resources during QA.                                                                                                               |
+| Secrets scan              | PASS                        | No real `wk-…`/`ws-…`/`sk-…` token values or Bearer tokens in changed docs/tests/tools/evidence/release notes. Only pre-existing test fixtures/placeholders (`sk-test-123456` in `gateway_test.py:720,727`, `sk-x`, etc.); no secrets printed.                                                                                                                                                 |
+| Docs counts/claims        | PASS (one residual P3 note) | `README.md`, `python/README.md`, `docs/STATUS.md`, `docs/team/releases/0.3.1.md`, `product/releases/2026-12-16-release-notes-0.3.1.md`, runbook, `product.md`, `state.md` all say **1,131** tests; no stale `1,125` except historical handoff. `docs/team/state.md` gates now `deploy: pending`, `ship: pending`, phase says re-review pending — correct for lead to finalize after this SHIP. |
+| Release workflow          | PASS (reviewed, unchanged)  | `.github/workflows/release.yml` still validates tag `v0.3.1` vs pyproject and publishes via trusted publishing; no `v0.3.1` tag yet.                                                                                                                                                                                                                                                           |
 
 ## Initial findings — closure status
 
-| Initial finding | Status | Independent evidence |
-|---|---|---|
-| **[P0] Private prose `ASK` crosses to teacher/provider and writes crossing/audit rows** | **CLOSED** | `_auto_ask` now guards `state.private or state.worker_only` (`router.py` ~3389-3402) and returns None; `_chat_messages` private branch before worker-only returns private fallback. Direct + gateway (non-stream/stream, `auto`/`worker-only`) probes: 0 teacher calls, 0 crossing/audit rows, no ASK/goal leak, private result; new tests in `ask_test.py` and `gateway_test.py` pass. |
-| **[P1] `model: "local"` / worker id prose `ASK` and tool-turn `autoAsk` cross teacher** | **CLOSED** | `_auto_ask` guard + `_relay_guide` refuses `forced_local` (now computed before `_relay_guide` in `_relay_local`). Direct + gateway probes for `model: local` and `fake-1.5b`: prose non-stream/stream 200 local fallback, 0 calls/rows; tool turn with `autoAsk: on-tool-error` + failed tool result: 0 calls/rows, worker answer returned, `crossed=False`. New tests pass. |
-| **[P2] Normal auto-ask reported `crossed=false` despite a teacher crossing** | **CLOSED** | `_ask_help` success returns `crossed: True` + `crossing` summary; `_auto_ask` copies onto recovered `ChatResult`; `_relay_guide`/`_relay_local` propagate guide/consult crossing. Direct normal auto-ask probe: 1 call, `crossed is True`, crossing summary kind `ask`, 2 rows, audit rows; cached second ask: total calls 1, second `crossed False`, rows still 2. Normal relay guide probe and updated `relay_help_test.py`: `helped=True`, `crossed=True`, crossing summary, 2 rows. |
-| **[P2] Public docs stated private/local never cross / stale auto-ask wording** | **CLOSED** | README Mode 1 now lists three entry points and private/local exclusions; `python/README.md`, `docs/STATUS.md` private/local rows, `docs/HARNESS-INTEGRATION.md` local row, `docs/WORKER-MODES.md`, `docs/team/contracts.md` model/errors/limits rows, `docs/team/test-plan.md` §5, `ADR-002`, `docs/team/releases/0.3.1.md` updated; claims match probes. Minor residual `docs/WHAT-IS-OUTFALL.md` wording noted below (P3, non-blocking). |
-| **[P3] Stale scorecard title / E2E wording** | **CLOSED (generator) / residual note** | `python/tools/score_worker.py:176` now emits `# Worker scorecard {OUTFALL_VERSION}`; test-plan/ADR-002/release-note E2E precision fixed. The already-generated 2026-12-16 raw MDs keep `# Worker scorecard 0.3.0` as historical artifacts (acceptable residual P3), and the tool's default output paths still say `scorecard-0.3.0`/`SCORECARD-0.3.0.md` (minor, fix opportunistically). |
+| Initial finding                                                                         | Status                                 | Independent evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **[P0] Private prose `ASK` crosses to teacher/provider and writes crossing/audit rows** | **CLOSED**                             | `_auto_ask` now guards `state.private or state.worker_only` (`router.py` ~3389-3402) and returns None; `_chat_messages` private branch before worker-only returns private fallback. Direct + gateway (non-stream/stream, `auto`/`worker-only`) probes: 0 teacher calls, 0 crossing/audit rows, no ASK/goal leak, private result; new tests in `ask_test.py` and `gateway_test.py` pass.                                                                                                 |
+| **[P1] `model: "local"` / worker id prose `ASK` and tool-turn `autoAsk` cross teacher** | **CLOSED**                             | `_auto_ask` guard + `_relay_guide` refuses `forced_local` (now computed before `_relay_guide` in `_relay_local`). Direct + gateway probes for `model: local` and `fake-1.5b`: prose non-stream/stream 200 local fallback, 0 calls/rows; tool turn with `autoAsk: on-tool-error` + failed tool result: 0 calls/rows, worker answer returned, `crossed=False`. New tests pass.                                                                                                            |
+| **[P2] Normal auto-ask reported `crossed=false` despite a teacher crossing**            | **CLOSED**                             | `_ask_help` success returns `crossed: True` + `crossing` summary; `_auto_ask` copies onto recovered `ChatResult`; `_relay_guide`/`_relay_local` propagate guide/consult crossing. Direct normal auto-ask probe: 1 call, `crossed is True`, crossing summary kind `ask`, 2 rows, audit rows; cached second ask: total calls 1, second `crossed False`, rows still 2. Normal relay guide probe and updated `relay_help_test.py`: `helped=True`, `crossed=True`, crossing summary, 2 rows. |
+| **[P2] Public docs stated private/local never cross / stale auto-ask wording**          | **CLOSED**                             | README Mode 1 now lists three entry points and private/local exclusions; `python/README.md`, `docs/STATUS.md` private/local rows, `docs/HARNESS-INTEGRATION.md` local row, `docs/WORKER-MODES.md`, `docs/team/contracts.md` model/errors/limits rows, `docs/team/test-plan.md` §5, `ADR-002`, `docs/team/releases/0.3.1.md` updated; claims match probes. Minor residual `docs/WHAT-IS-OUTFALL.md` wording noted below (P3, non-blocking).                                              |
+| **[P3] Stale scorecard title / E2E wording**                                            | **CLOSED (generator) / residual note** | `python/tools/score_worker.py:176` now emits `# Worker scorecard {OUTFALL_VERSION}`; test-plan/ADR-002/release-note E2E precision fixed. The already-generated 2026-12-16 raw MDs keep `# Worker scorecard 0.3.0` as historical artifacts (acceptable residual P3), and the tool's default output paths still say `scorecard-0.3.0`/`SCORECARD-0.3.0.md` (minor, fix opportunistically).                                                                                                |
 
 ## Residual non-blocking notes
 
-- **Historical scorecard MD title / default paths (P3):** `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100*.md`
-  still open with `# Worker scorecard 0.3.0` (generated before the generator
-  fix); values/runtime labels are correct and repo copies match the raw evidence.
+- **Historical scorecard MD title / default paths (P3):**
+  `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100*.md` still open with
+  `# Worker scorecard 0.3.0` (generated before the generator fix);
+  values/runtime labels are correct and repo copies match the raw evidence.
   `tools/score_worker.py` now uses package version in the title, but its
   `DEFAULT_OUT`/`DEFAULT_MD` still point at `scorecard-0.3.0.*`; update later.
 - **Stale product-story wording (P3):** `docs/WHAT-IS-OUTFALL.md:319` still says
@@ -143,19 +150,20 @@ commands.
   contain the hermetic ASK guards and crossing-flag fix; the earlier live Modal
   recheck used wheel `0542c3c2…` and remains historical evidence. No new Modal
   spend was needed; if desired, run a tiny smoke before/after publish — judged
-  non-blocking because the changed paths are local guards and the hermetic
-  suite + independent probes cover them.
+  non-blocking because the changed paths are local guards and the hermetic suite
+  \+ independent probes cover them.
 - **Release mechanics still pending:** working tree is uncommitted (30 modified
-  + untracked files); required new files (`python/tests/demo_tooling_test.py`,
-  `docs/team/architecture/ADR-002-qwen4-worker.md`, `docs/team/releases/0.3.1.md`,
-  `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100*.md` + JSON,
-  `product/handoffs/2026-12-16-qwen4-*-evidence.md`,
-  `product/releases/2026-12-16-release-notes-0.3.1.md`) are untracked and must
-  be staged; internal untracked notes (`llm-fundamentals-guide.*`,
-  `docs/team/research/*`) remain unstaged and should stay out of public history.
-  Lead must commit/push, tag `v0.3.1`, verify workflow/PyPI clean install,
-  GitHub release, update `state.md` gate rows, and founder flips repo visibility
-  / `outfall-site` swap.
+  - untracked files); required new files (`python/tests/demo_tooling_test.py`,
+    `docs/team/architecture/ADR-002-qwen4-worker.md`,
+    `docs/team/releases/0.3.1.md`,
+    `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100*.md` + JSON,
+    `product/handoffs/2026-12-16-qwen4-*-evidence.md`,
+    `product/releases/2026-12-16-release-notes-0.3.1.md`) are untracked and must
+    be staged; internal untracked notes (`llm-fundamentals-guide.*`,
+    `docs/team/research/*`) remain unstaged and should stay out of public
+    history. Lead must commit/push, tag `v0.3.1`, verify workflow/PyPI clean
+    install, GitHub release, update `state.md` gate rows, and founder flips repo
+    visibility / `outfall-site` swap.
 - **Out-of-scope / not re-verified in this follow-up:** new live H100 run,
   billing re-query (old evidence $5.72/billed $0.00 remains historical),
   `outfall-site` copy/index (separate repo), post-publish PyPI install.
@@ -171,7 +179,7 @@ tag/publish still pending** — lead commits and tags `v0.3.1`, publishes via
 trusted publishing, verifies PyPI clean install/metadata, records evidence and
 updates gate rows; founder owns repo visibility flip and `outfall-site` swap.
 
----
+------------------------------------------------------------------------
 
 # Initial report (preserved as history) — Outfall 0.3.1 release candidate (2026-12-16; NO-SHIP)
 
