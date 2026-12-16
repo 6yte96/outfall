@@ -19,9 +19,9 @@ MODEL = "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8"
 
 def test_engine_order_is_vllm_then_llama_cpp() -> None:
     """llama.cpp is engine number two; vLLM is number one."""
-    assert [(e.id, e.rank, e.provider) for e in ENGINES] == [
-        ("vllm", 1, "openai"),
-        ("llama.cpp", 2, "completions"),
+    assert [(e.id, e.rank, e.provider, e.target) for e in ENGINES] == [
+        ("vllm", 1, "openai", "server"),
+        ("llama.cpp", 2, "completions", "laptop"),
     ]
 
 
@@ -198,6 +198,7 @@ def test_snapshot_orders_vllm_first_and_llama_cpp_second(tmp_path) -> None:  # n
         snap = await m.snapshot_async()
         assert [r["id"] for r in snap["runners"]] == ["vllm", "llama.cpp", "unsloth"]
         assert [r.get("rank") for r in snap["runners"][:2]] == [1, 2]
+        assert [r.get("target") for r in snap["runners"][:2]] == ["server", "laptop"]
         assert any("pip install vllm" in h for h in snap["runners"][0]["installHint"])
         await m.aclose()
 

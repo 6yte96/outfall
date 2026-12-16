@@ -138,6 +138,8 @@ def test_setup_state_detects_providers(tmp_path) -> None:  # noqa: ANN001
         assert ids == ["vllm", "llama.cpp", "unsloth"]
         by_id = {p["id"]: p for p in st["providers"]}
         assert by_id["vllm"]["installed"] is False
+        assert by_id["vllm"]["target"] == "server"
+        assert by_id["llama.cpp"]["target"] == "laptop"
         assert by_id["llama.cpp"]["installed"] is False
         assert by_id["unsloth"]["installed"] is False
         assert st["catalog"]["vllm"] and st["catalog"]["gguf"] and st["catalog"]["unsloth"]

@@ -19,7 +19,7 @@ import httpx
 from outfall.core.router import Outfall
 from outfall.core.runners import llama_release
 from outfall.core.runners.codespace import DEFAULT_N_CTX, CodespaceRunner, strip_markers
-from outfall.core.runners.engines import ENGINE_RANK
+from outfall.core.runners.engines import ENGINE_RANK, ENGINE_TARGET
 from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe_async
 from outfall.core.runners.llamacpp import LlamaCppRunner
 from outfall.core.runners.unsloth import UnslothRunner
@@ -169,6 +169,7 @@ class RunnerManager:
             "id": "vllm",
             "name": "vLLM",
             "rank": ENGINE_RANK["vllm"],
+            "target": ENGINE_TARGET["vllm"],
             "available": vllm_bin is not None,
             "running": self.vllm.running(),
             "binary": vllm_bin,
@@ -187,6 +188,7 @@ class RunnerManager:
                 "id": "llama.cpp",
                 "name": "llama.cpp",
                 "rank": ENGINE_RANK["llama.cpp"],
+                "target": ENGINE_TARGET["llama.cpp"],
                 "available": self.llamacpp.binary is not None,
                 "running": self.llamacpp.running(),
                 "binary": self.llamacpp.binary,

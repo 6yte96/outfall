@@ -1883,6 +1883,7 @@ function renderRunnerCards() {
       ["endpoint", r.endpoint ? `<code>${esc(r.endpoint)}</code>` : "none"],
       ["models", String(r.modelCount || 0) + " on disk"],
     ];
+    if (r.target) rows.unshift(["for", r.target === "server" ? "servers / cloud GPU boxes" : r.target === "laptop" ? "laptops / local" : String(r.target)]);
     if (r.version) rows.push(["version", esc(r.version)]);
     if (r.latencyMs != null) rows.push(["probe", r.latencyMs + " ms round trip"]);
     if (r.probeError) rows.push(["probe error", `<span class="bad">${esc(r.probeError)}</span>`]);

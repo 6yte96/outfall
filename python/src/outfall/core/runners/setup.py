@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 
 from outfall.contracts.types import DEFAULT_WORKER_BASE_URL
+from outfall.core.runners.engines import ENGINE_TARGET
 from outfall.core.runners.hardware import advise, default_n_ctx, default_n_gpu_layers, probe_async
 
 SETUP_DIR = "~/.outfall"
@@ -342,23 +343,25 @@ class SetupManager:
             {
                 "id": "vllm",
                 "name": "vLLM",
+                "target": ENGINE_TARGET["vllm"],
                 "installed": vllm_bin is not None,
                 "running": vllm_runner.running() if vllm_runner is not None else False,
                 "binary": vllm_bin,
                 "installable": False,
                 "note": (
-                    "primary GPU worker host — OpenAI-compatible chat with native tool calls"
+                    "server / cloud GPU engine — OpenAI-compatible chat with native tool calls"
                     if vllm_bin is not None
-                    else "primary GPU worker host — install vLLM separately (pip install vllm), then pick it"
+                    else "server / cloud GPU engine — install vLLM separately (pip install vllm), then pick it"
                 ),
             },
             {
                 "id": "llama.cpp",
                 "name": "llama.cpp",
+                "target": ENGINE_TARGET["llama.cpp"],
                 "installed": llama_bin is not None,
                 "running": self.manager.llamacpp.running(),
                 "binary": llama_bin,
-                "note": "second worker host — GGUF served as a bare completion engine",
+                "note": "laptop / local engine — GGUF served as a bare completion engine",
             },
             {
                 "id": "unsloth",
