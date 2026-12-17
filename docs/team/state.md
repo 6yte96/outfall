@@ -21,7 +21,7 @@ generated:
   verified wheel/sdist assets; QA SHIP; PyPI fails 403 trusted publisher
   (founder fix). **0.4.0 started** on `release/0.4.0`: slice A base URL
   onboarding + harness conformance now; Knowledge Box slice B. Repo private;
-  visibility, default branch, site swap founder-owned.
+  visibility/site swap founder-owned; default branch is release/0.3.0.
 
 ## Decisions
 
