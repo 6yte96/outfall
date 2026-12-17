@@ -112,15 +112,17 @@ starts mangling prose.
   `twine check`; clean-venv wheel + sdist smoke pass; metadata `Apache-2.0`,
   version `0.3.1`; 1,131 tests, ruff/mypy clean. Built artifacts live in the
   gitignored dist directory under python; PyPI is the distribution channel.
-- **Release status:** **0.3.1 released 2026-12-17 via GitHub release `v0.3.1`**
-  with the verified wheel + sdist assets (hashes match the tag workflow; clean
-  install tested); QA **SHIP** (`docs/team/test-report.md`). The PyPI channel
-  is still pending: Actions run `49868810277` verify green, publish failed 403
-  twice (`The given token isn't allowed to upload to project 'outfall'`); PyPI
-  still has only yanked `0.3.0`. Founder restores trusted publisher/token and
-  re-runs `gh run rerun 49868810277 --failed`; see
-  `product/handoffs/2026-12-16-0.3.1-publish-blocked-pypi.md`. The site
-  (`outfall-site`) swap and repository visibility remain founder-owned actions.
+- **Release status:** **0.3.1 released 2026-12-17 via public GitHub release
+  `v0.3.1`** with verified wheel + sdist assets (hashes match the tag workflow;
+  clean install tested from the public release URL); QA **SHIP**
+  (`docs/team/test-report.md`). Repo is **public**; default branch is
+  `release/0.3.0`. The PyPI channel is still pending: Actions run `49868810277`
+  verify green, publish failed 403 (`The given token isn't allowed to upload to
+  project 'outfall'`) on four attempts; PyPI still has only yanked `0.3.0`.
+  Founder restores trusted publisher/token and re-runs
+  `gh run rerun 49868810277 --failed`; see
+  `product/handoffs/2026-12-16-0.3.1-publish-blocked-pypi.md`. The `outfall-site`
+  swap remains founder-owned.
 
 ## Next, in order
 
@@ -128,21 +130,17 @@ starts mangling prose.
    `outfall`, workflow `release.yml`, environment `pypi` (or supply a token)
    and re-run `gh run rerun 49868810277 --failed`; verify PyPI shows `0.3.1`
    Apache-2.0 and clean `pip install outfall==0.3.1` + `outfall --help`.
-   GitHub release `v0.3.1` assets install 0.3.1 now once the repo is public.
+   Public GitHub release `v0.3.1` assets install 0.3.1 now.
 2. **Site swap** in the separate `outfall-site` repo (waitlist → demo/install
    copy, limits block with 87.5 % + runtime, GitHub release/PyPI install);
    stage first, flip when public.
-3. **Repo visibility / history boundary** — founder review of internal
-   `product/` and `docs/team/` material and untracked notes before making the
-   GitHub repo public.
-4. **0.4.0 is started:** slice A = base URL onboarding + harness conformance
-   (ADR-004; Pi optional); slice B = Knowledge Box/Quick learning (ADR-003);
-   0.5.0 adapters.
-5. **0.4.0 slice A (now)** — base URL onboarding + harness conformance/recipes
-   (ADR-004; Pi optional, not required). **Slice B** — general **Knowledge Box +
-   own learning wheel** (ADR-003; 0.4.0 Quick, 0.5.0 eval-gated adapters);
-   packaged Pi client, context export, fine-tuned worker, MCP follow; none are
-   in 0.3.1.
+3. **Repo is public** — default branch `release/0.3.0`, target tag `v0.3.1` with
+   release assets; untracked internal notes remain outside git. Keep the public
+   default branch on the release line.
+4. **0.4.0 is started:** branch `release/0.4.0` slice A = base URL onboarding +
+   harness conformance (ADR-004; Pi optional); slice B = Knowledge Box/Quick
+   learning (ADR-003); 0.5.0 adapters. Then packaged Pi client, context export,
+   fine-tuned worker, MCP; none are in 0.3.1.
 
 ## Known gaps
 
