@@ -5,6 +5,13 @@
 Python. **Status:** evaluation; G0 and the phase-1 prototype are stalled until
 the integration decision.
 
+> **Superseded 2026-12-17:** the founder chose Outfall's **own learning wheel +
+> general Knowledge Box**, with no Songe dependency (Songe is dev/coding-limited
+> and a competitor). See
+> [ADR-003](../../docs/team/architecture/ADR-003-learning-wheel-knowledge-box.md).
+> The integration options below are not adopted; this page is retained as
+> evaluation evidence.
+
 ## The one line
 
 **Songe is a local continual-learning proxy: it records the agent’s work, learns

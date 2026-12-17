@@ -13,6 +13,9 @@ decision; mark it `status: superseded` and link the replacement.
 
 ## Accepted
 
+- [ADR-003 — Outfall-owned learning wheel + general Knowledge
+  Box](architecture/ADR-003-learning-wheel-knowledge-box.md) — no Songe
+  dependency; general facts/procedures/episodes/packs + eval-gated adapters
 - [ADR-002 — the 0.3.1 measured worker: Qwen4-35B-A3B on
   vLLM](architecture/ADR-002-qwen4-worker.md)
 

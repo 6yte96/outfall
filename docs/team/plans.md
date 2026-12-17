@@ -13,6 +13,8 @@ and its link has moved.
 
 ## Active
 
+- [Knowledge Box + own learning wheel — 0.4.0/0.5.0 task
+  graph](plans/2026-12-17-knowledge-box.md)
 - [0.3.0 Hybrid Beta — task graph](plans/2026-12-08-hybrid-beta.md)
 
 ## Done

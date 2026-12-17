@@ -3,6 +3,11 @@
 **Date:** 2026-12-08. **For:** the lead and the Architect. **Status:** current
 frame; G0/prototype stalled on the Songe integration decision.
 
+> **Superseded for the learner 2026-12-17:** founder direction and
+> [ADR-003](../../docs/team/architecture/ADR-003-learning-wheel-knowledge-box.md)
+> — Outfall owns a **general Knowledge Box + learning wheel**; no Songe
+> dependency. This map is retained as the 0.3.0 component record.
+
 ## The bet
 
 **The hybrid mode is the product:** a local worker with memory and tools handles
