@@ -24,6 +24,11 @@ decision; mark it `status: superseded` and link the replacement.
 
 ## Proposed
 
+- [ADR-005 — Prompt composition: one contract, configurable role, caller
+  context](architecture/ADR-005-prompt-authority.md) — prevent harness/Outfall
+  system-prompt collisions; configurable `systemPrompt` role + harness
+  instructions `excerpt`/`ignore`; pending founder choices and QA
+
 ## Superseded
 
 - [ADR-001 — the 0.3.0 worker: Qwen3-Coder-30B-A3B on
