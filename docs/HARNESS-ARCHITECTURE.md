@@ -152,6 +152,15 @@ the `DELEGATE` token. A model that never emits it behaves exactly as before.
 
 ## 6. Compatibility matrix
 
+**Status labels (ADR-004):** **Certified** = wire-fixture test + documented
+recipe + a recorded live end-to-end run on a named version; **Recipe** =
+uses a supported surface/fields and has a setup snippet but no live
+certification yet; **Gap** = documented unsupported field/feature (400 names
+it). Currently the OpenAI Chat, Responses and Anthropic wire contracts are
+covered by hermetic tests and the Qwen4 gateway E2E evidence, and Pi has a
+recorded live run; **the other rows below are recipes pending per-harness live
+certification** — do not advertise them as tested integrations until certified.
+
 | Harness | Surface | Setup | Notes |
 |---|---|---|---|
 | **Claude Code** | Anthropic Messages | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787`, `ANTHROPIC_API_KEY=…`, `--model router` | tools, tool_use/tool_result, count_tokens, system arrays; `cache_control` ignored; `thinking` accepted no-op |

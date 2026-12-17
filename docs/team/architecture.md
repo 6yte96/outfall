@@ -13,6 +13,9 @@ decision; mark it `status: superseded` and link the replacement.
 
 ## Accepted
 
+- [ADR-004 — Base URL first; harness support is protocol
+  conformance](architecture/ADR-004-base-url-first-harness-conformance.md) —
+  base URL is the product surface; Pi optional; Certified/Recipe/Gap matrix
 - [ADR-003 — Outfall-owned learning wheel + general Knowledge
   Box](architecture/ADR-003-learning-wheel-knowledge-box.md) — no Songe
   dependency; general facts/procedures/episodes/packs + eval-gated adapters

@@ -42,10 +42,10 @@ generated:
   real teacher calls; private/local excluded (QA P0/P1/P2 fixes).
 - 2026-12-16: demo tooling fixed (Markdown/JSON extraction; verifier counts real
   tests/asserts); version **0.3.1** Apache-2.0, tag `v0.3.1` pushed.
-- 2026-12-17: own learning wheel + general **Knowledge Box** (Facts/Procedures/
-  Episodes/Packs + derived adapters); no Songe dependency (dev/coding-limited);
-  Hermes layered memory/skills/session-search lessons, plus provenance/review/
-  domain-general eval/rollback/gate; ADR-003 + 2026-12-17 plan.
+- 2026-12-17: own learning wheel + **Knowledge Box** (Facts/Procedures/Episodes/
+  Packs/adapters; no Songe; ADR-003) after **base URL + harness conformance**
+  (Pi optional; Certified/Recipe/Gap matrix; ADR-004); 0.4.0 slice A = base
+  URL/harnesses, slice B = Knowledge Box/Quick; 0.5.0 adapters.
 
 ## Constraints
 
@@ -114,8 +114,8 @@ generated:
   `product/releases/2026-12-16-release-notes-0.3.1.md`, update release doc/state
   deploy gate, record PyPI evidence.
 - Founder: visibility flip after internal-docs review; `outfall-site` swap once
-  live. Next build: 0.4.0 Knowledge Box + Quick loop (no GPU), 0.5.0 eval-gated
-  adapters (ADR-003).
+  live. Next build: 0.4.0 slice A base URL + harness conformance (Pi optional),
+  slice B Knowledge Box; 0.5.0 adapters.
 
 ## Approval
 

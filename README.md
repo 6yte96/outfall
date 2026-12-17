@@ -122,14 +122,27 @@ uv run outfall                 # start the gateway; prints the token and dashboa
 uv run outfall chat "summarise this in one sentence: the deploy failed after the tests passed"
 ```
 
-`outfall init` proves the worker and writes `outfall.config.json` beside you. The gateway
-serves the dashboard at `/dashboard` and the API on `127.0.0.1:8787` by default. To point an
-existing harness at it:
+`outfall init` proves the worker and writes `outfall.config.json` beside you. `outfall` /
+`outfall serve` starts the API and dashboard on `127.0.0.1:8787`. **Point any harness at the
+base URL — Pi is not required:**
 
 ```bash
-uv run outfall connect pi --url http://127.0.0.1:8787 --api-key-env OUTFALL_API_KEY
-pi --provider outfall --model router "design an exactly-once settlement ledger"
+# OpenAI Chat / Responses-compatible clients and SDKs
+# base_url = http://127.0.0.1:8787/v1   api_key = <gateway token>   model = router
+export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+export OPENAI_API_KEY=sk-local
+
+# Anthropic Messages-compatible clients (Claude Code, Anthropic SDKs)
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_API_KEY=sk-local
+# model = router
 ```
+
+Any harness that can set one of those base URLs can connect with no adapter. The exact
+honoured fields are at `GET /v1/capabilities`; per-harness recipes and their certification
+status (Certified / Recipe / Gap) are in
+[`docs/HARNESS-ARCHITECTURE.md`](docs/HARNESS-ARCHITECTURE.md) §6. Pi remains available as an
+optional reference client via `outfall connect pi`, not as a requirement.
 
 From the repository root, use `uv run --project python outfall …` or pass
 `--config ../outfall.config.json`; see [`docs/DEMO.md`](docs/DEMO.md) for the full local demo.

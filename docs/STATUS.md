@@ -136,9 +136,11 @@ starts mangling prose.
 4. **Repo visibility / history boundary** — founder review of internal
    `product/` and `docs/team/` material and untracked notes before the GitHub
    repo is made public.
-5. **0.4.0+** — general **Knowledge Box + own learning wheel** (ADR-003; 0.4.0
-   Quick, 0.5.0 eval-gated adapters), packaged Pi client, context export,
-   fine-tuned worker, MCP; none are in 0.3.1.
+5. **0.4.0 slice A (now)** — base URL onboarding + harness conformance/recipes
+   (ADR-004; Pi optional, not required). **Slice B** — general **Knowledge Box +
+   own learning wheel** (ADR-003; 0.4.0 Quick, 0.5.0 eval-gated adapters);
+   packaged Pi client, context export, fine-tuned worker, MCP follow; none are
+   in 0.3.1.
 
 ## Known gaps
 
