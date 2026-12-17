@@ -103,8 +103,8 @@ generated:
   `49868810277 --failed`; verify clean install. GitHub release assets work once
   repo is public.
 - Repo private; internal `product/` + `docs/team/` + untracked notes need review
-  before public flip; `outfall-site` swap open; default branch is still `master`
-  — point at release/0.3.0 before launch.
+  before public flip; `outfall-site` swap open; default branch is now
+  `release/0.3.0` (set 2026-12-17).
 - Rented worker trust boundary; retained Modal volumes (public weights only); no
   tuned adapter; Qwen4 FP8 needs 80 GB H100/H200; 256k = served 262,144, not 1M.
 - 0.3.0 yanked; no non-yanked PyPI release until 0.3.1 publishes. 0.4.0 must
@@ -113,8 +113,8 @@ generated:
 ## Next
 
 - Founder (24 h): restore PyPI publisher/token + rerun publish; review internal
-  docs; flip repo visibility; set default branch to release line; apply site
-  swap.
+  docs; flip repo visibility; apply site swap (default branch already
+  release/0.3.0).
 - Lead/DevOps: verify `pip install outfall==0.3.1` after PyPI green; GitHub
   release `v0.3.1` already live with assets.
 - 0.4.0 now (branch `release/0.4.0`): version **0.4.0**; BE-H1 started — base
