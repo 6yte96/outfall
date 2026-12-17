@@ -57,13 +57,29 @@ crossing ledger sit in front of every frontier call.
 
 ## Install
 
+**Distribution status (2026-12-17):** the GitHub release `v0.3.1` carries the
+verified wheel and sdist (built by the tag workflow; hashes below). PyPI upload
+is pending a founder-side trusted-publisher fix; `0.3.0` remains yanked and must
+not be installed.
+
 ```bash
+# from this GitHub release (once the repository is public)
+pip install https://github.com/6yte96/outfall/releases/download/v0.3.1/outfall-0.3.1-py3-none-any.whl
+
+# once 0.3.1 is published to PyPI
 pip install outfall==0.3.1     # or: uv tool install outfall==0.3.1
 outfall --help
 ```
 
-`0.3.0` remains yanked and must not be installed. Weights and runtime binaries
-are fetched separately; they are never shipped in the wheel.
+Release artifacts:
+
+- `outfall-0.3.1-py3-none-any.whl` — sha256
+  `87c1d35bb299c6f4b0d49b56e1fc0cbc067e302a70377b6065ad5c46011530c6`
+- `outfall-0.3.1.tar.gz` — sha256
+  `ff6d0aa6739e3ca7d7ed017691667d5648402f89e84ef7f8166b36965791710c`
+
+Weights and runtime binaries are fetched separately; they are never shipped in
+the wheel.
 
 ## Limits and trust boundary
 

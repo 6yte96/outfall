@@ -13,8 +13,8 @@ the cut.
 
 ## Unreleased
 
-- [0.3.1 — Apache-2.0 + measured Qwen4 cloud worker](releases/0.3.1.md) — QA
-  SHIP; tag `v0.3.1` pushed; PyPI publish blocked at trusted-publisher auth
-  (403)
-
 ## Released
+
+- [0.3.1 — Apache-2.0 + measured Qwen4 cloud worker](releases/0.3.1.md) — QA
+  SHIP; GitHub release `v0.3.1` with wheel/sdist assets; PyPI channel pending
+  trusted-publisher fix

@@ -93,9 +93,15 @@ More context: [`docs/STATUS.md`](docs/STATUS.md) and
 
 ## Install
 
-**Release status:** **0.3.1** is the current tagged release (Apache-2.0); the previous 0.3.0
-release is yanked. If `pip install outfall==0.3.1` is not yet available on PyPI, install from
-the tagged source or a built wheel below and check `pip show outfall` is `0.3.1`.
+**Release status:** **0.3.1** is the current release (Apache-2.0); the previous 0.3.0
+release is yanked. The GitHub release `v0.3.1` carries the verified wheel and sdist assets;
+until `0.3.1` is published to PyPI, install the release wheel directly:
+
+```bash
+pip install https://github.com/6yte96/outfall/releases/download/v0.3.1/outfall-0.3.1-py3-none-any.whl
+```
+
+Or install from the tagged source/built wheel below and check `pip show outfall` is `0.3.1`.
 
 From a checkout of tag `v0.3.1` (the current working tree):
 
