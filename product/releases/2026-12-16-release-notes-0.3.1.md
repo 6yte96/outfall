@@ -57,13 +57,14 @@ crossing ledger sit in front of every frontier call.
 
 ## Install
 
-**Distribution status (2026-12-17):** the GitHub release `v0.3.1` carries the
-verified wheel and sdist (built by the tag workflow; hashes below). PyPI upload
-is pending a founder-side trusted-publisher fix; `0.3.0` remains yanked and must
-not be installed.
+**Distribution status (2026-12-17):** the public GitHub release `v0.3.1`
+carries the verified wheel and sdist (built by the tag workflow; hashes below).
+PyPI upload is pending a founder-side trusted-publisher fix; `0.3.0` remains
+yanked and must not be installed. Repository is public (default branch
+`release/0.3.0`).
 
 ```bash
-# from this GitHub release (once the repository is public)
+# from this public GitHub release
 pip install https://github.com/6yte96/outfall/releases/download/v0.3.1/outfall-0.3.1-py3-none-any.whl
 
 # once 0.3.1 is published to PyPI

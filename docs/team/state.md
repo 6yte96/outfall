@@ -20,8 +20,8 @@ generated:
 - **0.3.1 released 2026-12-17 via GitHub release `v0.3.1`** (tag `58783a0`) with
   verified wheel/sdist assets; QA SHIP; PyPI fails 403 trusted publisher
   (founder fix). **0.4.0 started** on `release/0.4.0`: slice A base URL
-  onboarding + harness conformance now; Knowledge Box slice B. Repo private;
-  visibility/site swap founder-owned; default branch is release/0.3.0.
+  onboarding + harness conformance now; Knowledge Box slice B. Repo is public
+  (default branch release/0.3.0); outfall-site swap founder-owned.
 
 ## Decisions
 
@@ -57,8 +57,8 @@ generated:
   80 GB.
 - Single operator/process/file state; no tuned adapter, MCP, multi-user, vision,
   hosted service, price/savings claim; guide invoked, bounded auto-ask only.
-- No secrets in repo/logs/evidence; repo private until founder review of
-  internal docs/untracked notes.
+- No secrets in repo/logs/evidence; repo is public (default branch
+  release/0.3.0); untracked internal notes stay outside git.
 - Base URL is the product surface; no harness forks/branches; no Pi requirement;
   no "works with X" before Certified (fixture + recipe + live evidence).
 
@@ -100,11 +100,10 @@ generated:
 
 - PyPI blocked until founder restores trusted publisher (owner `6yte96`, repo
   `outfall`, workflow `release.yml`, environment `pypi`) or token; rerun
-  `49868810277 --failed`; verify clean install. GitHub release assets work once
-  repo is public.
-- Repo private; internal `product/` + `docs/team/` + untracked notes need review
-  before public flip; `outfall-site` swap open; default branch is now
-  `release/0.3.0` (set 2026-12-17).
+  `49868810277 --failed`; verify clean install. Public GitHub release assets
+  install 0.3.1 now.
+- Repo is public (default branch `release/0.3.0`); `outfall-site` swap open;
+  untracked research/guide notes remain outside git.
 - Rented worker trust boundary; retained Modal volumes (public weights only); no
   tuned adapter; Qwen4 FP8 needs 80 GB H100/H200; 256k = served 262,144, not 1M.
 - 0.3.0 yanked; no non-yanked PyPI release until 0.3.1 publishes. 0.4.0 must
@@ -112,9 +111,8 @@ generated:
 
 ## Next
 
-- Founder (24 h): restore PyPI publisher/token + rerun publish; review internal
-  docs; flip repo visibility; apply site swap (default branch already
-  release/0.3.0).
+- Founder (24 h): restore PyPI publisher/token + rerun publish; apply site swap
+  (repo public; default branch release/0.3.0).
 - Lead/DevOps: verify `pip install outfall==0.3.1` after PyPI green; GitHub
   release `v0.3.1` already live with assets.
 - 0.4.0 now (branch `release/0.4.0`): version **0.4.0**; BE-H1 started — base
