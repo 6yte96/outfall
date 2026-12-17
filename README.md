@@ -83,7 +83,7 @@ Model text is inert here: the router relays structured `tool_calls` and never ex
   crossings, no-provider normal completion, mid-turn worker stop clean error; crossings CLI
   and `/api/crossings` agree. Pi plan/implement demo writes both files and passes a real
   `1 passed` pytest; the full dossier delegate returns 200 with `**Worker's read**`.
-- **Suite and packaging:** 1,131 hermetic tests pass; `ruff` and `mypy --strict` clean; wheel
+- **Suite and packaging:** 1,136 hermetic tests pass; `ruff` and `mypy --strict` clean; wheel
   and sdist pass `twine check` and clean-venv install smoke; metadata is `Apache-2.0` /
   version `0.3.1`.
 - **Privacy corpus:** 0/23 leaks and 0/25 over-redactions, asserted at zero.
@@ -109,7 +109,7 @@ From a checkout of tag `v0.3.1` (the current working tree):
 cd python
 uv sync                      # or: pip install -e .
 uv run outfall --help
-uv run pytest -q             # 1,131 hermetic tests, no network needed
+uv run pytest -q             # 1,136 hermetic tests, no network needed
 ```
 
 Once 0.3.1 is live on PyPI:
@@ -341,7 +341,7 @@ original values locally. For the real local/model demo (llama.cpp or Ollama), fo
 
 ```bash
 cd python
-uv run pytest -q                    # 1,131 hermetic tests (no network/daemon/GitHub)
+uv run pytest -q                    # 1,136 hermetic tests (no network/daemon/GitHub)
 uv run ruff check src tests tools   # lint
 uv run mypy src                     # strict types
 uv sync --frozen && uv build        # wheel + sdist

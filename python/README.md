@@ -98,7 +98,7 @@ worker emits `DELEGATE`, `ASK`, or a tool turn fails with `teacher.autoAsk` set.
 
 ## Status
 
-`0.3.1` — Apache-2.0, early, and honest about it. Pure Python, 1,131 tests, ruff + mypy strict
+`0.4.0` (in development) — Apache-2.0, early, and honest about it. Pure Python, 1,136 tests, ruff + mypy strict
 clean. Verified end to end with pi: local answers, gated delegation (in one
 recorded run on one synthetic task, 90.6 % of a 4,574-character dossier stayed
 local, with no PII in the crossed payload), worker-borrowed instructions on a

@@ -52,8 +52,8 @@ Everything below was run, not argued.
 
 | area | state | pinned by |
 |---|---|---|
-| suite | **1,131 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
-| lint / types | `ruff` clean, `mypy --strict` clean, 90 source files | `ruff check src tests tools`, `mypy src` |
+| suite | **1,136 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
+| lint / types | `ruff` clean, `mypy --strict` clean, 91 source files | `ruff check src tests tools`, `mypy src` |
 | cloud worker (0.3.1) | Qwen4-35B-A3B-FP8 on 1× H100, vLLM `0.1.dev26393+gf247de72b`: `six_tool_call%` **87.5** (n=32; bar n=96), `structured_call%` 100, `no_tool_needed%` 100, `tool_absent%` 100, `overall%` 75.0; 155.3 tok/s baseline | `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100.md` + `-required` |
 | 256k proof | **258,793 prompt tokens**, 13 completion tokens, **8.95 s**, needle found; served window 262,144 | `product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md` |
 | hybrid E2E | local, delegate, guide, private 400, local-only 200 fallback (live-rechecked non-stream/stream/private: 200, zero crossings, zero remote calls), no-remote completion, mid-turn worker stop; crossings CLI = `/api/crossings`; Pi plan/implement 1 passed; dossier delegate 200 with `**Worker's read**` | `product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md`, `product/handoffs/2026-12-16-qwen4-recheck-evidence.md` |
@@ -110,7 +110,7 @@ starts mangling prose.
   real test or assert executes.
 - **Build:** `outfall-0.3.1-py3-none-any.whl` and `outfall-0.3.1.tar.gz` pass
   `twine check`; clean-venv wheel + sdist smoke pass; metadata `Apache-2.0`,
-  version `0.3.1`; 1,131 tests, ruff/mypy clean. Built artifacts live in the
+  version `0.3.1`; 1,136 tests, ruff/mypy clean. Built artifacts live in the
   gitignored dist directory under python; PyPI is the distribution channel.
 - **Release status:** **0.3.1 released 2026-12-17 via GitHub release `v0.3.1`**
   with the verified wheel + sdist assets (hashes match the tag workflow; clean
@@ -171,7 +171,7 @@ starts mangling prose.
 
 ```bash
 cd python
-uv run pytest -q                 # 1,131 passed
+uv run pytest -q                 # 1,136 passed
 uv run ruff check src tests tools
 uv run mypy src                  # strict (90 files)
 

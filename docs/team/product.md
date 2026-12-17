@@ -100,8 +100,8 @@ host today (planned, not built); anyone who wants a hosted multi-tenant service
 
 | Claim              | Value                                                                                                                                                                                                |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Test suite         | 1,131 passing, hermetic                                                                                                                                                                              |
-| Lint / types       | ruff clean, mypy `--strict` clean, 90 source files                                                                                                                                                   |
+| Test suite         | 1,136 passing, hermetic                                                                                                                                                                              |
+| Lint / types       | ruff clean, mypy `--strict` clean, 91 source files                                                                                                                                                   |
 | Cloud worker       | **87.5 %** `six_tool_call%` (n=32; full bar n=96) on Qwen4-35B-A3B-FP8, one H100 80 GB, vLLM `0.1.dev26393+gf247de72b`, 262,144 served context, 155.3 tok/s baseline; phi4-mini demo baseline 37.5 % |
 | Privacy corpus     | **0/23 leaks**, **0/25 over-redactions** (both asserted at zero)                                                                                                                                     |
 | Real delegated run | **90.56 %** of a 4,574-char task stayed local (432 chars crossed)                                                                                                                                    |

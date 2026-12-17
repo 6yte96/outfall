@@ -9,6 +9,7 @@ import sys
 
 from outfall.core.router import Outfall
 from outfall.gateway.gateway import SCOPE_LLM, ApiKey, LlmGateway
+from outfall.gateway.onboarding import startup_lines
 
 from .util import opt_num, opt_str
 
@@ -130,8 +131,9 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         print(f"[outfall] worker launched: {launched.get('endpoint')}", file=sys.stderr)
 
     print(f"[outfall] gateway listening on {gateway.url}")
-    print(f"[outfall] openai:    POST {gateway.url}/v1/chat/completions")
-    print(f"[outfall] anthropic: POST {gateway.url}/v1/messages")
+    models = [str(entry.get("id")) for entry in gateway.model_catalog() if entry.get("id")]
+    for line in startup_lines(gateway.url, models):
+        print(f"[outfall] {line}")
     print(f"[outfall] dashboard: {gateway.url}/dashboard?token={auth_token}")
     if generated_key:
         print(f"[outfall] api key:   {auth_token}  (generated — pass --api-key to set your own)", file=sys.stderr)
@@ -171,7 +173,7 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     print(f"[outfall] workers:   {worker} | remotes: {remotes}")
     print(f"[outfall] config:    {'read-only' if read_only else 'editable (danger changes need confirmation)'}")
     print("[outfall] ctrl+c to stop · or stop it from anywhere with: outfall kill")
-    print("[outfall] use it:    outfall connect pi   # then: pi --provider outfall --model router \"…\"")
+    print("[outfall] optional:  outfall connect pi   # Pi reference only; any base-URL harness works")
     print("[outfall] stop it:   ctrl+c, or `outfall kill` from anywhere")
     print(f"started on port {actual}")
 

@@ -66,7 +66,8 @@ generated:
 
 - 2026-12-17 release close: GitHub release `v0.3.1` with tag-workflow assets
   (wheel `87c1d35b…`, sdist `ff6d0aa6…`); clean-venv install verified (0.3.1,
-  Apache-2.0). Release notes/STATUS/README/release doc/handoff updated.
+  Apache-2.0). Release notes/STATUS/README/release doc/handoff updated. 0.4.0
+  branch: version bump + base URL onboarding helper/startup output + tests.
 - 2026-12-17 direction: ADR-003/004 + task graphs; README base URL quickstart;
   HARNESS-ARCHITECTURE matrix Certified/Recipe/Gap; Songe evaluation superseded.
 - 2026-12-16 `58783a0` + tag `v0.3.1`: router local/private ASK guards +
@@ -79,7 +80,7 @@ generated:
 
 ## Tests
 
-- **1,131 pytest passed**; ruff/mypy strict clean; `uv lock --check`;
+- **1,136 pytest passed**; ruff/mypy strict clean; `uv lock --check`;
   `twine check` PASS; clean-venv wheel+sdist smoke pass; Apache-2.0/0.3.1;
   GitHub release asset download + clean-venv install verified 2026-12-17.
 - Qwen4 scorecard baseline=`--required` (96 rows; 72 six-tools):
@@ -94,7 +95,6 @@ generated:
   crossings CLI=API; cleanup verified; metered $5.72, billed $0.00.
 - QA follow-up 2026-12-16 **SHIP**; no open P0/P1/P2. Workflow `49868810277`
   verify green, PyPI publish 403 twice; GitHub release is working channel.
-- 0.4.0 started; slice A implementation/tests pending.
 
 ## Risks
 
@@ -117,9 +117,11 @@ generated:
   swap.
 - Lead/DevOps: verify `pip install outfall==0.3.1` after PyPI green; GitHub
   release `v0.3.1` already live with assets.
-- 0.4.0 now: branch `release/0.4.0`, bump version, BE-H1/FE-H1 base URL
-  onboarding (startup + dashboard snippets), harness fixtures/Certified rows;
-  then slice B Knowledge Box. No Songe dependency.
+- 0.4.0 now (branch `release/0.4.0`): version **0.4.0**; BE-H1 started — base
+  URL onboarding helper `gateway/onboarding.py` + startup output (OpenAI Chat/
+  Responses, Anthropic, models, capabilities, matrix; Pi optional) + tests;
+  1,136 tests. Next: dashboard Connect-a-harness panel, conformance fixtures/
+  Certified rows, then slice B Knowledge Box. No Songe dependency.
 
 ## Approval
 
@@ -146,10 +148,8 @@ generated:
 - 2026-12-17: **0.3.1 done** — GitHub release `v0.3.1` assets (wheel/sdist)
   clean-install verified; PyPI 403 pending. Started **0.4.0** (base URL/harness
   slice A, Knowledge Box slice B; no Songe); public launch in 24 h.
-- 2026-12-17: ADR-004 base URL first/harness matrix labels; ADR-003 own learning
-  wheel + general Knowledge Box; README base URL quickstart.
-- 2026-12-16: QA **SHIP**; tag `v0.3.1`; Actions verify green; PyPI publish 403.
+- 2026-12-17: ADR-004 base URL first/harness matrix; ADR-003 own wheel/
+  Knowledge Box; README base URL quickstart.
 - 2026-12-16: initial QA NO-SHIP (private/local ASK/auto-ask crossed) fixed +
-  tests; 1,131 tests; Qwen4 87.5 %/256k 258,793-token/8.95 s evidence; 0.3.1
+  tests; 1,136 tests; Qwen4 87.5 %/256k 258,793-token/8.95 s evidence; 0.3.1
   candidate built.
-- 2026-12-15: 0.3.0 published MIT then yanked; engine Apache-2.0 for next.
