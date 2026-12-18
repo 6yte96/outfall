@@ -389,11 +389,11 @@ Rules:
 <!-- BEGIN ecosys -->
 ## Team ecosystem (IWE)
 
-This project uses an isolated team graph at `docs/team/` with its own `.iwe/config.toml`.
+This project uses an isolated local team graph in the git-ignored docs/team directory (kept outside git) with its own `.iwe/config.toml`.
 Run `iwe` from this directory.
 
 - Start: `iwe retrieve -k index -d 2 -c 1`, then `state`, then `product`.
-- End: rewrite `docs/team/state.md` in place (gates and history inside), run
+- End: rewrite the local team state file (docs/team/state.md, untracked) in place (gates and history inside), run
   `/home/byte/Area_51/agents/check-contract.py <phase>` until it prints `CONTRACT OK`, then post the
   shift note.
 - Gate: `/home/byte/Area_51/agents/verify-state.sh` must print `STATE OK`.
@@ -420,14 +420,14 @@ Commands: `/build`, `/scope`, `/arch`, `/ui`, `/be`, `/attack`, `/deploy`, `/shi
 ## Team roles → Outfall surfaces
 
 The team is global (`~/.config/opencode/agents`); this project supplies the state
-and contracts in `docs/team/`. Do not add project-local agent modes: a local id
+and contracts in the local, untracked docs/team directory. Do not add project-local agent modes: a local id
 shadows the global role of the same name, and the researched team is one team,
 not a per-project fork.
 
 | Global role | Outfall surface |
 |---|---|
 | **Builder** | default; small end-to-end changes, fixes, verification |
-| **6yte96** | product lead; `docs/team/state.md`, `product/`, release gates |
+| **6yte96** | product lead; local team state and product docs (untracked), release gates |
 | **Architect** | `docs/ARCHITECTURE-LENS.md`, wire contracts, harness surface, threat model |
 | **Backend Builder** | `python/src/outfall/` runtime, router, gateway, privacy, providers, CLI; their tests |
 | **Frontend Builder** | `python/src/outfall/gateway/site/` dashboard SPA; the marketing site is a separate repo |

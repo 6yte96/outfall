@@ -400,7 +400,7 @@ class WorkerConfig(BaseModel):
     #: Include a compact few-shot block that demonstrates answer-versus-escalate.
     #: Off by default: few-shot is the best-measured priming lever for small
     #: models, but it can also hurt them, so it ships opt-in and measured
-    #: (docs/team/research/reliable-frontier-escalation.md).
+    #: (measured in the local escalation research note).
     examples: bool = False
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
