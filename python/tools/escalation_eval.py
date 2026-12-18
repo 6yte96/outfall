@@ -3,8 +3,8 @@
 Runs every task in a manifest three ways -- worker only, frontier only, and the
 escalated policy -- and reports what the measurement plan asks for: pass rate
 per mode, the oracle-defined needed-help set, escalation precision and recall,
-and the two conversion rates (``docs/team/research/reliable-frontier-escalation.md``
-§ "Measurement: define needed help with an oracle, then count").
+and the two conversion rates (local escalation research note, § "Measurement:
+define needed help with an oracle, then count"; not tracked).
 
 Definitions, because they are the experiment and not an implementation detail:
 

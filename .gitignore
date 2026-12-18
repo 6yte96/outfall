@@ -42,3 +42,7 @@ graphify-out/
 raw/
 
 nohup.out
+
+# Local team/product memory: kept in the working tree, outside git
+docs/team/
+product/

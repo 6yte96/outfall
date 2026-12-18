@@ -173,7 +173,7 @@ TOOL_FAILURE_NUDGE = (
 # as bad. Only the existing `DELEGATE` line appears — no new protocol syntax.
 # Few-shot is the best-measured priming lever for small models and can also
 # hurt them, so it is off by default and meant to be measured
-# (docs/team/research/reliable-frontier-escalation.md).
+# (measured in the local escalation research note).
 WORKER_EXAMPLES = (
     "Example 1\n"
     "Task: What is 17 * 24?\n"

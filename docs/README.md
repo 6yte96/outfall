@@ -19,11 +19,11 @@ The three files that stay outside this folder are [`../README.md`](../README.md)
 and [`../python/README.md`](../python/README.md) (the package description named by
 `pyproject.toml`).
 
-## Team memory
+## Local team memory
 
-The live team state is [`team/state.md`](team/state.md) in the isolated IWE
-graph. It records the current phase, decisions, gates, and history; it is not
-product documentation. The product docs below remain the authority on the code.
+The working team state and product handoffs are local, git-ignored workspace
+memory — not part of the published repository. The product docs below remain
+the authority on the code.
 
 ## What it is
 

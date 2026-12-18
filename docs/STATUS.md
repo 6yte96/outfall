@@ -1,9 +1,9 @@
 # Outfall status
 
 **2026-12-16.** The state of the product, what is verified, the two numbers that
-decide the next step, and what to do in order. The live team state is
-[`team/state.md`](team/state.md); this page is the product/engineering summary.
-History is in [`history/`](history/README.md) and is not maintained.
+decide the next step, and what to do in order. Local team state and product
+handoffs are kept outside git; this page is the public product/engineering
+summary. History is in [`history/`](history/README.md) and is not maintained.
 
 ## What it is
 
@@ -55,8 +55,8 @@ Everything below was run, not argued.
 | suite | **1,131 passing**, hermetic: no network, no daemon, no GitHub | `uv run pytest` |
 | lint / types | `ruff` clean, `mypy --strict` clean, 90 source files | `ruff check src tests tools`, `mypy src` |
 | cloud worker (0.3.1) | Qwen4-35B-A3B-FP8 on 1× H100, vLLM `0.1.dev26393+gf247de72b`: `six_tool_call%` **87.5** (n=32; bar n=96), `structured_call%` 100, `no_tool_needed%` 100, `tool_absent%` 100, `overall%` 75.0; 155.3 tok/s baseline | `packaging/SCORECARD-2026-12-16-qwen4-35b-a3b-vllm-h100.md` + `-required` |
-| 256k proof | **258,793 prompt tokens**, 13 completion tokens, **8.95 s**, needle found; served window 262,144 | `product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md` |
-| hybrid E2E | local, delegate, guide, private 400, local-only 200 fallback (live-rechecked non-stream/stream/private: 200, zero crossings, zero remote calls), no-remote completion, mid-turn worker stop; crossings CLI = `/api/crossings`; Pi plan/implement 1 passed; dossier delegate 200 with `**Worker's read**` | `product/handoffs/2026-12-16-qwen4-modal-evaluation-evidence.md`, `product/handoffs/2026-12-16-qwen4-recheck-evidence.md` |
+| 256k proof | **258,793 prompt tokens**, 13 completion tokens, **8.95 s**, needle found; served window 262,144 | local Qwen4 Modal evaluation handoff |
+| hybrid E2E | local, delegate, guide, private 400, local-only 200 fallback (live-rechecked non-stream/stream/private: 200, zero crossings, zero remote calls), no-remote completion, mid-turn worker stop; crossings CLI = `/api/crossings`; Pi plan/implement 1 passed; dossier delegate 200 with `**Worker's read**` | local Qwen4 Modal evaluation and recheck handoffs |
 | permission boundary | the worker's brief is what crosses; empty, whole-task and >4,000-char handovers are refused; a brief pointing at uncarried material is repaired or refused | `handover_test.py`, `brief_test.py` |
 | crossing record | prepared line with the exact sanitized payload before every call; an unwritable ledger blocks the crossing | `crossing_test.py` |
 | private tasks | header, body marker or `privacy.defaultPrivate`: no sanitizer, no teacher, no provider, even when the worker emits `DELEGATE` or `ASK` or fails | `handover_test.py`, `ask_test.py`, `consult_tool_test.py`, `harness_surface_test.py` |
@@ -95,11 +95,10 @@ starts mangling prose.
   `license = "Apache-2.0"`, `license-files`); `0.3.0` stays MIT and is yanked on
   PyPI. Version bumped to **0.3.1** (pyproject, `__init__`, lock, dashboard).
 - **Measured worker:** Qwen4-35B-A3B-FP8 on one H100 with the Qwen4 vLLM image;
-  Modal Server + Proxy Token auth, per the
-  [runbook](team/operations/runbooks/worker-host.md) and
-  [ADR-002](team/architecture/ADR-002-qwen4-worker.md). Scorecard baseline and
-  `--required` (full 96 rows), 256k proof (258,793 prompt tokens), hybrid E2E,
-  dossier delegate, and Pi plan/implement all recorded.
+  Modal Server + Proxy Token auth, per the local worker-host runbook and
+  ADR-002. Scorecard baseline and `--required` (full 96 rows), 256k proof
+  (258,793 prompt tokens), hybrid E2E, dossier delegate, and Pi
+  plan/implement all recorded.
 - **Engine placement:** vLLM is the server / cloud GPU engine (managed rank 1,
   `provider: "openai"`); llama.cpp is the laptop / local engine (rank 2,
   `provider: "completions"`); Ollama stays `outfall init`'s zero-install host.
@@ -114,15 +113,13 @@ starts mangling prose.
   gitignored dist directory under python; PyPI is the distribution channel.
 - **Release status:** **0.3.1 released 2026-12-17 via public GitHub release
   `v0.3.1`** with verified wheel + sdist assets (hashes match the tag workflow;
-  clean install tested from the public release URL); QA **SHIP**
-  (`docs/team/test-report.md`). Repo is **public**; default branch is
-  `release/0.3.0`. The PyPI channel is still pending: Actions run `49868810277`
-  verify green, publish failed 403 (`The given token isn't allowed to upload to
-  project 'outfall'`) on four attempts; PyPI still has only yanked `0.3.0`.
-  Founder restores trusted publisher/token and re-runs
-  `gh run rerun 49868810277 --failed`; see
-  `product/handoffs/2026-12-16-0.3.1-publish-blocked-pypi.md`. The `outfall-site`
-  swap remains founder-owned.
+  clean install tested from the public release URL); QA **SHIP** (local QA
+  report). Repo is **public**; default branch is `release/0.3.0`. The PyPI
+  channel is still pending: Actions run `49868810277` verify green, publish
+  failed 403 (`The given token isn't allowed to upload to project 'outfall'`)
+  on four attempts; PyPI still has only yanked `0.3.0`. Founder restores trusted
+  publisher/token and re-runs `gh run rerun 49868810277 --failed`; see the local
+  PyPI blocker handoff. The `outfall-site` swap remains founder-owned.
 
 ## Next, in order
 
@@ -135,8 +132,8 @@ starts mangling prose.
    copy, limits block with 87.5 % + runtime, GitHub release/PyPI install);
    stage first, flip when public.
 3. **Repo is public** — default branch `release/0.3.0`, target tag `v0.3.1` with
-   release assets; untracked internal notes remain outside git. Keep the public
-   default branch on the release line.
+   release assets; local team and product docs are git-ignored and stay outside
+   git. Keep the public default branch on the release line.
 4. **0.4.0 is started:** branch `release/0.4.0` slice A = base URL onboarding +
    harness conformance (ADR-004; Pi optional); slice B = Knowledge Box/Quick
    learning (ADR-003); 0.5.0 adapters. Then packaged Pi client, context export,
